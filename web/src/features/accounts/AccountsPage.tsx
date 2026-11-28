@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "antd";
 import { accounts, RequestError } from "../../api/snapshots";
 import type { Account } from "../../api/snapshots";
@@ -17,6 +17,7 @@ export function AccountsPage({
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const replayTrigger = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,8 +58,14 @@ export function AccountsPage({
         <Accounts
           items={items}
           onChange={update}
+          expandedAccountId={selected}
           onReplay={
-            replayAvailable ? (account) => setSelected(account.id) : undefined
+            replayAvailable
+              ? (account, trigger) => {
+                  replayTrigger.current = trigger;
+                  setSelected(account.id);
+                }
+              : undefined
           }
         />
       ) : (
@@ -69,6 +76,10 @@ export function AccountsPage({
           key={target.id}
           account={target}
           onUnauthorized={onUnauthorized}
+          onClose={() => {
+            setSelected(undefined);
+            replayTrigger.current?.focus();
+          }}
         />
       )}
     </>

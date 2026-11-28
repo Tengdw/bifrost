@@ -3,10 +3,12 @@ package current
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
+	"bifrost/internal/applog"
 	"bifrost/internal/holdings"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -24,10 +26,16 @@ func dayStart(at time.Time) time.Time {
 func (s *Service) StartScheduler(ctx context.Context, enabled bool) error {
 	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
 	if err != nil {
+		slog.ErrorContext(ctx, "open scheduler connection failed", "reason", applog.FailureReason(err))
 		return fmt.Errorf("cannot establish scheduler connection")
 	}
 	var acquired bool
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", scheduleLockID).Scan(&acquired); err != nil || !acquired {
+		reason := "lock_held"
+		if err != nil {
+			reason = applog.FailureReason(err)
+		}
+		slog.ErrorContext(ctx, "acquire scheduler lock failed", "reason", reason)
 		_ = conn.Close(ctx)
 		return fmt.Errorf("cannot acquire workspace collector lock; check for another running instance")
 	}
@@ -50,7 +58,7 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) {
 	for s.ctx.Err() == nil {
 		if err := lock.Ping(s.ctx); err != nil {
 			if s.ctx.Err() == nil {
-				log.Print("workspace collector lost its scheduler connection; restart the service")
+				slog.ErrorContext(s.ctx, "collection scheduler stopped", "operation", "ping_scheduler_connection", "reason", applog.FailureReason(err))
 			}
 			return
 		}
@@ -59,8 +67,8 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) {
 		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 		err := s.collectPeriod(ctx, slot, now)
 		cancel()
-		if err != nil && s.ctx.Err() == nil {
-			log.Print("could not schedule workspace collection")
+		if err != nil && err != errPersistRefresh && s.ctx.Err() == nil {
+			slog.ErrorContext(s.ctx, "schedule collection failed", "slot", slot, "reason", applog.FailureReason(err))
 		}
 		timer := time.NewTimer(time.Until(slot.Add(collectionInterval)))
 		select {
@@ -110,7 +118,7 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 		ids = missing
 	}
 	// 如果刚列出的账号被停用或其凭据失效，允许其它账号和钱包继续采集。
-	_, err = s.refresh(ctx, ids, holdings.WalletNames, boundary, false)
+	_, err = s.refresh(ctx, ids, holdings.WalletNames, boundary, scheduledRefresh)
 	return err
 }
 
@@ -118,8 +126,8 @@ func (s *Service) CollectBound(id string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 		defer cancel()
-		if _, err := s.Refresh(ctx, []string{id}, holdings.WalletNames); err != nil && s.ctx.Err() == nil {
-			log.Print("could not schedule collection after account binding")
+		if _, err := s.refresh(ctx, []string{id}, holdings.WalletNames, time.Time{}, bindingRefresh); err != nil && err != errPersistRefresh && s.ctx.Err() == nil {
+			slog.ErrorContext(ctx, "schedule collection after account binding failed", "account_id", id, "reason", applog.FailureReason(err))
 		}
 	}()
 }

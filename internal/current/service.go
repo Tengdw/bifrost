@@ -1,29 +1,35 @@
 package current
 
 import (
-	"bifrost/internal/binance"
-	"bifrost/internal/holdings"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"log"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"bifrost/internal/applog"
+	"bifrost/internal/binance"
+	"bifrost/internal/holdings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var errPersistRefresh = errors.New("persist refresh request failed")
 
 var ErrRunning = errors.New("batch is still running")
 var ErrInvalidSelection = errors.New("invalid account selection")
 
-type CollectFunc func(context.Context, string, string) (binance.Result, error)
+type CollectFunc func(context.Context, string, string, *binance.PriceBook) (binance.Result, error)
 type Service struct {
 	pool             *pgxpool.Pool
 	collect          CollectFunc
+	LoadPrices       func(context.Context) *binance.PriceBook
 	ctx              context.Context
 	mu               sync.Mutex
 	running          map[string]string
@@ -54,13 +60,18 @@ func uuid() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 func (s *Service) Refresh(ctx context.Context, accounts, wallets []string) ([]Task, error) {
-	return s.refresh(ctx, accounts, wallets, time.Time{}, true)
+	return s.refresh(ctx, accounts, wallets, time.Time{}, manualRefresh)
 }
 
-const observationWindow = 2 * time.Minute
+const (
+	observationWindow = 2 * time.Minute
+	manualRefresh     = "manual"
+	scheduledRefresh  = "scheduler"
+	bindingRefresh    = "account_binding"
+)
 
-func (s *Service) refresh(ctx context.Context, accounts, wallets []string, boundary time.Time, validate bool) ([]Task, error) {
-	if validate {
+func (s *Service) refresh(ctx context.Context, accounts, wallets []string, boundary time.Time, source string) ([]Task, error) {
+	if source != scheduledRefresh {
 		for _, id := range accounts {
 			if s.Validate == nil {
 				return nil, fmt.Errorf("account validator required")
@@ -111,30 +122,49 @@ func (s *Service) refresh(ctx context.Context, accounts, wallets []string, bound
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("persist refresh request failed")
+		slog.ErrorContext(ctx, "create collection batch failed", "batch_id", id, "source", source, "reason", applog.FailureReason(err))
+		return nil, errPersistRefresh
 	}
 	for _, t := range fresh {
 		s.running[t.Account+"/"+t.Wallet] = id
 	}
-	for _, t := range fresh {
-		go s.run(t, started, boundary)
-	}
+	go s.runBatch(fresh, started, boundary, source)
 	return tasks, nil
 }
-func (s *Service) run(t Task, started, boundary time.Time) {
-	defer func() { s.mu.Lock(); delete(s.running, t.Account+"/"+t.Wallet); s.mu.Unlock() }()
+func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source string) {
 	deadline := started.Add(observationWindow)
 	if !boundary.IsZero() {
 		deadline = boundary.Add(observationWindow)
 	}
 	ctx, cancel := context.WithDeadline(context.WithValue(s.ctx, batchTimeKey{}, started), deadline)
 	defer cancel()
+	var prices *binance.PriceBook
+	if s.LoadPrices != nil {
+		prices = s.LoadPrices(ctx)
+	}
+	var workers sync.WaitGroup
+	states := make([]string, len(tasks))
+	for i, t := range tasks {
+		workers.Go(func() { states[i] = s.run(ctx, t, started, deadline, prices) })
+	}
+	workers.Wait()
+	counts := make(map[string]int)
+	for _, state := range states {
+		counts[state]++
+	}
+	slog.InfoContext(ctx, "collection batch finished", "batch_id", tasks[0].Batch,
+		"source", source, "day_close", !boundary.IsZero(), "duration_ms", time.Since(started).Milliseconds(),
+		"succeeded", counts["succeeded"], "partial", counts["partial"], "failed", counts["failed"])
+}
+
+func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, prices *binance.PriceBook) string {
+	defer func() { s.mu.Lock(); delete(s.running, t.Account+"/"+t.Wallet); s.mu.Unlock() }()
 	var r binance.Result
 	var err error
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
-		r, err = s.collect(ctx, t.Account, t.Wallet)
+		r, err = s.collect(ctx, t.Account, t.Wallet, prices)
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
@@ -161,14 +191,17 @@ func (s *Service) run(t Task, started, boundary time.Time) {
 	persist, cancelPersist := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 	defer cancelPersist()
 	if err := s.saveResult(persist, t, state, reason, r); err != nil {
-		log.Print("persist current wallet result failed")
+		slog.ErrorContext(persist, "persist current wallet result failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(err))
 		_, markErr := s.pool.Exec(persist, "UPDATE bifrost.current_runs SET state='failed',reason='结果保存失败' WHERE batch_id=$1 AND account_id=$2 AND wallet=$3", t.Batch, t.Account, t.Wallet)
 		if markErr != nil {
-			log.Print("mark failed current run failed")
+			slog.ErrorContext(persist, "record wallet failure state failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(markErr))
 		}
-	} else if s.OnWalletRecorded != nil {
+		return "failed"
+	}
+	if s.OnWalletRecorded != nil {
 		s.OnWalletRecorded(t.Account, t.Wallet)
 	}
+	return state
 }
 
 func usableQuantity(state, reason string, r binance.Result) bool {
@@ -374,6 +407,7 @@ func observed(r binance.Result) bool {
 func (s *Service) Recover(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, "UPDATE bifrost.current_runs SET state='interrupted',reason='服务重启，原批次未完成' WHERE state='running'")
 	if err != nil {
+		slog.ErrorContext(ctx, "recover interrupted sync failed", "reason", applog.FailureReason(err))
 		return fmt.Errorf("recover interrupted sync failed")
 	}
 	return nil

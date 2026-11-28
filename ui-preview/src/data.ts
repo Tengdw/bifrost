@@ -1,20 +1,279 @@
-// Fictional account equity in USD cents. External flows occur before the day's P&L.
-export const DAY=86400000, start=Date.UTC(2026,7,19), end=Date.UTC(2026,10,16)
-export const names=['主账号','策略账号']
-export const mix=[[.47,.095,.31,.125],[.32,.08,.13,.47]]
-export const date=(n:number)=>new Date(n).toISOString().slice(0,10)
-export const accounts=names.map((_,j)=>{
- let balance=[7500000,2850000][j],seed=354+j*248
- return Array.from({length:Math.round((end-start)/DAY)+1},(_,i)=>{
-  seed=seed*48271%2147483647
-  const open=balance,flow=(i===69?(j===0?320000:0):i===78?(j===1?-110000:0):i===42?125000:0)
-  const pnl=Math.round((open+flow)*(.0015+.003*Math.sin(i*.52+j)+.016*(seed/2147483647-.46)))
-  balance+=flow+pnl
-  return {day:start+i*DAY,open,flow,pnl,close:balance}
- })
-})
-export const series=(ids:number[])=>accounts[0].map((a,i)=>{
- const sum=(k:'open'|'pnl'|'flow'|'close')=>ids.reduce((v,j)=>v+accounts[j][i][k],0)
- const open=sum('open'),flow=sum('flow'),pnl=sum('pnl'),close=sum('close')
- return {day:a.day,open,flow,pnl,close,delta:close-open,rate:pnl/(open+flow)}
-})
+import {
+  allAccounts,
+  assetClasses,
+  shiftDate,
+  wallets,
+} from "../../web/src/features/dashboard/model";
+import type {
+  AllocationGroup,
+  Calendar,
+  Coverage,
+  Daily,
+  DashboardSelection,
+  Overview,
+  Performance,
+} from "../../web/src/features/dashboard/model";
+
+export type PreviewScenario = "complete" | "missing-price" | "missing-flows";
+
+const firstDate = "2026-08-19";
+export const latestDate = "2026-11-16";
+export const minMonth = firstDate.slice(0, 7);
+
+const missingPriceDates = [latestDate, "2026-11-12"];
+const missingFlowDates = [latestDate, "2026-11-05"];
+const stockShares = 2;
+const stockValueCents = stockShares * 10_000;
+const missingStockReason = `主账号美股 ${stockShares} 股缺价`;
+const missingFlowReason = "策略账号外部资金流水缺失";
+
+const fixtures = [
+  {
+    id: "0",
+    name: "主账号",
+    initialBalance: 7_500_000,
+    weights: { spot: 0.47, funding: 0.095, earn: 0.31 },
+    equityCents: stockValueCents,
+  },
+  {
+    id: "1",
+    name: "策略账号",
+    initialBalance: 2_850_000,
+    weights: { spot: 0.32, funding: 0.08, earn: 0.13 },
+    equityCents: 0,
+  },
+];
+
+export const accounts = fixtures.map(({ id, name }) => ({ id, name }));
+
+// 金额用整数美分。合成外部资金流在日初发生，当日盈亏在其后计入。
+const histories = fixtures.map((account, index) => {
+  let balance = account.initialBalance;
+  let seed = 354 + index * 248;
+  const flows: Record<string, number> = {
+    "2026-09-30": 125_000,
+    "2026-10-27": index === 0 ? 320_000 : 0,
+    "2026-11-05": index === 1 ? -110_000 : 0,
+    [latestDate]: index === 1 ? 80_000 : 0,
+  };
+
+  return Array.from({ length: 90 }, (_, day) => {
+    const date = shiftDate(firstDate, day);
+    const opening = balance;
+    const flow = flows[date] ?? 0;
+    seed = (seed * 48_271) % 2_147_483_647;
+    const rate =
+      0.0015 +
+      0.003 * Math.sin(day * 0.52 + index) +
+      0.016 * (seed / 2_147_483_647 - 0.46);
+    balance += flow + Math.round((opening + flow) * rate);
+    return { date, opening, flow, closing: balance };
+  });
+});
+
+interface Position {
+  wallet: keyof typeof wallets;
+  assetClass: keyof typeof assetClasses;
+  cents: number | null;
+}
+
+function positions(index: number, scenario: PreviewScenario): Position[] {
+  const { equityCents, weights } = fixtures[index];
+  const closing = histories[index].at(-1)!.closing;
+  const spot = Math.round(closing * weights.spot);
+  const funding = Math.round(closing * weights.funding);
+  const earn = Math.round(closing * weights.earn);
+  return [
+    { wallet: "spot", assetClass: "other", cents: spot },
+    { wallet: "funding", assetClass: "other", cents: funding - equityCents },
+    {
+      wallet: "funding",
+      assetClass: "us_equity",
+      cents: scenario === "missing-price" && index === 0 ? null : equityCents,
+    },
+    { wallet: "earn", assetClass: "other", cents: earn },
+    {
+      wallet: "usdm",
+      assetClass: "other",
+      cents: closing - spot - funding - earn,
+    },
+  ];
+}
+
+function amount(cents: number | null) {
+  return cents === null ? null : (cents / 100).toFixed(2);
+}
+
+function sum(values: number[]) {
+  return values.reduce((total, value) => total + value, 0);
+}
+
+function completeSum(values: (number | null)[]) {
+  const known = values.filter((value) => value !== null);
+  return known.length === values.length ? sum(known) : null;
+}
+
+function coverage(reasons: string[]): Coverage {
+  return {
+    quality: reasons.length === 0 ? "complete" : "partial",
+    reasons,
+  };
+}
+
+function priceCoverage(cents: number | null) {
+  return coverage(cents === null ? [missingStockReason] : []);
+}
+
+function allocation(
+  names: Record<string, string>,
+  items: Position[],
+  dimension: "wallet" | "assetClass",
+  total: number | null,
+): AllocationGroup[] {
+  return Object.entries(names).map(([key, name]) => {
+    const value = completeSum(
+      items.filter((item) => item[dimension] === key).map(({ cents }) => cents),
+    );
+    return {
+      key,
+      name,
+      valueUsd: amount(value),
+      share:
+        total !== null && total > 0 && value !== null
+          ? String(value / total)
+          : null,
+      coverage: priceCoverage(value),
+    };
+  });
+}
+
+function overviewFor(indices: number[], scenario: PreviewScenario): Overview {
+  const byAccount = indices.map((index) => {
+    const items = positions(index, scenario);
+    const total = completeSum(items.map(({ cents }) => cents));
+    return {
+      items,
+      row: {
+        ...accounts[index],
+        totalUsd: amount(total),
+        wallets: allocation(wallets, items, "wallet", total),
+      },
+    };
+  });
+  const items = byAccount.flatMap((account) => account.items);
+  const values = items.map(({ cents }) => cents);
+  const total = completeSum(values);
+  return {
+    date: latestDate,
+    totalUsd: amount(total),
+    pricedSubtotalUsd: amount(sum(values.filter((value) => value !== null))),
+    coverage: priceCoverage(total),
+    wallets: allocation(wallets, items, "wallet", total),
+    classes: allocation(assetClasses, items, "assetClass", total),
+    accounts: byAccount.map(({ row }) => row),
+  };
+}
+
+function historyFor(indices: number[], scenario: PreviewScenario) {
+  const priceGaps =
+    scenario === "missing-price" && indices.includes(0)
+      ? missingPriceDates
+      : [];
+  return histories[0].map(({ date }, day) => {
+    const selected = indices.map((index) => histories[index][day]);
+    const opening = priceGaps.includes(shiftDate(date, -1))
+      ? null
+      : sum(selected.map((row) => row.opening));
+    const closing = priceGaps.includes(date)
+      ? null
+      : sum(selected.map((row) => row.closing));
+    const flow =
+      scenario === "missing-flows" &&
+      indices.includes(1) &&
+      missingFlowDates.includes(date)
+        ? null
+        : sum(selected.map((row) => row.flow));
+    const change =
+      opening === null || closing === null ? null : closing - opening;
+    const pnl = change === null || flow === null ? null : change - flow;
+    const rate =
+      pnl === null || opening === null || flow === null
+        ? null
+        : pnl / (opening + flow);
+    const reasons = [
+      ...(opening === null ? ["日初" + missingStockReason] : []),
+      ...(closing === null ? ["日终" + missingStockReason] : []),
+      ...(flow === null ? [missingFlowReason] : []),
+    ];
+    const daily: Daily = {
+      date,
+      openingUsd: amount(opening),
+      closingUsd: amount(closing),
+      assetChangeUsd: amount(change),
+      netFlowUsd: amount(flow),
+      pnlUsd: amount(pnl),
+      returnRate: rate === null ? null : String(rate),
+      coverage: coverage(reasons),
+      returnMissingReason: reasons[0] ?? null,
+    };
+    return { daily, change, flow, pnl, rate };
+  });
+}
+
+type History = ReturnType<typeof historyFor>;
+
+function periodCoverage(rows: History) {
+  return coverage([
+    ...new Set(rows.flatMap(({ daily }) => daily.coverage.reasons)),
+  ]);
+}
+
+function performanceFor(rows: History): Performance {
+  const rates = rows.map(({ rate }) => rate).filter((rate) => rate !== null);
+  return {
+    from: rows[0].daily.date,
+    to: latestDate,
+    days: rows.map(({ daily }) => daily),
+    pnlUsd: amount(completeSum(rows.map(({ pnl }) => pnl))),
+    netFlowUsd: amount(completeSum(rows.map(({ flow }) => flow))),
+    returnRate:
+      rates.length === rows.length
+        ? String(rates.reduce((growth, rate) => growth * (1 + rate), 1) - 1)
+        : null,
+    coverage: periodCoverage(rows),
+  };
+}
+
+function calendarFor(month: string, rows: History): Calendar {
+  const pnl = rows.map((row) => row.pnl).filter((value) => value !== null);
+  const change = rows
+    .map((row) => row.change)
+    .filter((value) => value !== null);
+  return {
+    month,
+    days: rows.map(({ daily }) => daily),
+    recordedPnlSumUsd: amount(pnl.length ? sum(pnl) : null),
+    recordedChangeSumUsd: amount(change.length ? sum(change) : null),
+    pnlDays: pnl.length,
+    changeDays: change.length,
+    coverage: periodCoverage(rows),
+  };
+}
+
+export function previewData(
+  { account, range, month }: DashboardSelection,
+  scenario: PreviewScenario,
+) {
+  const indices = accounts.flatMap(({ id }, index) =>
+    account === allAccounts || account === id ? [index] : [],
+  );
+  const rows = historyFor(indices, scenario);
+  return {
+    overview: overviewFor(indices, scenario),
+    performance: performanceFor(rows.slice(-range)),
+    calendar: calendarFor(
+      month,
+      rows.filter(({ daily }) => daily.date.startsWith(month)),
+    ),
+  };
+}

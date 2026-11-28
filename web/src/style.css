@@ -1,69 +1,417 @@
 .secondary-page {
-  max-width: 1050px;
-  padding-top: clamp(16px, 4vw, 36px);
-  padding-bottom: 36px;
+  color: var(--bf-ink);
+  max-width: 1180px;
+  min-width: 0;
+  padding-block: clamp(24px, 5vw, 56px);
 }
+
 .secondary-page > h1 {
-  margin: 8px 0 16px;
+  margin: 0 0 22px;
+  font-size: clamp(1.65rem, 3.5vw, 2.5rem);
+  line-height: 1.2;
 }
-.secondary-page section:not(.bf-auth) {
-  background: white;
-  border: 1px solid #dde2da;
-  border-radius: 15px;
-  padding: clamp(15px, 2vw, 24px);
-  margin: 20px 0;
+
+.secondary-page .bf-panel {
+  min-width: 0;
+  padding: clamp(16px, 2.6vw, 26px);
+  margin-block: 0 16px;
+  border: 1px solid var(--bf-border);
+  border-radius: 16px;
+  background: var(--bf-surface);
 }
-.secondary-page section:not(.bf-auth) h2 {
-  font-size: 1.15rem;
-  margin-bottom: 12px;
-}
-.metrics {
+
+.bf-panel-heading {
   display: flex;
-  gap: clamp(20px, 8vw, 120px);
+  justify-content: space-between;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-bottom: 16px;
 }
+
+.bf-panel-heading-last {
+  margin-bottom: 0;
+}
+
+.bf-panel-heading h2,
+.bf-panel-heading h3 {
+  margin: 0;
+  color: inherit;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.bf-panel-heading h2 {
+  font-size: clamp(1.08rem, 2vw, 1.35rem);
+}
+
+.bf-panel-heading p,
+.bf-panel-note {
+  color: var(--bf-muted);
+  font-size: 0.875rem;
+}
+
+.bf-panel-heading p {
+  margin: 5px 0 0;
+}
+
+.bf-panel-note {
+  margin: 12px 0 0;
+}
+
+.secondary-page .bf-holdings-summary {
+  background: var(--bf-primary);
+  border-color: transparent;
+  color: var(--bf-surface);
+}
+
+.bf-holdings-summary .bf-panel-heading p,
+.bf-holdings-summary .metrics dt {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.bf-holdings-summary .ant-alert {
+  margin-top: 18px;
+}
+
+.bf-observed-at {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  column-gap: clamp(14px, 4vw, 42px);
+  margin: 22px 0 0;
+}
+
+.metrics > div + div {
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--bf-surface) 30%, transparent);
+  padding-inline-start: clamp(14px, 4vw, 42px);
+}
+
+.metrics dt,
+.replay-metrics dt {
+  font-size: 0.81rem;
+}
+
+.metrics dd,
+.replay-metrics dd,
+.bf-holding-evidence dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+
 .metrics strong {
-  display: block;
-  font-size: 2rem;
+  font-size: clamp(1.65rem, 4.5vw, 3rem);
+  font-weight: 630;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
-.secondary-page .ant-segmented {
-  margin-bottom: 14px;
+
+.metrics > div + div strong {
+  font-size: clamp(1.35rem, 3.5vw, 2.25rem);
 }
-.controls {
+
+.secondary-page .bf-empty-state {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  color: var(--bf-muted);
+}
+
+.controls,
+.bf-actions,
+.bf-auth-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
+  gap: 8px;
+  align-items: center;
+}
+
+.controls {
   gap: 12px;
-  margin: 16px 0;
+  align-items: end;
 }
-.controls label {
-  display: grid;
-  gap: 6px;
-  flex: 1;
-  min-width: min(220px, 100%);
+
+.bf-panel > .controls + .ant-alert {
+  margin-block-start: 16px;
 }
-.account-form {
-  display: grid;
-  gap: 14px;
-}
+
+.controls label,
 .account-form label {
   display: grid;
   gap: 6px;
+  font-weight: 550;
+  color: var(--bf-ink);
 }
-.account-form input {
-  padding: 8px;
-}
-input {
-  max-width: 100%;
-  box-sizing: border-box;
-}
-.ant-table-wrapper {
+
+.controls label {
+  flex: 1 1 165px;
+  min-width: 0;
   max-width: 100%;
 }
-.ant-alert {
+
+.controls .ant-select,
+.controls input {
+  width: 100%;
+  min-width: 0;
+}
+
+.controls .ant-select-selection-item-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.secondary-page .ant-btn,
+.bf-account-modal .ant-btn {
+  min-height: 36px;
+}
+
+.secondary-page .ant-btn-sm {
+  min-height: 24px;
+}
+
+.secondary-page .controls .ant-select-selector,
+.secondary-page .controls input[type="date"] {
+  min-height: 36px;
+}
+
+.bf-sync-table {
+  margin-top: 16px;
+}
+
+.secondary-page .ant-table-wrapper {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.secondary-page .ant-table-content {
+  overscroll-behavior-inline: contain;
+}
+
+.secondary-page .ant-table-thead > tr > th {
+  background: var(--bf-paper);
+  color: var(--bf-muted);
+  font-size: 0.8rem;
+}
+
+.secondary-page .ant-table-cell,
+.secondary-page .ant-alert,
+.bf-account-modal .ant-alert {
   overflow-wrap: anywhere;
 }
-.replay-alert {
+
+.bf-status {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bf-paper);
+  color: var(--bf-muted);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 99px;
+  padding: 3px 9px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.bf-status:is([data-state="covered"], [data-state="succeeded"]) {
+  color: var(--bf-positive);
+  background: color-mix(in srgb, var(--bf-positive) 8%, var(--bf-surface));
+}
+
+.bf-status:is(
+  [data-state="partial"],
+  [data-state="running"],
+  [data-state="collecting"]
+) {
+  color: var(--bf-gold);
+  background: color-mix(in srgb, var(--bf-gold) 9%, var(--bf-surface));
+}
+
+.bf-status:is([data-state="failed"], [data-state="interrupted"]) {
+  color: var(--bf-negative);
+  background: color-mix(in srgb, var(--bf-negative) 8%, var(--bf-surface));
+}
+
+.bf-holding-evidence {
+  display: grid;
+  gap: 10px;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px;
+}
+
+.bf-holding-evidence dt {
+  font-size: 0.8rem;
+  color: var(--bf-muted);
+}
+
+.bf-list-empty {
+  margin: 0;
+  padding: 20px;
+  background: var(--bf-paper);
+  color: var(--bf-muted);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.bf-account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bf-account-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  border-top: 1px solid var(--bf-border);
+  padding: 14px 0;
+}
+
+.bf-account-list li:last-child {
+  padding-bottom: 0;
+}
+
+.bf-account-identity {
+  display: flex;
+  flex: 1 1 245px;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 8px 12px;
+}
+
+.bf-account-identity input,
+.account-form input {
+  min-width: 0;
+  min-height: 38px;
+  max-width: 100%;
+  padding: 7px 10px;
+  color: var(--bf-ink);
+  background: var(--bf-surface);
+  border: 1px solid var(--bf-border);
+  border-radius: 7px;
+  font: inherit;
+}
+
+.bf-account-identity input {
+  width: min(240px, 100%);
+  font-weight: 560;
+}
+
+.bf-account-identity input:focus-visible,
+.account-form input:focus-visible,
+.secondary-page .ant-table-row-expand-icon:focus-visible {
+  outline: 2px solid var(--bf-primary);
+  outline-offset: 2px;
+}
+
+.account-form {
+  display: grid;
+  gap: 14px;
   margin-top: 12px;
+}
+
+.account-form > .ant-btn {
+  justify-self: end;
+}
+
+.account-form p {
+  color: var(--bf-muted);
+}
+
+.replay-controls label {
+  flex-basis: 140px;
+}
+
+.replay-result {
+  border-top: 1px solid var(--bf-border);
+  margin-top: 22px;
+  padding-top: 22px;
+}
+
+.replay-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.replay-metrics > div {
+  background: var(--bf-paper);
+  border-radius: 9px;
+  padding: 12px;
+}
+
+.replay-metrics dt,
+.replay-metrics time {
+  color: var(--bf-muted);
+}
+
+.replay-metrics dd {
+  font-size: clamp(1.05rem, 2.7vw, 1.5rem);
+  font-weight: 620;
+  line-height: 1.2;
+}
+
+.replay-metrics time {
+  display: block;
+  margin-top: 5px;
+  font-size: 0.75rem;
+  font-weight: normal;
+}
+
+.replay .ant-alert {
+  margin-top: 12px;
+}
+
+.replay-timeline-heading {
+  margin: 22px 0 10px;
+  font-size: 1rem;
+}
+
+@media (max-width: 600px) {
+  .secondary-page > h1 {
+    margin-bottom: 16px;
+  }
+
+  .secondary-page .bf-panel {
+    border-radius: 12px;
+  }
+
+  .controls .bf-actions {
+    margin-top: 2px;
+  }
+
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .replay-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 375px) {
+  .metrics {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 12px;
+    margin-top: 16px;
+  }
+
+  .metrics > div + div {
+    border-inline-start: 0;
+    border-block-start: 1px solid
+      color-mix(in srgb, var(--bf-surface) 30%, transparent);
+    padding: 12px 0 0;
+  }
 }

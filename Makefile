@@ -1,8 +1,10 @@
-.PHONY: dev deploy admin-recover
+.PHONY: dev deploy deploy-prod admin-recover
 dev:
 	python3 scripts/launch.py dev
 deploy:
 	python3 scripts/launch.py deploy
+deploy-prod:
+	python3 scripts/deploy_prod.py
 admin-recover:
 	python3 scripts/launch.py recover
 

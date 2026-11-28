@@ -1,15 +1,17 @@
 package exchange
 
 import (
-	"bifrost/internal/accounts"
-	"bifrost/internal/binance"
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/shopspring/decimal"
 	"net/url"
 	"strings"
 	"time"
+
+	"bifrost/internal/accounts"
+	"bifrost/internal/binance"
+
+	"github.com/shopspring/decimal"
 )
 
 // Synthetic accepts only the documented fictional identities; no network calls.
@@ -28,8 +30,10 @@ func (Synthetic) Verify(_ context.Context, c accounts.Credentials) (string, erro
 	return "", errors.New("unknown synthetic account")
 }
 func (Synthetic) Prices(at time.Time) *binance.PriceBook {
-	fx := binance.Quote{Price: decimal.RequireFromString("0.998"), Path: "USDT/USD", Source: "synthetic", PricedAt: at}
-	return binance.FreezePrices(map[string]binance.Quote{"BTC": {Price: decimal.NewFromInt(60000), Path: "BTC/USD", Source: "synthetic", PricedAt: at}}, nil, &fx)
+	usdtUSD := binance.Quote{Price: decimal.RequireFromString("0.998"), Path: "USDT/USD", Source: "synthetic", PricedAt: at}
+	usdcUSD := binance.Quote{Price: decimal.RequireFromString("0.96"), Path: "USDC/USD", Source: "synthetic", PricedAt: at}
+	btcUSDC := binance.Quote{Price: decimal.NewFromInt(62500), Path: "BTC/USDC", Source: "synthetic", PricedAt: at}
+	return binance.FreezeStablePrices(nil, map[string]binance.Quote{"BTC": btcUSDC}, &usdtUSD, &usdcUSD)
 }
 func (s Synthetic) Do(_ context.Context, method, path string, q url.Values, out any) error {
 	if endpoints[path] != method || method == "" {

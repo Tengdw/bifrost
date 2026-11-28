@@ -37,9 +37,13 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 		}
 	}
 	gate := make(chan struct{})
-	var calls atomic.Int32
-	collect := func(ctx context.Context, id, wallet string) (binance.Result, error) {
+	var calls, loads atomic.Int32
+	book := new(binance.PriceBook)
+	collect := func(ctx context.Context, id, wallet string, prices *binance.PriceBook) (binance.Result, error) {
 		calls.Add(1)
+		if prices != book {
+			t.Error("wallet did not receive the batch price book")
+		}
 		<-gate
 		if id == b && wallet == "usdm" {
 			return binance.Result{}, errors.New("simulated permissions")
@@ -55,6 +59,10 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 		return binance.Result{Items: items, ObservedAt: BatchTime(ctx), Complete: true}, nil
 	}
 	svc := NewService(ctx, p, collect)
+	svc.LoadPrices = func(context.Context) *binance.PriceBook {
+		loads.Add(1)
+		return book
+	}
 	svc.Validate = func(context.Context, string) error { return nil }
 	tasks, err := svc.Refresh(ctx, []string{a, b}, holdings.WalletNames)
 	if err != nil {
@@ -87,6 +95,9 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 			t.Fatal("sync timed out")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if loads.Load() != 1 {
+		t.Fatal("expected one price load for the batch", loads.Load())
 	}
 	if calls.Load() != 8 {
 		t.Fatal(calls.Load())
@@ -132,7 +143,7 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 	}
 
 	// 模拟翻页后失败时，先前读到的行必须丢弃；旧成功观察另列，金额不混入。
-	failedSvc := NewService(ctx, p, func(ctx context.Context, id, wallet string) (binance.Result, error) {
+	failedSvc := NewService(ctx, p, func(ctx context.Context, id, wallet string, prices *binance.PriceBook) (binance.Result, error) {
 		price := decimal.NewFromInt(999)
 		return binance.Result{ObservedAt: time.Now(), Items: []holdings.Item{{Wallet: wallet, Key: "bad", Asset: "USD", Class: "other", Quantity: decimal.NewFromInt(1), Price: &price}}}, errors.New("second page failed")
 	})

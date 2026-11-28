@@ -1,10 +1,12 @@
 import { StrictMode, useCallback, useEffect, useState } from "react";
+import type { MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { Alert, Button, ConfigProvider } from "antd";
 import { Workspace } from "./features/holdings/Workspace";
 import { Latest } from "./features/holdings/Latest";
 import { AccountsPage } from "./features/accounts/AccountsPage";
 import { Login, LoginSecurity } from "./features/auth/Auth";
+import { WorkspaceAmountFormats } from "./features/auth/WorkspaceAmountFormats";
 import { DashboardPage } from "./features/dashboard/DashboardPage";
 import { bifrostTheme, Masthead } from "./features/dashboard/Dashboard";
 import "./style.css";
@@ -22,12 +24,38 @@ const pages = [
 function App() {
   const [mode, setMode] = useState<Mode>("loading");
   const [revision, setRevision] = useState(0);
+  const [pathname, setPathname] = useState(() => window.location.pathname);
   const reload = () => {
     setMode("loading");
     setRevision((n) => n + 1);
   };
   const onUnauthorized = useCallback(() => setMode("login"), []);
-  const currentPath = location.pathname.replace(/\/$/, "") || "/";
+  const currentPath = pathname.replace(/\/$/, "") || "/";
+
+  useEffect(() => {
+    const syncPathname = () => setPathname(window.location.pathname);
+    window.addEventListener("popstate", syncPathname);
+    return () => window.removeEventListener("popstate", syncPathname);
+  }, []);
+
+  function navigate(event: MouseEvent<HTMLAnchorElement>, path: string) {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+
+    event.preventDefault();
+    if (path === currentPath) return;
+    window.history.pushState(null, "", path);
+    setPathname(path);
+    window.scrollTo(0, 0);
+  }
+
   const visiblePages =
     mode === "snapshot"
       ? pages.filter(({ path }) => path === "/latest" || path === "/security")
@@ -39,6 +67,7 @@ function App() {
       {visiblePages.map(({ path, name }) => (
         <a
           href={path}
+          onClick={(event) => navigate(event, path)}
           aria-current={path === current.path ? "page" : undefined}
           key={path}
         >
@@ -105,32 +134,36 @@ function App() {
       </ConfigProvider>
     );
 
-  if (current.path === "/" && mode !== "snapshot")
-    return (
-      <DashboardPage navigation={navigation} onUnauthorized={onUnauthorized} />
-    );
-
   const security = current.path === "/security";
   const accounts = current.path === "/accounts" && mode !== "snapshot";
   return (
-    <ConfigProvider theme={bifrostTheme}>
-      <Masthead>{navigation}</Masthead>
-      <main className="frame secondary-page">
-        <h1>{security || accounts ? current.name : "最新采集"}</h1>
-        {security ? (
-          <LoginSecurity onLogout={onUnauthorized} />
-        ) : accounts ? (
-          <AccountsPage
-            onUnauthorized={onUnauthorized}
-            replayAvailable={mode === "readonly"}
-          />
-        ) : mode === "snapshot" ? (
-          <Latest />
-        ) : (
-          <Workspace />
-        )}
-      </main>
-    </ConfigProvider>
+    <WorkspaceAmountFormats onUnauthorized={onUnauthorized}>
+      {current.path === "/" && mode !== "snapshot" ? (
+        <DashboardPage
+          navigation={navigation}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : (
+        <ConfigProvider theme={bifrostTheme}>
+          <Masthead>{navigation}</Masthead>
+          <main className="frame secondary-page">
+            <h1>{security || accounts ? current.name : "最新采集"}</h1>
+            {security ? (
+              <LoginSecurity onLogout={onUnauthorized} />
+            ) : accounts ? (
+              <AccountsPage
+                onUnauthorized={onUnauthorized}
+                replayAvailable={mode === "readonly"}
+              />
+            ) : mode === "snapshot" ? (
+              <Latest />
+            ) : (
+              <Workspace />
+            )}
+          </main>
+        </ConfigProvider>
+      )}
+    </WorkspaceAmountFormats>
   );
 }
 

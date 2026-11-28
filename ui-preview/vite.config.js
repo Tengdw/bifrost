@@ -13,6 +13,9 @@ export default defineConfig({
         fileURLToPath(
           new URL("../web/src/features/dashboard", import.meta.url),
         ),
+        fileURLToPath(new URL("../web/src/shared", import.meta.url)),
+        fileURLToPath(new URL("../web/src/theme.ts", import.meta.url)),
+        fileURLToPath(new URL("../web/src/ledger.module.css", import.meta.url)),
       ],
     },
   },

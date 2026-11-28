@@ -198,6 +198,7 @@ export function DashboardPage({
       }))}
       overview={data(currentOverview)}
       performance={data(currentPerformance)}
+      performancePending={!currentPerformance}
       calendar={data(currentCalendar)}
       minMonth={minMonth}
       latestDate={latestDate}

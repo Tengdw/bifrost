@@ -64,11 +64,11 @@ func applicationHandler(api, authentication http.Handler, cfg serving) http.Hand
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/auth/", authentication)
 	mux.Handle("/api/", api)
-	serveIndex := func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "web/dist/index.html") }
+	serveIndex := func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, frontendFiles, "index.html") }
 	for _, path := range []string{"/latest", "/accounts", "/security"} {
 		mux.HandleFunc("GET "+path, serveIndex)
 	}
-	mux.Handle("GET /assets/", http.FileServer(http.Dir("web/dist")))
+	mux.Handle("GET /assets/", http.FileServerFS(frontendFiles))
 	mux.HandleFunc("GET /{$}", serveIndex)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Host, cfg.Host) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 每次创建独立库；不读取 .key 或环境中的数据库连接。
+# 每次创建独立库；不读取本地数据库配置或环境中的数据库连接。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-complete}

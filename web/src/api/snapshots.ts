@@ -93,8 +93,9 @@ export async function get<T>(
   path: string,
   signal: AbortSignal,
   schema: z.ZodType<T>,
+  options?: Pick<RequestInit, "cache" | "credentials">,
 ): Promise<T> {
-  const r = await fetch("/api/v1/" + path, { signal });
+  const r = await fetch("/api/v1/" + path, { ...options, signal });
   if (!r.ok) {
     const problem = z
       .object({ code: z.string() })

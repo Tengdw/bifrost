@@ -2,6 +2,7 @@
 import { chromium } from "playwright-core";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
+
 const base = process.env.BIFROST_SMOKE_URL;
 if (!base || !process.env.BIFROST_SMOKE_PASSWORD_FILE)
   throw Error("Set BIFROST_SMOKE_URL and BIFROST_SMOKE_PASSWORD_FILE");
@@ -14,28 +15,115 @@ const browser = await chromium.launch({
     process.env.CHROME_BIN ||
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 });
-const page = await browser.newPage();
+const page = await browser.newPage({
+  viewport: { width: 1440, height: 1000 },
+});
+page.setDefaultTimeout(10000);
+
+async function checkViewports(name, controls) {
+  for (const [width, height] of [
+    [1440, 1000],
+    [768, 1024],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    assert(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      name + " must fit a " + width + "px viewport",
+    );
+    for (const control of controls) {
+      const box = await control.boundingBox();
+      assert(
+        box && box.width > 0 && box.x >= -1 && box.x + box.width <= width + 1,
+        name + " control must fit a " + width + "px viewport: " + control,
+      );
+    }
+  }
+}
+
+async function apiJSON(path) {
+  const response = await page.request.get(base + "/api/v1/" + path);
+  assert.equal(response.status(), 200, "GET " + path.split("?")[0]);
+  return response.json();
+}
+
+async function dismissWithEscape(dialog) {
+  await page.waitForFunction(() =>
+    Boolean(document.activeElement?.closest('[role="dialog"]')),
+  );
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+}
+
+const nav = (name) => page.getByRole("link", { name, exact: true });
+const dayClose = (id) =>
+  apiJSON(
+    "overview?" + new URLSearchParams({ basis: "day_close", accountIds: id }),
+  );
+const amount = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const latestTotal = page
+  .getByRole("region", { name: "本批资产" })
+  .locator('dt:text-is("组合总额（USD）") + dd');
+const binancePrecision = (url) =>
+  url.pathname === "/api/v1/display-precision" &&
+  url.searchParams.get("exchange") === "binance";
+
+const waitForPrecision = () =>
+  page.waitForResponse((response) => binancePrecision(new URL(response.url())));
+
 try {
   await page.goto(base + "/accounts");
   await page.getByRole("heading", { name: "登录工作区" }).waitFor();
+  assert.equal(
+    (
+      await page.request.get(
+        base + "/api/v1/display-precision?exchange=binance",
+      )
+    ).status(),
+    401,
+  );
   const passwordOption = page.getByRole("button", { name: "使用账号密码" });
   if (await passwordOption.count()) await passwordOption.click();
-  await page
-    .getByLabel("用户名", { exact: true })
-    .fill(process.env.BIFROST_SMOKE_USERNAME ?? "demo");
-  await page.getByLabel("密码", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "登录", exact: true }).click();
-  await page.getByRole("button", { name: "绑定只读账号" }).waitFor();
-  const response = await page.request.get(base + "/api/v1/capabilities");
+  const username = page.getByLabel("用户名", { exact: true });
+  const passwordInput = page.getByLabel("密码", { exact: true });
+  const login = page.getByRole("button", { name: "登录", exact: true });
+  await checkViewports("登录工作区", [username, passwordInput, login]);
+  await username.fill(process.env.BIFROST_SMOKE_USERNAME ?? "demo");
+  await passwordInput.fill(password);
+  const precisionLoaded = waitForPrecision();
+  await login.click();
+  const precisionResponse = await precisionLoaded;
+  assert.equal(precisionResponse.status(), 200);
+  const precision = await precisionResponse.json();
+  assert.deepEqual(precision.cashDigits, { USD: 2, USDT: 2, USDC: 2 });
+  assert.deepEqual(precision.holdingQuotePreference, [
+    "USDT",
+    "USDC",
+    "USD",
+    "BTC",
+    "ETH",
+  ]);
+  assert.deepEqual(precision.markets.spot.BTCUSDT, ["BTC", "USDT", 5, 2]);
+  assert.deepEqual(precision.markets.usdm.BTCUSDT, ["BTC", "USDT", 3, 1]);
+  const bind = page.getByRole("button", { name: "绑定只读账号" });
+  await bind.waitFor();
   assert.equal(
-    (await response.json()).mode,
+    (await apiJSON("capabilities")).mode,
     "synthetic",
     "Smoke must run against synthetic workspace",
   );
+
   const suffix = Date.now().toString();
-  const listed = await (
-    await page.request.get(base + "/api/v1/accounts")
-  ).json();
+  const listed = await apiJSON("accounts");
   const aliases = ["验收A-" + suffix, "验收B-" + suffix];
   for (let i = 0; i < 2; i++) {
     const existing = listed.find(
@@ -45,55 +133,112 @@ try {
   }
   for (let index = 0; index < 2; index++) {
     if (listed.some((a) => a.alias === aliases[index])) continue;
-    await page.getByRole("button", { name: "绑定只读账号" }).click();
-    await page.locator("input[name=alias]").fill(aliases[index]);
-    await page
-      .locator("input[name=apiKey]")
-      .fill(
-        process.env[index ? "BIFROST_SMOKE_KEY_B" : "BIFROST_SMOKE_KEY_A"] ||
-          (index ? "demo-b" : "demo-a"),
-      );
-    await page.locator("input[name=apiSecret]").fill("fixture-only");
-    await page.getByRole("button", { name: "验证并保存" }).click();
+    await bind.click();
+    const dialog = page.getByRole("dialog", { name: "绑定只读账号" });
+    const apiKey = dialog.getByLabel("API Key");
+    const apiSecret = dialog.getByLabel("API Secret");
+    const save = dialog.getByRole("button", { name: "验证并保存" });
+    const key =
+      process.env[index ? "BIFROST_SMOKE_KEY_B" : "BIFROST_SMOKE_KEY_A"] ||
+      (index ? "demo-b" : "demo-a");
+    await dialog.getByLabel("账号别名").fill(aliases[index]);
+    await apiKey.fill(key);
+    await apiSecret.fill("invalid-fixture");
+    await save.click();
+    await dialog.getByRole("alert").waitFor();
+    assert.equal(await apiKey.inputValue(), key);
+    assert.equal(await apiSecret.inputValue(), "invalid-fixture");
+    assert(
+      !(await apiJSON("accounts")).some((a) => a.alias === aliases[index]),
+      "Rejected credentials must not bind the account",
+    );
+
+    await apiSecret.fill("fixture-only");
+    await save.click();
     await page.getByLabel("别名 " + aliases[index], { exact: true }).waitFor();
     await page.locator("input[name=apiSecret]").waitFor({ state: "detached" });
   }
-  await page.getByRole("link", { name: "最新采集", exact: true }).click();
+  const aliasInputs = aliases.map((alias) =>
+    page.getByLabel("别名 " + alias, { exact: true }),
+  );
+  await checkViewports("账号管理", [bind, ...aliasInputs, nav("最新采集")]);
+
+  const accounts = await apiJSON("accounts");
+  const firstAccount = accounts.find((account) => account.alias === aliases[0]);
+  const secondAccount = accounts.find(
+    (account) => account.alias === aliases[1],
+  );
+  assert(
+    firstAccount && secondAccount,
+    "Both synthetic accounts must be bound",
+  );
+  const beforeRefresh = await dayClose(firstAccount.id);
+  assert.equal((await dayClose(secondAccount.id)).totalUsd, null);
+
+  await nav("最新采集").press("Enter");
+  assert.equal(await nav("最新采集").getAttribute("aria-current"), "page");
   const select = page.getByRole("combobox", { name: "账号范围", exact: true });
   for (const alias of aliases) {
     await select.click();
     await page.getByText(alias, { exact: true }).last().click();
     await page.keyboard.press("Escape");
   }
-  await page.getByRole("button", { name: "立即采集", exact: true }).click();
-  await page.waitForFunction(
-    () =>
-      Array.from(document.querySelectorAll("td")).filter(
-        (e) => e.textContent === "running",
-      ).length === 0,
+  const refresh = page.getByRole("button", { name: "立即采集", exact: true });
+  const refreshed = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/v1/refresh" &&
+      response.request().method() === "POST",
   );
+  await refresh.click();
+  assert.equal((await refreshed).status(), 202);
+  const collection = page.getByRole("region", { name: "采集范围" });
+  const completed = collection.getByRole("cell", {
+    name: "succeeded",
+    exact: true,
+  });
+  await completed.nth(7).waitFor({ timeout: 30000 });
+  assert.equal(
+    await completed.count(),
+    8,
+    "Both accounts must complete four wallets",
+  );
+  await latestTotal.filter({ hasText: /^9,044\.40$/ }).waitFor();
+  const fundingUSDT = page
+    .getByRole("region", { name: "同批持仓明细" })
+    .getByRole("row")
+    .filter({ has: page.getByRole("cell", { name: "USDT", exact: true }) })
+    .filter({ has: page.getByRole("cell", { name: "资金钱包", exact: true }) });
+  await fundingUSDT
+    .getByRole("cell", { name: "100.00", exact: true })
+    .waitFor();
   await page
-    .getByText("9,044.4", { exact: true })
-    .first()
-    .waitFor({ timeout: 30000 });
-  const closeA = page
+    .getByRole("region", { name: "合约仓位" })
+    .getByRole("row")
+    .filter({ has: page.getByRole("cell", { name: "BTCUSDT", exact: true }) })
+    .getByRole("cell", { name: "20,000.00", exact: true })
+    .waitFor();
+  assert.deepEqual(
+    await dayClose(firstAccount.id),
+    beforeRefresh,
+    "A manual collection must preserve the day-close snapshot",
+  );
+
+  const removeB = collection
     .locator(".ant-select-selection-item")
     .filter({ hasText: aliases[1] })
     .locator(".ant-select-selection-item-remove");
-  await closeA.click();
-  await page
-    .getByText("8,794.4", { exact: true })
-    .first()
-    .waitFor({ timeout: 30000 });
+  await removeB.click();
+  await latestTotal.filter({ hasText: /^8,794\.40$/ }).waitFor();
   await page.getByText("按资产类别", { exact: true }).click();
-  assert.equal(
-    await page.locator(".metrics strong").first().textContent(),
-    "8,794.4",
-  );
-  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByRole("columnheader", { name: "类别总额（USD）" }).waitFor();
+  assert.equal(await latestTotal.textContent(), "8,794.40");
+
   let runningOnce = true;
   let expectedTotal;
-  await page.route("**/api/v1/overview?*", async (route) => {
+  const latestOverview = (url) =>
+    url.pathname === "/api/v1/overview" &&
+    url.searchParams.get("basis") === "latest";
+  await page.route(latestOverview, async (route) => {
     if (runningOnce) {
       runningOnce = false;
       await route.fulfill({ status: 409, json: { code: "batch_running" } });
@@ -126,36 +271,138 @@ try {
   });
   await page.reload();
   await page.getByText("正在采集，结束后自动读取…", { exact: true }).waitFor();
-  await page.getByText("上次观察（仅供参考）", { exact: true }).waitFor();
-  const displayed = await page.locator(".metrics strong").first().textContent();
-  assert.equal(displayed.replaceAll(",", ""), expectedTotal);
-  await page.getByText("2026-01-01T02:00:00Z", { exact: true }).waitFor();
-  assert(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  );
-  await page.getByRole("link", { name: "资产分析", exact: true }).click();
+  await page.getByRole("heading", { name: "上次观察（仅供参考）" }).waitFor();
+  const displayed = await latestTotal.textContent();
+  assert.equal(displayed, amount.format(expectedTotal));
+  await page.getByText("2026-01-01 10:00:00", { exact: true }).waitFor();
+  await checkViewports("最新采集", [
+    select,
+    refresh,
+    latestTotal,
+    nav("资产分析"),
+  ]);
+  await page.unroute(latestOverview);
+
+  await nav("资产分析").press("Enter");
+  const accountScope = page.getByRole("combobox", {
+    name: "账户范围",
+    exact: true,
+  });
+  const chooseAccount = async (alias) => {
+    await accountScope.press("Enter");
+    assert.equal(await accountScope.getAttribute("aria-expanded"), "true");
+    await page.getByText(alias, { exact: true }).last().click();
+  };
+  const equity = page.getByRole("region", { name: "日终权益摘要" });
+  const worth = equity.locator("strong.worth");
+  const stamp = equity.locator('time[datetime="' + beforeRefresh.date + '"]');
+  await chooseAccount(aliases[1]);
+  await stamp.waitFor();
   await page.getByText("暂无日终数据", { exact: true }).waitFor();
-  assert.equal(await page.locator(".worth").textContent(), "—");
-  await page.getByRole("button", { name: "每日收益率", exact: true }).click();
+  assert.equal(await worth.textContent(), "—");
+  const rate = page.getByRole("button", { name: "每日收益率", exact: true });
+  await rate.press("Space");
+  assert.equal(await rate.getAttribute("aria-pressed"), "true");
   await page.getByText("暂无可靠收益数据", { exact: true }).waitFor();
+
+  await chooseAccount(aliases[0]);
+  const expectedWorth =
+    beforeRefresh.totalUsd === null
+      ? "—"
+      : "$" + amount.format(beforeRefresh.totalUsd);
+  const assertDayClose = async () => {
+    await stamp.waitFor();
+    await worth.filter({ hasText: expectedWorth }).waitFor();
+    assert.equal(await worth.textContent(), expectedWorth);
+  };
+  await assertDayClose();
+  const range = page.getByText("7 天", { exact: true });
+  await range.click();
+  await page.getByText("近 7 天收益额", { exact: true }).waitFor();
+  await assertDayClose();
+  const allocation = page.getByText("按资产类别", { exact: true });
+  await allocation.click();
   await page
-    .getByRole("button", { name: "查看账号分布", exact: false })
-    .click();
+    .getByRole("list", { name: "分组金额与占比" })
+    .getByText("美股", { exact: true })
+    .waitFor();
+  await assertDayClose();
+
+  const details = page.getByRole("button", {
+    name: "查看账号分布",
+    exact: false,
+  });
+  await checkViewports("资产分析", [
+    worth,
+    accountScope,
+    allocation,
+    details,
+    nav("登录安全"),
+  ]);
+  await assertDayClose();
+  await details.press("Enter");
   const distributions = page.getByRole("dialog", {
     name: "账号资产分布 · USD",
   });
   await distributions.getByRole("button", { name: "Close" }).click();
   await distributions.waitFor({ state: "hidden" });
-  assert(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-    "Dashboard must fit a mobile viewport",
+
+  const dates = page
+    .getByRole("button", { name: /^\d{4}-\d{2}-\d{2} 每日盈亏/ })
+    .and(page.locator(":enabled"));
+  const firstDay = dates.first();
+  await firstDay.waitFor();
+  assert.equal(await dates.and(page.locator('[tabindex="0"]')).count(), 1);
+  await firstDay.focus();
+  let chosenDay = firstDay;
+  if ((await dates.count()) > 1) {
+    await page.keyboard.press("ArrowRight");
+    chosenDay = dates.nth(1);
+    assert(
+      await chosenDay.evaluate((button) => button === document.activeElement),
+      "Right arrow must focus the next calendar day",
+    );
+    await page.keyboard.press("ArrowLeft");
+    assert(
+      await firstDay.evaluate((button) => button === document.activeElement),
+    );
+    await page.keyboard.press("ArrowRight");
+  }
+  const date = await chosenDay.getAttribute("data-date");
+  assert(date);
+  await page.keyboard.press("Enter");
+  const daily = page.getByRole("dialog", { name: date + " · 每日明细" });
+  await daily.waitFor();
+  await dismissWithEscape(daily);
+  await page.waitForFunction(
+    (value) => document.activeElement?.getAttribute("data-date") === value,
+    date,
   );
+  if (beforeRefresh.totalUsd !== null) {
+    await page
+      .getByRole("button", { name: "资产走势", exact: true })
+      .press("Enter");
+    const trend = page.getByRole("group", { name: "资产走势，最近 7 天" });
+    const point = trend.getByRole("status");
+    const lastPoint = beforeRefresh.date + " · 资产走势 · " + expectedWorth;
+    await trend.press("End");
+    await point.filter({ hasText: lastPoint }).waitFor();
+    await trend.press("Home");
+    assert.notEqual(await point.textContent(), lastPoint);
+    await trend.press("End");
+    assert.equal(await point.textContent(), lastPoint);
+    await page.getByRole("img", { name: "按资产类别的美元估值占比" }).waitFor();
+    await dates
+      .and(page.locator('[data-date="' + beforeRefresh.date + '"]'))
+      .press("Enter");
+    const closeDay = page.getByRole("dialog", {
+      name: beforeRefresh.date + " · 每日明细",
+    });
+    await closeDay.getByText(expectedWorth, { exact: true }).waitFor();
+    await dismissWithEscape(closeDay);
+  }
   console.log(
-    "Synthetic UI smoke passed: two account binding, all-wallet refresh, 9,044.4 combined, 8,794.4 single, classification and mobile.",
+    "Synthetic UI smoke passed: two accounts, four wallets each, totals, stale observations, day close, keyboard, and 1440/768/390px layouts.",
   );
 
   const authenticator = await page.context().newCDPSession(page);
@@ -170,17 +417,20 @@ try {
       automaticPresenceSimulation: true,
     },
   });
-  await page.getByRole("link", { name: "登录安全" }).click();
+  await nav("登录安全").click();
   await page.getByText("尚未绑定 Passkey。").waitFor();
+  const addPasskey = page.getByRole("button", { name: "添加 Passkey" });
+  const logout = page.getByRole("button", { name: "退出登录" });
+  await checkViewports("登录安全", [addPasskey, logout, nav("资产分析")]);
   const registered = page.waitForResponse(
     (result) =>
       result.url().endsWith("/auth/passkeys") &&
       result.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "添加 Passkey" }).click();
+  await addPasskey.click();
   assert.equal((await registered).status(), 204);
   await page.getByRole("button", { name: "移除", exact: true }).waitFor();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await logout.click();
 
   const passkey = page.getByRole("button", { name: "使用 Passkey 登录" });
   const signedIn = page.waitForResponse((result) =>
@@ -195,7 +445,7 @@ try {
   await page.getByRole("button", { name: "移除", exact: true }).click();
   await page.getByRole("button", { name: "确认移除" }).click();
   await page.getByText("尚未绑定 Passkey。").waitFor();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await logout.click();
   const rejected = page.waitForResponse((result) =>
     result.url().endsWith("/auth/login/passkey"),
   );

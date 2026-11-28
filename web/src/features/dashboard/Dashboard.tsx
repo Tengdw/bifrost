@@ -1,13 +1,15 @@
-import { useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useId, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { Button, ConfigProvider, Modal, Segmented, Select, Table } from "antd";
-import { graphic } from "echarts/core";
+import { color, graphic } from "echarts/core";
+import { bifrostTheme, ledgerColors } from "../../theme";
 import { Chart } from "./Chart";
 import type { ChartOption } from "./Chart";
-import { money, numberClass, percent, signed, usd } from "./format";
+import { numberClass, percent, useDashboardAmounts } from "./format";
 import { allAccounts, shiftDate, shiftMonth, wallets } from "./model";
 import type {
   AccountOption,
+  Amount,
   Calendar,
   Daily,
   DashboardSelection,
@@ -17,28 +19,41 @@ import type {
 import brand from "./brand.png";
 import "./dashboard.css";
 
-const tones = ["#ca9a40", "#476e68", "#84a99b", "#c1c9c4"];
-const metrics = [
-  { label: "资产走势", key: "closingUsd", format: usd },
-  { label: "每日收益额", key: "pnlUsd", format: signed },
-  { label: "每日收益率", key: "returnRate", format: percent },
-] as const;
+export { bifrostTheme };
 
-export const bifrostTheme = {
-  token: {
-    colorPrimary: "#386d5e",
-    borderRadius: 8,
-    fontFamily:
-      '-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif',
-    colorText: "#23332d",
-  },
+const { tones } = ledgerColors;
+
+const calendarShortcuts: Record<string, number> = {
+  ArrowLeft: -1,
+  ArrowRight: 1,
+  ArrowUp: -7,
+  ArrowDown: 7,
 };
 
-export function Masthead({ children }: { children?: ReactNode }) {
+function missingEquity(daily: Daily) {
+  if (daily.closingUsd === null) return "日终权益不完整";
+  if (daily.openingUsd === null) return "日初权益不完整";
+  return null;
+}
+
+function missingDailyReturn(daily: Daily) {
   return (
-    <header>
+    missingEquity(daily) ??
+    (daily.netFlowUsd === null ? "外部资金流水不完整" : null)
+  );
+}
+
+export function Masthead({
+  children,
+  homeHref = "/",
+}: {
+  children?: ReactNode;
+  homeHref?: string;
+}) {
+  return (
+    <header className="masthead">
       <div className="frame mast">
-        <a className="brand" href="./" aria-label="Bifrost 资产工作台">
+        <a className="brand" href={homeHref} aria-label="Bifrost 资产工作台">
           <img src={brand} alt="" />
           Bifrost
           <span className="divider" />
@@ -56,6 +71,7 @@ interface Props {
   accounts: AccountOption[];
   overview: Overview | null;
   performance: Performance | null;
+  performancePending?: boolean;
   calendar: Calendar | null;
   minMonth: string;
   latestDate: string;
@@ -70,6 +86,7 @@ export function Dashboard({
   accounts,
   overview,
   performance,
+  performancePending = false,
   calendar,
   minMonth,
   latestDate,
@@ -77,6 +94,12 @@ export function Dashboard({
   navigation,
   preview = false,
 }: Props) {
+  const { usdAmount, usd, signedAmount, signedUsd } = useDashboardAmounts();
+  const metrics = [
+    { label: "资产走势", key: "closingUsd", format: usd },
+    { label: "每日收益额", key: "pnlUsd", format: signedAmount },
+    { label: "每日收益率", key: "returnRate", format: percent },
+  ] as const;
   const { account, range, month } = selection;
   const maxMonth = latestDate.slice(0, 7);
   const [metric, setMetric] = useState(0);
@@ -84,10 +107,16 @@ export function Dashboard({
     "每日盈亏",
   );
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [focusedDay, setFocusedDay] = useState<string | null>(null);
+  const [previousClose, setPreviousClose] = useState<{
+    account: string;
+    day: Daily;
+  }>();
   const [accountDetails, setAccountDetails] = useState(false);
   const [allocationMode, setAllocationMode] = useState<"按钱包" | "按资产类别">(
     "按钱包",
   );
+  const calendarNoteId = useId();
 
   const calendarMetric =
     calendarMode === "每日盈亏" ? "pnlUsd" : "assetChangeUsd";
@@ -103,13 +132,50 @@ export function Dashboard({
   );
   const days = new Map(calendar?.days.map((row) => [row.date, row]));
   const active = selectedDay ? days.get(selectedDay) : undefined;
+  const calendarDays = Array.from({ length: daysInMonth }, (_, index) => {
+    const date = month + "-" + String(index + 1).padStart(2, "0");
+    return { date, row: date <= latestDate ? days.get(date) : undefined };
+  });
+  const tabbableDay =
+    calendarDays.find(({ date, row }) => row && date === focusedDay)?.date ??
+    calendarDays.find(({ row }) => row)?.date;
   const view = metrics[metric];
-  const dates =
-    performance?.days.map((row) => row.date.slice(5).replace("-", "/")) ?? [];
-  const values = performance?.days.map((row) => row[view.key]) ?? [];
+  const points = performance?.days ?? [];
+  const closeDate = overview?.date;
+  const currentClose = closeDate
+    ? performancePending
+      ? days.get(closeDate)
+      : points.find(({ date }) => date === closeDate)
+    : undefined;
+  useEffect(() => {
+    if (currentClose && !preview)
+      setPreviousClose({ account, day: currentClose });
+  }, [account, currentClose, preview]);
+  // 区间和月份请求各自更新，仅沿用当前账户同一日终的记录。
+  const closingDay =
+    currentClose ??
+    (performancePending &&
+    previousClose?.account === account &&
+    previousClose.day.date === closeDate
+      ? previousClose.day
+      : undefined);
+  const missingClosingDay =
+    overview?.date && performance ? "该日暂无逐日记录" : null;
+  const dates = points.map(({ date }) => date.slice(5).replace("-", "/"));
+  const values = points.map((row) => row[view.key]);
+  const pointLabels = points.map((row) => {
+    const value = row[view.key];
+    const detail =
+      value !== null
+        ? view.format(value)
+        : metric === 0
+          ? "暂无日终权益"
+          : (missingDailyReturn(row) ?? "暂无可靠收益数据");
+    return row.date + " · " + view.label + " · " + detail;
+  });
 
   const line: ChartOption = {
-    color: ["#327765"],
+    color: [ledgerColors.primary],
     grid: { left: 5, top: 16, bottom: 3, right: 14, containLabel: true },
     tooltip: {
       trigger: "axis",
@@ -119,9 +185,7 @@ export function Dashboard({
         const first = Array.isArray(params) ? params[0] : params;
         const index = first?.dataIndex;
         if (index === undefined) return "";
-        return (
-          dates[index] + "\n" + view.label + "　" + view.format(values[index])
-        );
+        return pointLabels[index] ?? "";
       },
     },
     xAxis: {
@@ -131,7 +195,7 @@ export function Dashboard({
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
-        color: "#73817d",
+        color: ledgerColors.muted,
         fontSize: 11,
         margin: 12,
         interval: Math.ceil(range / 5) - 1,
@@ -144,23 +208,19 @@ export function Dashboard({
       scale: metric === 0,
       splitNumber: 4,
       axisLabel: {
-        color: "#73817d",
+        color: ledgerColors.muted,
         fontSize: 10,
         formatter: (value: number) =>
           metric === 2
             ? percent(String(value), 1, false)
-            : Math.abs(value) >= 1000
-              ? money(
-                  String(value / 1000),
-                  Number.isInteger(value / 1000) ? 0 : 1,
-                ) + "k"
-              : money(String(value), 0),
+            : usdAmount(String(value)),
       },
-      splitLine: { lineStyle: { type: "dashed", color: "#e6eae6" } },
+      splitLine: { lineStyle: { type: "dashed", color: ledgerColors.border } },
     },
     series: [
       {
         type: "line",
+        connectNulls: false,
         data: values.map((value) => (value === null ? null : Number(value))),
         symbolSize: 5,
         showSymbol:
@@ -170,8 +230,14 @@ export function Dashboard({
           metric === 0
             ? {
                 color: new graphic.LinearGradient(0, 0, 0, 1, [
-                  { offset: 0, color: "#90c3ad80" },
-                  { offset: 1, color: "#e8f0e700" },
+                  {
+                    offset: 0,
+                    color: color.modifyAlpha(ledgerColors.primary, 0.19),
+                  },
+                  {
+                    offset: 1,
+                    color: color.modifyAlpha(ledgerColors.primary, 0),
+                  },
                 ]),
               }
             : undefined,
@@ -181,9 +247,18 @@ export function Dashboard({
 
   const groups =
     (allocationMode === "按钱包" ? overview?.wallets : overview?.classes) ?? [];
-  const hasDistribution = groups.some(
-    (group) => group.share !== null && Number(group.share) > 0,
+  const hasNegativeShare = groups.some(
+    ({ share }) => numberClass(share) === "negative",
   );
+  const hasDistribution =
+    groups.every(({ share }) => share !== null) &&
+    !hasNegativeShare &&
+    groups.some(({ share }) => numberClass(share) === "positive");
+  const allocationEmpty = hasNegativeShare
+    ? "含负值，见分组明细"
+    : overview?.totalUsd === null
+      ? "占比待完整估值"
+      : "暂无可绘制占比";
   const donut: ChartOption = {
     tooltip: {
       trigger: "item",
@@ -208,7 +283,11 @@ export function Dashboard({
         type: "pie",
         radius: ["75%", "96%"],
         label: { show: false },
-        itemStyle: { borderWidth: 3, borderColor: "#fff", borderRadius: 4 },
+        itemStyle: {
+          borderWidth: 3,
+          borderColor: ledgerColors.surface,
+          borderRadius: 4,
+        },
         data: groups.map((group, index) => ({
           name: group.name,
           value: group.share === null ? undefined : Number(group.share),
@@ -223,9 +302,28 @@ export function Dashboard({
     onSelect({ ...selection, month: shiftMonth(month, delta) });
   }
 
+  function moveDay(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const step = calendarShortcuts[event.key];
+    if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    for (
+      let target = index + step;
+      target >= 0 && target < daysInMonth;
+      target += step
+    ) {
+      if (!calendarDays[target].row) continue;
+      const button =
+        event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(
+          `[data-date="${calendarDays[target].date}"]`,
+        );
+      button?.focus();
+      return;
+    }
+  }
+
   return (
     <ConfigProvider theme={bifrostTheme}>
-      <Masthead>
+      <Masthead homeHref={preview ? "./index.html" : "/"}>
         {preview ? (
           <span className="demo">
             <i />
@@ -235,12 +333,10 @@ export function Dashboard({
           navigation
         )}
       </Masthead>
-      <main className="frame">
+      <main className="frame dashboard">
         <div className="intro">
           <div>
-            <small>PORTFOLIO ANALYTICS</small>
             <h1>资产分析</h1>
-            <p>查看账户权益、收益表现与资产配置。</p>
           </div>
           <div className="filters">
             <label>
@@ -267,44 +363,64 @@ export function Dashboard({
           </div>
         </div>
         {notices}
-        <section className="top">
-          <article className="hero">
-            <small>PORTFOLIO VALUE</small>
-            <div className="heroName">
-              当前资产总值 <span>USD</span>
-            </div>
-            <strong className="worth">{usd(overview?.totalUsd ?? null)}</strong>
-            <div className="period">
-              <span>近 {range} 天收益额</span>
-              <b>
-                {signed(performance?.pnlUsd ?? null)} <em>USD</em>
-              </b>
-            </div>
-            <div className="period">
-              <span>区间收益率</span>
-              <b>{percent(performance?.returnRate ?? null)}</b>
-            </div>
-            <div className="stamp">
-              <i />
-              {overview?.date
-                ? "截至 " + overview.date.replaceAll("-", "/") + " · 日终估值"
-                : "日终估值"}
-            </div>
-            {overview?.totalUsd === null && (
-              <p className="hero-reason">
-                {overview.coverage.reasons.join("；") || "暂无完整日终估值"}
-                {overview.pricedSubtotalUsd !== null && (
-                  <> · 已估值小计 {usd(overview.pricedSubtotalUsd)}</>
-                )}
+        <section className="hero" aria-label="日终权益摘要">
+          <div className="hero-equity">
+            <h2>期末权益</h2>
+            {overview?.date && (
+              <p className="stamp">
+                截至 <time dateTime={overview.date}>{overview.date}</time> ·
+                UTC+8
               </p>
             )}
-          </article>
+            <strong className="worth">{usd(overview?.totalUsd ?? null)}</strong>
+            {overview?.totalUsd === null && (
+              <>
+                {overview.pricedSubtotalUsd !== null && (
+                  <p className="hero-subtotal">
+                    已估值小计 {usd(overview.pricedSubtotalUsd)}
+                  </p>
+                )}
+                <p className="hero-reason">
+                  {overview.coverage.quality === "unavailable"
+                    ? "暂无日终观测"
+                    : "暂无完整日终估值"}
+                </p>
+              </>
+            )}
+          </div>
+          <dl className="hero-periods">
+            <SummaryItem
+              label="当日资产变化"
+              value={closingDay?.assetChangeUsd ?? null}
+              format={signedUsd}
+              missing={
+                closingDay
+                  ? (missingEquity(closingDay) ?? "暂无当日资产变化")
+                  : missingClosingDay
+              }
+            />
+            <SummaryItem
+              label="当日净流入"
+              value={closingDay?.netFlowUsd ?? null}
+              format={signedUsd}
+              missing={closingDay ? "暂无完整当日净流入" : missingClosingDay}
+            />
+            <SummaryItem
+              label="当日盈亏"
+              value={closingDay?.pnlUsd ?? null}
+              format={signedUsd}
+              missing={
+                closingDay
+                  ? (missingDailyReturn(closingDay) ?? "暂无可靠当日盈亏")
+                  : missingClosingDay
+              }
+            />
+          </dl>
+        </section>
+        <div className="dashboard-charts">
           <article className="panel trends">
             <div className="sectionHead">
-              <div>
-                <small>01 / PERFORMANCE</small>
-                <h2>收益表现</h2>
-              </div>
+              <h2>收益表现</h2>
               <Segmented
                 aria-label="时间范围"
                 value={range}
@@ -315,7 +431,27 @@ export function Dashboard({
                 }))}
               />
             </div>
-            <div className="metricTabs">
+            <dl className="trend-periods">
+              <SummaryItem
+                label={`近 ${range} 天收益额`}
+                value={performance?.pnlUsd ?? null}
+                format={signedUsd}
+                missing={performance && "暂无完整区间盈亏"}
+              />
+              <SummaryItem
+                label="区间收益率"
+                value={performance?.returnRate ?? null}
+                format={percent}
+                missing={performance && "暂无可靠区间收益率"}
+              />
+              <SummaryItem
+                label="区间净流入"
+                value={performance?.netFlowUsd ?? null}
+                format={signedUsd}
+                missing={performance && "暂无完整区间净流入"}
+              />
+            </dl>
+            <div className="metricTabs" role="group" aria-label="走势指标">
               {metrics.map(({ label }, index) => (
                 <button
                   key={label}
@@ -341,125 +477,28 @@ export function Dashboard({
                 <Chart
                   option={line}
                   label={view.label + "，最近 " + range + " 天"}
+                  pointLabels={pointLabels}
                 />
               )}
             </div>
             <div className="lineFoot">
-              <span>
-                {dates.length ? dates[0] + " — " + dates.at(-1) : "—"}
-              </span>
-              <span>
-                区间净流入　{signed(performance?.netFlowUsd ?? null)} USD
-              </span>
+              {performance && (
+                <span>
+                  {performance.from} — {performance.to}
+                </span>
+              )}
             </div>
-          </article>
-        </section>
-        <section className="bottom">
-          <article className="panel calendar">
-            <div className="sectionHead">
-              <div>
-                <small>02 / CALENDAR</small>
-                <h2>每日盈亏日历</h2>
-              </div>
-              <Segmented
-                aria-label="日历指标"
-                size="small"
-                value={calendarMode}
-                onChange={setCalendarMode}
-                options={["每日盈亏", "资产变化"]}
-              />
-            </div>
-            <div className="monthbar">
-              <div>
-                <Button
-                  size="small"
-                  aria-label="上个月"
-                  disabled={month <= minMonth}
-                  onClick={() => moveMonth(-1)}
-                >
-                  ‹
-                </Button>
-                <b>
-                  {year} 年 {monthNumber} 月
-                </b>
-                <Button
-                  size="small"
-                  aria-label="下个月"
-                  disabled={month >= maxMonth}
-                  onClick={() => moveMonth(1)}
-                >
-                  ›
-                </Button>
-              </div>
-              <span>
-                已记录日合计{" "}
-                <strong className={numberClass(monthly)}>
-                  {signed(monthly)} USD
-                </strong>
-              </span>
-            </div>
-            <div className="days">
-              {"一二三四五六日".split("").map((week) => (
-                <div className="weekday" key={week}>
-                  周{week}
-                </div>
-              ))}
-              {Array.from({ length: offset }, (_, index) => (
-                <div key={"blank" + index} />
-              ))}
-              {Array.from({ length: daysInMonth }, (_, index) => {
-                const day = month + "-" + String(index + 1).padStart(2, "0");
-                const row = day <= latestDate ? days.get(day) : undefined;
-                const amount = row?.[calendarMetric] ?? null;
-                return (
-                  <button
-                    key={day}
-                    className={
-                      "day " + (amount === null ? "empty" : numberClass(amount))
-                    }
-                    disabled={!row}
-                    onClick={() => setSelectedDay(day)}
-                    aria-label={
-                      day +
-                      " " +
-                      calendarMode +
-                      " " +
-                      (amount === null ? "无数据" : signed(amount) + " USD")
-                    }
-                  >
-                    <span>{index + 1}</span>
-                    <b>{signed(amount, 0)}</b>
-                  </button>
-                );
-              })}
-            </div>
-            <p className="note">
-              按北京时间结算 · 日期格显示整美元，点击可查看明细。
-            </p>
           </article>
           <article className="panel allocation">
             <div className="sectionHead">
-              <div>
-                <small>03 / ALLOCATION</small>
-                <h2>资产分布</h2>
-              </div>
-              {preview ? (
-                <span className="pill">按钱包</span>
-              ) : (
-                <Select
-                  size="small"
-                  aria-label="资产分布分组"
-                  popupMatchSelectWidth={false}
-                  variant="borderless"
-                  className="pill allocation-control"
-                  value={allocationMode}
-                  onChange={setAllocationMode}
-                  options={["按钱包", "按资产类别"].map((value) => ({
-                    value,
-                    label: value,
-                  }))}
-                />
-              )}
+              <h2>资产分布</h2>
+              <Segmented
+                size="small"
+                aria-label="资产分布分组"
+                value={allocationMode}
+                onChange={setAllocationMode}
+                options={["按钱包", "按资产类别"]}
+              />
             </div>
             <div className="ring">
               {hasDistribution ? (
@@ -468,38 +507,115 @@ export function Dashboard({
                   label={allocationMode + "的美元估值占比"}
                 />
               ) : (
-                <div className="ring-empty" />
+                <div className="ring-empty">
+                  <span>{overview ? allocationEmpty : "—"}</span>
+                </div>
               )}
-              <div className="center">
-                <small>
-                  {allocationMode === "按钱包" ? "钱包类别" : "资产类别"}
-                </small>
-                <b>
-                  {hasDistribution
-                    ? String(groups.length).padStart(2, "0")
-                    : "—"}
-                </b>
-              </div>
             </div>
-            <div>
+            <ul className="allocation-legend" aria-label="分组金额与占比">
               {groups.map((group, index) => (
-                <div
-                  className="legend"
-                  key={group.key}
-                  title={group.coverage.reasons.join("；")}
-                >
-                  <i style={{ background: tones[index % tones.length] }} />
-                  <span>{group.name}</span>
+                <li className="legend" key={group.key}>
+                  <i
+                    aria-hidden="true"
+                    style={{ background: tones[index % tones.length] }}
+                  />
+                  <span className="legend-name">{group.name}</span>
                   <b>{usd(group.valueUsd)}</b>
                   <em>{percent(group.share, 1, false)}</em>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
             <button className="detail" onClick={() => setAccountDetails(true)}>
               查看账号分布 <span>↗</span>
             </button>
           </article>
-        </section>
+        </div>
+        <article className="panel calendar">
+          <div className="sectionHead">
+            <h2>每日盈亏日历</h2>
+            <Segmented
+              aria-label="日历指标"
+              size="small"
+              value={calendarMode}
+              onChange={setCalendarMode}
+              options={["每日盈亏", "资产变化"]}
+            />
+          </div>
+          <div className="monthbar">
+            <div>
+              <Button
+                size="small"
+                aria-label="上个月"
+                disabled={month <= minMonth}
+                onClick={() => moveMonth(-1)}
+              >
+                ‹
+              </Button>
+              <b>
+                {year} 年 {monthNumber} 月
+              </b>
+              <Button
+                size="small"
+                aria-label="下个月"
+                disabled={month >= maxMonth}
+                onClick={() => moveMonth(1)}
+              >
+                ›
+              </Button>
+            </div>
+            <span>
+              已记录日合计{" "}
+              <strong className={numberClass(monthly)}>
+                {signedUsd(monthly)}
+              </strong>
+            </span>
+          </div>
+          <div
+            className="days"
+            role="group"
+            aria-label={`${year} 年 ${monthNumber} 月`}
+            aria-describedby={calendarNoteId}
+          >
+            {"一二三四五六日".split("").map((week) => (
+              <div className="weekday" key={week}>
+                周{week}
+              </div>
+            ))}
+            {Array.from({ length: offset }, (_, index) => (
+              <div key={"blank" + index} />
+            ))}
+            {calendarDays.map(({ date, row }, index) => {
+              const amount = row?.[calendarMetric] ?? null;
+              return (
+                <button
+                  key={date}
+                  data-date={date}
+                  className={
+                    "day " + (amount === null ? "empty" : numberClass(amount))
+                  }
+                  disabled={!row}
+                  tabIndex={date === tabbableDay ? 0 : -1}
+                  onFocus={() => setFocusedDay(date)}
+                  onKeyDown={(event) => moveDay(event, index)}
+                  onClick={() => setSelectedDay(date)}
+                  aria-label={
+                    date +
+                    " " +
+                    calendarMode +
+                    " " +
+                    (amount === null ? "无数据" : signedUsd(amount))
+                  }
+                >
+                  <span>{index + 1}</span>
+                  <b>{signedAmount(amount)}</b>
+                </button>
+              );
+            })}
+          </div>
+          <p className="note" id={calendarNoteId}>
+            按北京时间结算。可用方向键移动焦点，按 Enter 查看明细。
+          </p>
+        </article>
         <footer>
           <span>Bifrost / 资产分析</span>
           <span>{preview ? "示例估值" : "日终估值"} · USD · UTC+8</span>
@@ -531,16 +647,17 @@ export function Dashboard({
             { title: "账号", dataIndex: "name" },
             ...Object.entries(wallets).map(([key, title]) => ({
               title,
+              align: "right" as const,
               render: (_: unknown, row: Overview["accounts"][number]) =>
-                money(
-                  row.wallets.find((wallet) => wallet.key === key)?.valueUsd ??
-                    null,
+                usdAmount(
+                  row.wallets.find((wallet) => wallet.key === key)?.valueUsd,
                 ),
             })),
             {
               title: "总值",
               dataIndex: "totalUsd",
-              render: (value: string | null) => money(value),
+              align: "right",
+              render: usdAmount,
             },
           ]}
         />
@@ -549,18 +666,43 @@ export function Dashboard({
   );
 }
 
+function SummaryItem({
+  label,
+  value,
+  format,
+  missing,
+}: {
+  label: string;
+  value: Amount;
+  format: (value: Amount) => string;
+  missing: string | null;
+}) {
+  return (
+    <div className="period">
+      <dt>{label}</dt>
+      <dd>
+        <strong className={numberClass(value)}>{format(value)}</strong>
+        {value === null && missing && (
+          <p className="metric-reason">{missing}</p>
+        )}
+      </dd>
+    </div>
+  );
+}
+
 function DailyDetail({ daily, preview }: { daily: Daily; preview: boolean }) {
-  const reason = [
-    ...new Set(
-      [...daily.coverage.reasons, daily.returnMissingReason].filter(Boolean),
-    ),
-  ].join("；");
+  const { usd, signedAmount } = useDashboardAmounts();
+  const missing =
+    missingDailyReturn(daily) ??
+    (daily.pnlUsd === null || daily.returnRate === null
+      ? "暂无可靠收益数据"
+      : null);
   const values = [
     ["期初资产", usd(daily.openingUsd)],
-    ["净流入", signed(daily.netFlowUsd)],
-    ["资产变化", signed(daily.assetChangeUsd)],
-    ["当日盈亏", signed(daily.pnlUsd)],
-    ["当日收益率", percent(daily.returnRate)],
+    ["净流入", signedAmount(daily.netFlowUsd)],
+    ["资产变化", signedAmount(daily.assetChangeUsd)],
+    ["当日盈亏", signedAmount(daily.pnlUsd), numberClass(daily.pnlUsd)],
+    ["当日收益率", percent(daily.returnRate), numberClass(daily.returnRate)],
     ["期末资产", usd(daily.closingUsd)],
   ];
   return (
@@ -570,13 +712,13 @@ function DailyDetail({ daily, preview }: { daily: Daily; preview: boolean }) {
           ? "金额均以美元计价，本日外部资金流按日初发生。"
           : "金额均以美元计价。"}
       </p>
-      {values.map(([label, value]) => (
+      {values.map(([label, value, tone]) => (
         <div className="kv" key={label}>
           <span>{label}</span>
-          <b>{value}</b>
+          <b className={tone}>{value}</b>
         </div>
       ))}
-      {reason && <p className="modalNote">{reason}</p>}
+      {missing && <p className="modalNote">{missing}</p>}
     </>
   );
 }

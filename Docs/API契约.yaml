@@ -114,6 +114,50 @@ paths:
           description: 已移除。
         default:
           $ref: '#/components/responses/AuthProblem'
+  "/display-precision":
+    get:
+      operationId: getDisplayPrecision
+      summary: 读取交易所已保存的页面展示精度
+      parameters:
+      - name: exchange
+        in: query
+        required: true
+        schema: {type: string, example: binance}
+      responses:
+        '200':
+          description: 现金小数位、单币持仓报价优先顺序、按市场和交易对索引的最新已保存规则。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cashDigits, holdingQuotePreference, markets]
+                properties:
+                  cashDigits:
+                    type: object
+                    additionalProperties: {type: integer, minimum: 0, maximum: 20}
+                  holdingQuotePreference:
+                    type: array
+                    items: {type: string}
+                  markets:
+                    type: object
+                    required: [spot, usdm]
+                    additionalProperties:
+                      type: object
+                      additionalProperties:
+                        type: array
+                        description: 基础币、报价币、数量小数位、单价小数位。未启用的步长对应 null。
+                        minItems: 4
+                        maxItems: 4
+                        prefixItems:
+                        - {type: string}
+                        - {type: string}
+                        - {type: [integer, 'null'], minimum: 0, maximum: 20}
+                        - {type: [integer, 'null'], minimum: 0, maximum: 20}
+        default:
+          description: 400 缺少交易所，401 未登录，404 未配置交易所，503 数据库不可用。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
   "/capabilities":
     get:
       operationId: getCapabilities

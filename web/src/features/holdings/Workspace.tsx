@@ -85,13 +85,19 @@ export function Workspace() {
   }
   return (
     <>
-      <section>
-        <h2>查看与刷新</h2>
+      <section className="bf-panel" aria-labelledby="collection-controls-title">
+        <div className="bf-panel-heading">
+          <div>
+            <h2 id="collection-controls-title">采集范围</h2>
+            <p>选择需要查看的账号，以及本次采集的钱包。</p>
+          </div>
+        </div>
         <div className="controls">
           <label>
             账号范围
             <Select
               mode="multiple"
+              allowClear
               aria-label="账号范围"
               placeholder="全部启用账号"
               value={selected}
@@ -106,6 +112,7 @@ export function Workspace() {
             刷新钱包
             <Select
               mode="multiple"
+              allowClear
               aria-label="刷新钱包"
               placeholder="四个钱包"
               value={wallets}
@@ -113,15 +120,28 @@ export function Workspace() {
               options={walletOptions}
             />
           </label>
-          <Button loading={sending} onClick={() => void request()}>
-            立即采集
-          </Button>
-          <Button onClick={() => setVersion((v) => v + 1)}>重新读取</Button>
+          <div className="bf-actions">
+            <Button
+              type="primary"
+              loading={sending}
+              onClick={() => void request()}
+            >
+              立即采集
+            </Button>
+            <Button onClick={() => setVersion((v) => v + 1)}>重新读取</Button>
+          </div>
         </div>
+        {tasks.length > 0 && (
+          <p className="bf-panel-note" role="status">
+            正在跟踪采集进度…
+          </p>
+        )}
         {error && <Alert type="info" message={error} />}
         {statuses.length > 0 && (
           <Table
-            scroll={{ x: 650 }}
+            className="bf-sync-table"
+            size="small"
+            scroll={{ x: 560 }}
             rowKey={(r) => r.batchId + r.accountId + r.wallet}
             pagination={false}
             dataSource={statuses}
@@ -132,14 +152,37 @@ export function Workspace() {
                 render: (id: string) =>
                   items.find((a) => a.id === id)?.alias || id,
               },
-              { title: "钱包", dataIndex: "wallet" },
-              { title: "状态", dataIndex: "state" },
-              { title: "说明", dataIndex: "reason" },
+              {
+                title: "钱包",
+                dataIndex: "wallet",
+                render: (wallet: Wallet) =>
+                  walletOptions.find((option) => option.value === wallet)
+                    ?.label ?? wallet,
+              },
+              {
+                title: "状态",
+                dataIndex: "state",
+                render: (state: SyncStatus["state"]) => (
+                  <span className="bf-status" data-state={state}>
+                    {state}
+                  </span>
+                ),
+              },
+              {
+                title: "说明",
+                dataIndex: "reason",
+                render: (reason) => reason ?? "—",
+              },
             ]}
           />
         )}
       </section>
-      <Latest accountIds={selected} revision={version} managed />
+      <Latest
+        accountIds={selected}
+        revision={version}
+        managed
+        accountNames={items}
+      />
     </>
   );
 }

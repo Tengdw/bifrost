@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test:browser": "node tests/smoke.mjs",
+    "test:browser:precision": "node tests/display-precision.browser.mjs",
     "test": "node --test tests/*.test.mjs",
     "lint": "eslint src",
     "format:check": "prettier --check src",

@@ -8,6 +8,7 @@
 .env.*
 !.env.example
 !.env.*.example
+/config.json
 /secrets/
 /credentials/
 /backups/

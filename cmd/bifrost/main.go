@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"bifrost/db/migrations"
+	"bifrost/internal/applog"
 	"bifrost/internal/auth"
 	"bifrost/internal/postgres"
 
@@ -58,6 +60,15 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if actions == 0 {
+		if path := os.Getenv("BIFROST_LOG_FILE"); path != "" {
+			closeLog, err := applog.Open(path)
+			if err != nil {
+				return fmt.Errorf("open application log: %w", err)
+			}
+			defer closeLog()
+		}
+	}
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return fmt.Errorf("invalid demo database configuration")
@@ -137,7 +148,7 @@ func run() error {
 		Addr: cfg.Addr, Handler: applicationHandler(authentication.Require(api), authentication.Handler(), cfg),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	log.Printf("%s workspace: %s", *mode, cfg.Origin)
+	slog.Info("workspace started", "mode", *mode)
 	shutdown := make(chan error, 1)
 	go func() {
 		<-ctx.Done()

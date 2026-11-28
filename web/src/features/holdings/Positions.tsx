@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert, Table } from "antd";
 import { positions } from "../../api/snapshots";
+import { useAmountFormatters } from "../../shared/AmountFormattersContext";
+
 export function Positions({
   accountIds,
   batchId,
@@ -10,6 +12,8 @@ export function Positions({
   batchId: string;
   complete: boolean;
 }) {
+  const { assetAmount, marketQuantity, marketQuoteAmount } =
+    useAmountFormatters();
   const [rows, setRows] = useState<Awaited<ReturnType<typeof positions>>>([]);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -34,13 +38,18 @@ export function Positions({
     return () => c.abort();
   }, [accountIds.join(","), batchId]);
   return (
-    <section>
-      <h2>合约仓位</h2>
-      <p>仓位名义价值单列，不计入组合权益。</p>
+    <section className="bf-panel" aria-labelledby="positions-title">
+      <div className="bf-panel-heading">
+        <div>
+          <h2 id="positions-title">合约仓位</h2>
+          <p>仓位名义价值单列，不计入组合权益。</p>
+        </div>
+      </div>
       {failed ? (
         <Alert type="error" message="仓位读取失败" />
       ) : (
         <Table
+          size="small"
           rowKey={(r) => r.accountId + "/" + r.symbol + "/" + r.side}
           dataSource={rows}
           loading={loading}
@@ -56,10 +65,27 @@ export function Positions({
             { title: "合约", dataIndex: "symbol" },
             { title: "方向", dataIndex: "side" },
             { title: "账户模式", dataIndex: "mode" },
-            { title: "数量", dataIndex: "quantity" },
+            {
+              title: "数量",
+              dataIndex: "quantity",
+              align: "right",
+              render: (_, row) =>
+                marketQuantity(row.quantity, row.symbol, "usdm"),
+            },
             { title: "保证金币", dataIndex: "marginAsset" },
-            { title: "未实现盈亏", dataIndex: "unrealized" },
-            { title: "名义价值", dataIndex: "notional" },
+            {
+              title: "未实现盈亏",
+              dataIndex: "unrealized",
+              align: "right",
+              render: (_, row) => assetAmount(row.unrealized, row.marginAsset),
+            },
+            {
+              title: "名义价值",
+              dataIndex: "notional",
+              align: "right",
+              render: (_, row) =>
+                marketQuoteAmount(row.notional, row.symbol, "usdm"),
+            },
           ]}
         />
       )}

@@ -15,6 +15,7 @@ import (
 	"bifrost/internal/exchange"
 	"bifrost/internal/httpapi"
 	"bifrost/internal/postgres"
+	"bifrost/internal/precision"
 	"bifrost/internal/trades"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -32,6 +33,8 @@ func readSecret(path string) (string, error) {
 
 func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handler, error) {
 	mux := http.NewServeMux()
+	displayRules := precision.Store{Pool: pool}
+	mux.Handle("GET /api/v1/display-precision", httpapi.DisplayPrecision(displayRules.Config))
 	mux.HandleFunc("GET /api/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"mode": mode})
@@ -61,19 +64,23 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		if err = pool.QueryRow(ctx, "select mode from bifrost.workspace_config where singleton").Scan(&stored); err != nil || stored != mode {
 			return nil, errors.New("workspace mode mismatch; explicitly migrate a dedicated database with matching -mode")
 		}
-		srv := current.NewService(ctx, pool, func(ctx context.Context, id, wallet string) (binance.Result, error) {
+		srv := current.NewService(ctx, pool, func(ctx context.Context, id, wallet string, prices *binance.PriceBook) (binance.Result, error) {
 			c, err := a.Credentials(ctx, id)
 			if err != nil {
 				return binance.Result{}, err
 			}
-			collector := binance.Collector{Client: &exchange.Reader{Credentials: c, HTTP: client}}
+			collector := binance.Collector{Prices: prices, Client: &exchange.Reader{Credentials: c, HTTP: client}}
 			if mode == "synthetic" {
-				f := exchange.Synthetic{B: c.APIKey == "demo-b"}
-				collector.Client = f
-				collector.Prices = f.Prices(current.BatchTime(ctx))
+				collector.Client = exchange.Synthetic{B: c.APIKey == "demo-b"}
 			}
 			return collector.Collect(ctx, wallet)
 		})
+		srv.LoadPrices = func(ctx context.Context) *binance.PriceBook {
+			if mode == "synthetic" {
+				return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
+			}
+			return exchange.LoadPrices(ctx, client)
+		}
 		srv.AllAccounts = func(ctx context.Context) ([]string, error) {
 			list, err := a.List(ctx)
 			if err != nil {
@@ -104,6 +111,11 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			}
 			if err := srv.StartScheduler(ctx, automatic); err != nil {
 				return nil, err
+			}
+			if automatic {
+				go displayRules.Run(ctx, "binance", func(ctx context.Context, market string) (map[string]precision.Rule, error) {
+					return exchange.LoadDisplayPrecision(ctx, client, market)
+				})
 			}
 		} else if err := srv.Recover(ctx); err != nil {
 			return nil, err

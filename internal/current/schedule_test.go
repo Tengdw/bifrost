@@ -44,7 +44,7 @@ func TestStartupSkipsAlreadyObservedAccountInSameSlot(t *testing.T) {
 	// Context cancellation ensures that a regression can be examined without emitting any HTTP traffic.
 	serviceCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	svc := NewService(serviceCtx, pool, func(context.Context, string, string) (binance.Result, error) {
+	svc := NewService(serviceCtx, pool, func(context.Context, string, string, *binance.PriceBook) (binance.Result, error) {
 		return binance.Result{}, errors.New("unexpected collection")
 	})
 	svc.AllAccounts = func(context.Context) ([]string, error) { return []string{account}, nil }

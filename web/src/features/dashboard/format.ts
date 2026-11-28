@@ -1,3 +1,4 @@
+import { useAmountFormatters } from "../../shared/AmountFormattersContext";
 import type { Amount } from "./model";
 
 function localized(amount: string, options: Intl.NumberFormatOptions) {
@@ -10,21 +11,29 @@ function decimals(digits: number) {
   return { minimumFractionDigits: digits, maximumFractionDigits: digits };
 }
 
-export function money(amount: Amount, digits = 2) {
-  return amount === null ? "—" : localized(amount, decimals(digits));
-}
+export function useDashboardAmounts() {
+  const { assetAmount } = useAmountFormatters();
 
-export function usd(amount: Amount) {
-  return amount === null ? "—" : "$" + money(amount);
-}
+  function usdAmount(value: Amount | undefined) {
+    return assetAmount(value, "USD");
+  }
 
-export function signed(amount: Amount, digits = 2) {
-  if (amount === null) return "—";
-  const sign = numberClass(amount);
-  return (
-    (sign === "negative" ? "−" : sign === "positive" ? "+" : "") +
-    localized(amount.replace(/^-/, ""), decimals(digits))
-  );
+  function usd(value: Amount) {
+    return value === null ? usdAmount(value) : `$${usdAmount(value)}`;
+  }
+
+  function signedAmount(value: Amount) {
+    if (value === null) return usdAmount(value);
+    const sign = numberClass(value);
+    const prefix = sign === "negative" ? "−" : sign === "positive" ? "+" : "";
+    return prefix + usdAmount(value.replace(/^-/, ""));
+  }
+
+  function signedUsd(value: Amount) {
+    return value === null ? signedAmount(value) : `${signedAmount(value)} USD`;
+  }
+
+  return { usdAmount, usd, signedAmount, signedUsd };
 }
 
 export function percent(amount: Amount, digits = 2, sign = true) {

@@ -9,9 +9,11 @@ services:
       BIFROST_PUBLIC_ORIGIN: ${BIFROST_PUBLIC_ORIGIN:?Set the external HTTPS origin}
       BIFROST_EXPECT_DATABASE: bifrost
       BIFROST_DISABLE_AUTO_SYNC: ${BIFROST_DISABLE_AUTO_SYNC:-0}
+      BIFROST_LOG_FILE: /var/log/bifrost/bifrost.log
       DATABASE_URL_FILE: /run/bifrost/database-url
       MASTER_KEY_FILE: /run/bifrost/master-key
     volumes:
+      - ${BIFROST_RUNTIME_DIR}/logs:/var/log/bifrost
       - ${BIFROST_RUNTIME_DIR:?Use make deploy}/database-url:/run/bifrost/database-url:ro
       - ${BIFROST_RUNTIME_DIR}/master-key:/run/bifrost/master-key:ro
     ports:

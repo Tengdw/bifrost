@@ -1,8 +1,8 @@
 # Bifrost
 
-个人币安多账号资产看板。运行 `make dev` 打开正式前端，开发库使用 `bifrost_test`。首次启动在终端设置管理员账号和密码，随后可绑定 Passkey 与币安只读账号。开发数据从首次真实采集开始积累。浏览器地址为 http://localhost:5173 。
+个人币安多账号资产看板。从根目录的 [`config.example.json`](./config.example.json) 准备私有的 `config.json`，填好数据库连接信息后运行 `make dev`。开发库使用 `bifrost_test`。首次启动在终端设置管理员账号和密码，随后可绑定 Passkey 与币安只读账号。开发数据从首次真实采集开始积累。浏览器地址为 http://localhost:5173 。
 
-生产库使用 `bifrost`。从根目录的 `.env.example` 准备 `.env`，配置反代的 HTTPS 地址后执行 `make deploy`。环境依赖、数据库凭据格式及主密钥备份见[部署指南](./Docs/部署指南.md)。
+生产库使用 `bifrost`。首次安装前准备数据库配置和包含浏览器访问地址的 `.env`，再在 Docker 宿主机运行 `make deploy`。已有的 SSH Docker Compose 安装从本机运行 `make deploy-prod` 更新。环境依赖、部署配置及主密钥备份见[部署指南](./Docs/部署指南.md)。
 
 ## 运行多账号工作区
 

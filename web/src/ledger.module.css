@@ -1,0 +1,52 @@
+@value paper: #f5f5ef;
+@value surface: #ffffff;
+@value ink: #20382f;
+@value muted: #596d62;
+@value border: #d9dfd6;
+@value primary: #285f4d;
+@value positive: #216944;
+@value negative: #9f4237;
+@value gold: #8b682e;
+
+:global(:root) {
+  --bf-paper: paper;
+  --bf-surface: surface;
+  --bf-ink: ink;
+  --bf-muted: muted;
+  --bf-border: border;
+  --bf-primary: primary;
+  --bf-positive: positive;
+  --bf-negative: negative;
+  --bf-gold: gold;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+    sans-serif;
+  color: ink;
+  background: paper;
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+:global(body) {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+:global(button) {
+  font: inherit;
+  cursor: pointer;
+}
+
+:global(button:disabled) {
+  cursor: default;
+}
+
+:global(a:focus-visible),
+:global(button:focus-visible) {
+  outline: 2px solid var(--bf-gold);
+  outline-offset: 2px;
+}

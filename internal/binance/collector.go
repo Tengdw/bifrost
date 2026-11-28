@@ -144,6 +144,7 @@ func (c Collector) spot(ctx context.Context, r *Result) error {
 		}
 		r.Components[b.Asset] = map[string]string{"free": b.Free, "locked": b.Locked}
 	}
+	c.reconcileSpotEarn(ctx, r)
 	return nil
 }
 

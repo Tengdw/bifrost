@@ -1,6 +1,7 @@
 """Local dev and deployment entry points. Never log credentials or source shell files."""
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -30,25 +31,36 @@ def settings():
     return env
 
 
-def database_url(keyfile, database):
-    # The private inventory also contains unrelated entries. Read only the DB block.
-    lines = keyfile.read_text().splitlines()
-    start = next((i for i, line in enumerate(lines)
-                  if line.strip().rstrip(":：") == "数据库配置"), None)
-    if start is None or len(lines) < start + 3:
-        raise ValueError("Missing database section in BIFROST_KEY_FILE")
-    hostport = lines[start + 1].strip()
-    user, sep, password = lines[start + 2].strip().partition("/")
-    if not re.fullmatch(r"[a-zA-Z0-9.-]+:[0-9]+", hostport) or not sep or not user or not password:
-        raise ValueError("Expected host:port and user/password under 数据库配置")
-    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{hostport}/{database}"
+def database_url(config_path, database):
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError("Database config not found. Copy config.example.json to config.json "
+                         "or set BIFROST_CONFIG_FILE.") from None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError("Database config must be valid UTF-8 JSON") from None
+
+    db = config.get("database") if isinstance(config, dict) else None
+    if not isinstance(db, dict):
+        raise ValueError("Database config requires a database object")
+    host = db.get("host")
+    port = db.get("port")
+    user = db.get("user")
+    password = db.get("password")
+    if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z0-9.-]+", host):
+        raise ValueError("database.host must be a hostname or IPv4 address")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("database.port must be an integer between 1 and 65535")
+    if not isinstance(user, str) or not user or not isinstance(password, str) or not password:
+        raise ValueError("database.user and database.password must be nonempty strings")
+    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{database}"
 
 
 def prepare(env, dev):
     database = "bifrost_test" if dev else "bifrost"
+    dsn = database_url(Path(env.get("BIFROST_CONFIG_FILE", "config.json")), database)
     folder = ROOT / ".bifrost" / database
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    dsn = database_url(Path(env.get("BIFROST_KEY_FILE", ".key")), database)
     (folder / "database-url").write_text(dsn)
     master = folder / "master-key"
     source = env.get("BIFROST_DEV_MASTER_KEY_FILE" if dev else "MASTER_KEY_FILE")
@@ -67,8 +79,12 @@ def prepare(env, dev):
                BIFROST_EXPECT_DATABASE=database, BIFROST_RUNTIME_DIR=str(folder),
                BIFROST_RUNTIME_UID=str(os.getuid()) if os.getuid() else "10001",
                BIFROST_RUNTIME_GID=str(os.getgid()) if os.getuid() else "10001")
+    logs = folder / "logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    if dev:
+        env["BIFROST_LOG_FILE"] = str(logs / "bifrost.log")
     if not dev and os.getuid() == 0:
-        for file in (master, folder / "database-url"):
+        for file in (master, folder / "database-url", logs):
             os.chown(file, 10001, 10001)
     return folder
 
