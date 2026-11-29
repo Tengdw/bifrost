@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"bifrost/internal/current"
 	"bifrost/internal/exchange"
 	"bifrost/internal/httpapi"
+	"bifrost/internal/longbridge"
 	"bifrost/internal/postgres"
 	"bifrost/internal/precision"
 	"bifrost/internal/trades"
@@ -64,12 +66,34 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		if err = pool.QueryRow(ctx, "select mode from bifrost.workspace_config where singleton").Scan(&stored); err != nil || stored != mode {
 			return nil, errors.New("workspace mode mismatch; explicitly migrate a dedicated database with matching -mode")
 		}
+		var ignoredAssets []string
+		if err := pool.QueryRow(ctx, "SELECT ignored_assets FROM bifrost.precision_configs WHERE exchange='binance'").Scan(&ignoredAssets); err != nil {
+			return nil, fmt.Errorf("load ignored Binance assets: %w", err)
+		}
+		var equityCloses binance.EquityCloseSource
+		if mode == "readonly" {
+			credentials, err := longbridgeCredentials()
+			if err != nil {
+				return nil, err
+			}
+			if credentials.AppKey != "" {
+				quotes := longbridge.NewClient(credentials.AppKey, credentials.AppSecret, credentials.AccessToken)
+				context.AfterFunc(ctx, quotes.Close)
+				equityCloses = longbridge.NewProvider(quotes)
+			}
+		}
 		srv := current.NewService(ctx, pool, func(ctx context.Context, id, wallet string, prices *binance.PriceBook) (binance.Result, error) {
 			c, err := a.Credentials(ctx, id)
 			if err != nil {
 				return binance.Result{}, err
 			}
-			collector := binance.Collector{Prices: prices, Client: &exchange.Reader{Credentials: c, HTTP: client}}
+			collector := binance.Collector{
+				Client:        &exchange.Reader{Credentials: c, HTTP: client},
+				Prices:        prices,
+				IgnoredAssets: ignoredAssets,
+				EquityCloses:  equityCloses,
+				SnapshotAt:    current.BatchTime(ctx),
+			}
 			if mode == "synthetic" {
 				collector.Client = exchange.Synthetic{B: c.APIKey == "demo-b"}
 			}

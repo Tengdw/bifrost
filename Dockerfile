@@ -24,6 +24,7 @@ FROM scratch AS runtime
 WORKDIR /app
 COPY --from=runtime-data /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=runtime-data /usr/share/zoneinfo/Asia/Shanghai /usr/share/zoneinfo/Asia/Shanghai
+COPY --from=runtime-data /usr/share/zoneinfo/America/New_York /usr/share/zoneinfo/America/New_York
 COPY --from=backend /out/bifrost /app/bifrost
 USER 10001:10001
 EXPOSE 8080

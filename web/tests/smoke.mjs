@@ -272,6 +272,7 @@ try {
   await page.reload();
   await page.getByText("正在采集，结束后自动读取…", { exact: true }).waitFor();
   await page.getByRole("heading", { name: "上次观察（仅供参考）" }).waitFor();
+  await page.getByRole("cell", { name: /^MU 2.* USD$/ }).waitFor();
   const displayed = await latestTotal.textContent();
   assert.equal(displayed, amount.format(expectedTotal));
   await page.getByText("2026-01-01 10:00:00", { exact: true }).waitFor();

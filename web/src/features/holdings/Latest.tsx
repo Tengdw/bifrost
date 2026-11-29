@@ -22,6 +22,9 @@ const balanceComponents = new Set([
   "collateralAmount",
   "redeemingAmt",
 ]);
+function displayEquitySymbols(text: string) {
+  return text.replace(/\bEQ_(?=[A-Z0-9])/g, "");
+}
 function compareUsdDescending(left: string | null, right: string | null) {
   if (left === right) return 0;
   if (left === null) return 1;
@@ -170,7 +173,7 @@ export function Latest({
           <Alert
             type="warning"
             showIcon
-            message={o.coverage.reasons.join("；")}
+            message={displayEquitySymbols(o.coverage.reasons.join("；"))}
           />
         )}
       </section>
@@ -220,7 +223,7 @@ export function Latest({
             {
               title: "说明",
               render: (_: unknown, r: Group) =>
-                r.coverage.reasons.join("；") || "完整",
+                displayEquitySymbols(r.coverage.reasons.join("；")) || "完整",
             },
           ]}
         />
@@ -274,7 +277,8 @@ export function Latest({
                         ]
                           .filter(Boolean)
                           .join(" · ")
-                      : row.coverage.reasons.join("；") || "—"}
+                      : displayEquitySymbols(row.coverage.reasons.join("；")) ||
+                        "—"}
                   </dd>
                 </div>
                 <div>
@@ -287,7 +291,7 @@ export function Latest({
                           ": " +
                           (balanceComponents.has(key)
                             ? assetAmount(value || null, row.asset)
-                            : value),
+                            : displayEquitySymbols(value ?? "")),
                       )
                       .join("；") || "—"}
                   </dd>
@@ -305,7 +309,9 @@ export function Latest({
             {
               title: "资产",
               dataIndex: "asset",
-              render: (asset: string) => <strong>{asset}</strong>,
+              render: (asset: string) => (
+                <strong>{displayEquitySymbols(asset)}</strong>
+              ),
             },
             { title: "账号", dataIndex: "accountId", render: accountLabel },
             {
@@ -367,7 +373,7 @@ export function Latest({
                   r.items
                     .map(
                       (i) =>
-                        i.asset +
+                        displayEquitySymbols(i.asset) +
                         " " +
                         assetAmount(i.quantity, i.asset) +
                         " · " +

@@ -167,3 +167,45 @@ func TestLockedPositionNumericIDKeepsExactDigits(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+func TestSpotIgnoresConfiguredBalancesBeforeValuation(t *testing.T) {
+	c := Collector{IgnoredAssets: []string{"IGNORED"}, Client: fixture{
+		"/api/v3/account": `{"balances":[{"asset":"IGNORED","free":"2","locked":"0"},{"asset":"USD","free":"3","locked":"0"}]}`,
+	}, Prices: FreezePrices(nil, nil, nil)}
+	r, err := c.Collect(context.Background(), "spot")
+	if err != nil || !r.Complete || len(r.Items) != 1 || r.Items[0].Asset != "USD" || len(r.Components) != 1 {
+		t.Fatalf("filtered balances: %+v, %v", r, err)
+	}
+}
+
+type equityCloseFunc func(context.Context, string, time.Time) (Quote, bool)
+
+func (f equityCloseFunc) CloseQuote(ctx context.Context, symbol string, at time.Time) (Quote, bool) {
+	return f(ctx, symbol, at)
+}
+
+func TestFundingCloseUsesSnapshotTimeAcrossMarketClose(t *testing.T) {
+	at := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	c := Collector{Client: fixture{
+		"/sapi/v1/equity/market/tokenized-assets": "[]",
+		"/sapi/v1/asset/get-funding-asset":        "[]",
+		"/sapi/v1/asset/wallet/balance":           `[{"walletName":"Funding","assetBalances":[{"asset":"EQ_MU","free":"2","locked":"0","freeze":"0","withdrawing":"0"}]}]`,
+		"/sapi/v1/equity/market/exchangeInfo":     `{"symbols":[{"symbol":"MU"}]}`,
+	}, Now: func() time.Time { return at.Add(time.Second) }}
+	c.EquityCloses = equityCloseFunc(func(_ context.Context, symbol string, snapshot time.Time) (Quote, bool) {
+		if symbol != "MU" || !snapshot.Equal(c.SnapshotAt) {
+			t.Fatalf("unexpected lookup %s at %s", symbol, snapshot)
+		}
+		return Quote{Price: d("100.25"), PricedAt: at, TradingDay: "2026-11-27", VerifiedClose: true}, !snapshot.Before(at)
+	})
+	c.SnapshotAt = at.Add(-time.Second)
+	r, err := c.Collect(context.Background(), "funding")
+	if err != nil || r.Complete || len(r.Items) != 1 || r.Items[0].Price != nil || r.Items[0].Quantity.String() != "2" {
+		t.Fatalf("pre-close batch: %+v, %v", r, err)
+	}
+	c.SnapshotAt = at
+	r, err = c.Collect(context.Background(), "funding")
+	if err != nil || !r.Complete || len(r.Items) != 1 || r.Items[0].Value().String() != "200.5" || !r.Quotes["EQ_MU"].PricedAt.Equal(at) {
+		t.Fatalf("closed batch: %+v, %v", r, err)
+	}
+}

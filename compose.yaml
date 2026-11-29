@@ -10,9 +10,13 @@ services:
       BIFROST_EXPECT_DATABASE: bifrost
       BIFROST_DISABLE_AUTO_SYNC: ${BIFROST_DISABLE_AUTO_SYNC:-0}
       BIFROST_LOG_FILE: /var/log/bifrost/bifrost.log
+      LONGBRIDGE_APP_KEY: ${LONGBRIDGE_APP_KEY:-}
+      LONGBRIDGE_APP_SECRET: ${LONGBRIDGE_APP_SECRET:-}
+      LONGBRIDGE_ACCESS_TOKEN: ${LONGBRIDGE_ACCESS_TOKEN:-}
       DATABASE_URL_FILE: /run/bifrost/database-url
       MASTER_KEY_FILE: /run/bifrost/master-key
     volumes:
+      - ${BIFROST_RUNTIME_DIR}/market-data:/run/bifrost/market-data:ro
       - ${BIFROST_RUNTIME_DIR}/logs:/var/log/bifrost
       - ${BIFROST_RUNTIME_DIR:?Use make deploy}/database-url:/run/bifrost/database-url:ro
       - ${BIFROST_RUNTIME_DIR}/master-key:/run/bifrost/master-key:ro

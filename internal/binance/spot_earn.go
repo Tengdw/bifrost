@@ -89,6 +89,9 @@ func (c Collector) spotEarnWalletDetails(ctx context.Context) (spot, earn map[st
 		}
 		balances := make(map[string]decimal.Decimal, len(wallet.AssetBalances))
 		for _, row := range wallet.AssetBalances {
+			if slices.Contains(c.IgnoredAssets, row.Asset) {
+				continue
+			}
 			if _, duplicate := balances[row.Asset]; duplicate || row.Asset == "" {
 				return nil, nil, fmt.Errorf("missing or duplicate wallet detail asset")
 			}

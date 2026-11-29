@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import quote
 
@@ -31,7 +32,7 @@ def settings():
     return env
 
 
-def database_url(config_path, database):
+def read_config(config_path):
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -40,6 +41,10 @@ def database_url(config_path, database):
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise ValueError("Database config must be valid UTF-8 JSON") from None
 
+    return config
+
+
+def database_url(config, database):
     db = config.get("database") if isinstance(config, dict) else None
     if not isinstance(db, dict):
         raise ValueError("Database config requires a database object")
@@ -58,7 +63,9 @@ def database_url(config_path, database):
 
 def prepare(env, dev):
     database = "bifrost_test" if dev else "bifrost"
-    dsn = database_url(Path(env.get("BIFROST_CONFIG_FILE", "config.json")), database)
+    config_path = Path(env.get("BIFROST_CONFIG_FILE") or "config.json").resolve()
+    config = read_config(config_path)
+    dsn = database_url(config, database)
     folder = ROOT / ".bifrost" / database
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     (folder / "database-url").write_text(dsn)
@@ -79,6 +86,19 @@ def prepare(env, dev):
                BIFROST_EXPECT_DATABASE=database, BIFROST_RUNTIME_DIR=str(folder),
                BIFROST_RUNTIME_UID=str(os.getuid()) if os.getuid() else "10001",
                BIFROST_RUNTIME_GID=str(os.getgid()) if os.getuid() else "10001")
+    if dev:
+        env["BIFROST_CONFIG_FILE"] = str(config_path)
+    else:
+        # 容器只需要行情配置；数据库继续从独立的 database-url 文件读取。
+        quote_dir = folder / "market-data"
+        quote_dir.mkdir(mode=0o700, exist_ok=True)
+        quote_file = quote_dir / "config.json"
+        with tempfile.NamedTemporaryFile(mode="w", dir=quote_dir, delete=False) as temp:
+            json.dump({"longbridge": config.get("longbridge")}, temp)
+        os.replace(temp.name, quote_file)
+        if os.getuid() == 0:
+            os.chown(quote_dir, 10001, 10001)
+            os.chown(quote_file, 10001, 10001)
     logs = folder / "logs"
     logs.mkdir(mode=0o700, exist_ok=True)
     if dev:
@@ -169,7 +189,7 @@ def main(action):
     compose("build", "app")
     compose("run", "--rm", "app", "-mode", "readonly", "-migrate")
     compose("run", "--rm", "app", "-mode", "readonly", "-admin-init")
-    compose("up", "-d", "app")
+    compose("up", "-d", "--force-recreate", "app")
 
 
 if __name__ == "__main__":

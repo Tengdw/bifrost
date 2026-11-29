@@ -4,5 +4,10 @@
     "port": 5432,
     "user": "bifrost",
     "password": "replace-me"
+  },
+  "longbridge": {
+    "appKey": "",
+    "appSecret": "",
+    "accessToken": ""
   }
 }

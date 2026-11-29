@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,12 +18,19 @@ import (
 type Requester interface {
 	Do(context.Context, string, string, url.Values, any) error
 }
+type EquityCloseSource interface {
+	CloseQuote(context.Context, string, time.Time) (Quote, bool)
+}
+
 type Collector struct {
-	Client     Requester
-	Prices     *PriceBook
-	Now        func() time.Time
-	BStocks    map[string]bool
-	MarketOpen func(context.Context, string, time.Time) (bool, error)
+	EquityCloses  EquityCloseSource
+	SnapshotAt    time.Time
+	IgnoredAssets []string
+	Client        Requester
+	Prices        *PriceBook
+	Now           func() time.Time
+	BStocks       map[string]bool
+	MarketOpen    func(context.Context, string, time.Time) (bool, error)
 }
 type Result struct {
 	Items      []holdings.Item
@@ -135,6 +143,9 @@ func (c Collector) spot(ctx context.Context, r *Result) error {
 		return fmt.Errorf("spot balances missing")
 	}
 	for _, b := range *body.Balances {
+		if slices.Contains(c.IgnoredAssets, b.Asset) {
+			continue
+		}
 		q, e := add(b.Free, b.Locked)
 		if e != nil {
 			return e
@@ -214,6 +225,9 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 		}
 		found = true
 		for _, a := range *w.AssetBalances {
+			if slices.Contains(c.IgnoredAssets, a.Asset) {
+				continue
+			}
 			if strings.HasPrefix(a.Asset, "EQ_") {
 				q, e := add(a.Free, a.Locked)
 				if e != nil {
@@ -239,6 +253,9 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 		r.incomplete("资金钱包未返回股票明细")
 	}
 	for _, b := range rows {
+		if slices.Contains(c.IgnoredAssets, b.Asset) {
+			continue
+		}
 		q, e := add(b.Free, b.Locked)
 		if e != nil {
 			return e
@@ -343,6 +360,9 @@ func (c Collector) earn(ctx context.Context, r *Result) error {
 					return fmt.Errorf("earn duplicate position")
 				}
 				seen[key] = true
+				if slices.Contains(c.IgnoredAssets, row.Asset) {
+					continue
+				}
 				if kind == "locked" && row.Status != "HOLDING" {
 					r.block(key, "定期非持有状态待对账")
 				}
@@ -415,6 +435,9 @@ func (c Collector) futures(ctx context.Context, r *Result) error {
 			return fmt.Errorf("futures assets missing")
 		}
 		for _, a := range *body.Assets {
+			if slices.Contains(c.IgnoredAssets, a.Asset) {
+				continue
+			}
 			if e := r.item("usdm", a.Asset, a.Asset, "other", a.MarginBalance); e != nil {
 				return e
 			}
@@ -432,16 +455,24 @@ func (c Collector) futures(ctx context.Context, r *Result) error {
 
 // equityQuote 要求已验证的市场日历；目录 tradability 不代表现在正在交易。
 func (c Collector) equityQuote(ctx context.Context, symbol string, at time.Time) (Quote, bool) {
-	if c.MarketOpen == nil {
-		return c.Prices.Resolve(symbol, "us_equity", at)
-	}
-	open, err := c.MarketOpen(ctx, symbol, at)
-	if err != nil {
-		return Quote{}, false
+	open := false
+	if c.MarketOpen != nil {
+		var err error
+		open, err = c.MarketOpen(ctx, symbol, at)
+		if err != nil {
+			return Quote{}, false
+		}
 	}
 	if !open {
+		if c.EquityCloses != nil {
+			// 钱包请求可能排队跨过收盘，整批按快照时点选择日 K。
+			if !c.SnapshotAt.IsZero() && c.SnapshotAt.Before(at) {
+				at = c.SnapshotAt
+			}
+			return c.EquityCloses.CloseQuote(ctx, symbol, at)
+		}
 		q, ok := c.Prices.Resolve(symbol, "us_equity", at)
-		return q, ok && q.VerifiedClose
+		return q, ok && (c.MarketOpen == nil || q.VerifiedClose)
 	}
 	var body struct{ Symbol, BidPrice, AskPrice string }
 	if err := c.Client.Do(ctx, "GET", "/sapi/v1/equity/market/quote", url.Values{"symbol": {symbol}}, &body); err != nil || body.Symbol != symbol {
