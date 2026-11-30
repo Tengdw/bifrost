@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func reply(w http.ResponseWriter, status int, body any) {
@@ -117,7 +118,7 @@ func (s *Service) Handler() http.Handler {
 			seen[a] = true
 		}
 		if historyPath || (path == "/api/v1/overview" && q.Get("basis") != "latest") {
-			s.serveHistory(w, r, selected)
+			s.serveHistory(w, r, selected, time.Now())
 			return
 		}
 		allowed := map[string]bool{"accountIds": true}
@@ -190,11 +191,10 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		if path == "/api/v1/overview" {
-			raw, _ := json.Marshal(b.Overview())
-			var overview map[string]any
-			_ = json.Unmarshal(raw, &overview)
-			overview["staleWallets"] = b.staleWallets(wallet, class)
-			reply(w, 200, overview)
+			reply(w, 200, struct {
+				holdings.LatestOverview
+				StaleWallets []map[string]any `json:"staleWallets"`
+			}{b.Overview(), b.staleWallets(wallet, class)})
 			return
 		}
 		rows := []map[string]any{}

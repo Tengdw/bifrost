@@ -1,17 +1,23 @@
 import { z } from "zod";
-import { coverage, decimal, get, group, selection } from "./snapshots";
+import {
+  coverage,
+  decimal,
+  get,
+  group,
+  RequestError,
+  selection,
+} from "./snapshots";
 import type { AllocationGroup, Overview } from "../features/dashboard/model";
-import { assetClasses, wallets } from "../features/dashboard/model";
+import { symbolGroups, wallets } from "../features/dashboard/model";
 
 const amount = decimal.nullable();
 const walletValues = z.array(
   group.extend({ wallet: z.enum(["spot", "funding", "earn", "usdm"]) }),
 );
-const classValues = z.array(
-  group.extend({ assetClass: z.enum(["us_equity", "other"]) }),
-);
+const observedAt = z.iso.datetime({ offset: true }).nullable();
 const overviewSchema = z.object({
-  date: z.iso.date(),
+  batchId: z.uuid(),
+  observedAt,
   totalUsd: amount,
   pricedSubtotalUsd: amount,
   coverage,
@@ -23,10 +29,19 @@ const overviewSchema = z.object({
     }),
   ),
   allocation: walletValues,
-  assetClassAllocation: classValues,
+  symbols: z.array(
+    z.object({
+      symbol: z.string().min(1),
+      assetClass: z.enum(["us_equity", "other"]),
+      valueUsd: amount,
+      share: amount,
+      coverage,
+    }),
+  ),
 });
 const daily = z.object({
   date: z.iso.date(),
+  observedAt: observedAt.default(null),
   openingUsd: amount,
   closingUsd: amount,
   assetChangeUsd: amount,
@@ -55,16 +70,11 @@ const calendar = z.object({
   coverage,
 });
 
-function groups(
-  entries: (
-    z.infer<typeof walletValues>[number] | z.infer<typeof classValues>[number]
-  )[],
-  names: Record<string, string>,
+function walletGroups(
+  entries: z.infer<typeof walletValues>,
 ): AllocationGroup[] {
-  return Object.entries(names).map(([key, name]) => {
-    const entry = entries.find(
-      (value) => ("wallet" in value ? value.wallet : value.assetClass) === key,
-    );
+  return Object.entries(wallets).map(([key, name]) => {
+    const entry = entries.find(({ wallet }) => wallet === key);
     return {
       key,
       name,
@@ -75,36 +85,51 @@ function groups(
   });
 }
 
-export async function dayClose(
+export async function latestOverview(
   signal: AbortSignal,
   ids: string[],
   names: Map<string, string>,
-): Promise<Overview> {
-  const query = selection(ids);
-  query.set("basis", "day_close");
-  const data = await get("overview?" + query, signal, overviewSchema);
+): Promise<(Overview & { batchId: string }) | null> {
+  const data = await get(
+    "overview?" + latestQuery(ids),
+    signal,
+    overviewSchema,
+  ).catch((error: unknown) => {
+    if (error instanceof RequestError && error.missingSnapshot) return null;
+    throw error;
+  });
+  if (!data) return null;
   return {
-    date: data.date,
+    batchId: data.batchId,
+    observedAt: data.observedAt,
     totalUsd: data.totalUsd,
     pricedSubtotalUsd: data.pricedSubtotalUsd,
     coverage: data.coverage,
-    wallets: groups(data.allocation, wallets),
-    classes: groups(data.assetClassAllocation, assetClasses),
+    wallets: walletGroups(data.allocation),
+    symbols: symbolGroups(data.symbols),
     accounts: data.accountRows.map((account) => ({
       id: account.accountId,
       name: names.get(account.accountId) ?? account.accountId,
       totalUsd: account.totalUsd,
-      wallets: groups(account.wallets, wallets),
+      wallets: walletGroups(account.wallets),
     })),
   };
+}
+
+function latestQuery(ids: string[], batchId?: string) {
+  const query = selection(ids);
+  query.set("basis", "latest");
+  if (batchId) query.set("batchId", batchId);
+  return query;
 }
 
 export function historyWindow(
   signal: AbortSignal,
   ids: string[],
   range: number,
+  batchId?: string,
 ) {
-  const query = selection(ids);
+  const query = latestQuery(ids, batchId);
   query.set("days", String(range));
   return get("performance?" + query, signal, window);
 }
@@ -113,8 +138,22 @@ export function historyCalendar(
   signal: AbortSignal,
   ids: string[],
   month: string,
+  batchId?: string,
 ) {
-  const query = selection(ids);
+  const query = latestQuery(ids, batchId);
   query.set("month", month);
   return get("calendar?" + query, signal, calendar);
+}
+
+export function historyDay(
+  signal: AbortSignal,
+  ids: string[],
+  date: string,
+  batchId?: string,
+) {
+  return get(
+    "calendar/" + date + "?" + latestQuery(ids, batchId),
+    signal,
+    daily,
+  );
 }

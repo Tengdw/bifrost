@@ -1,7 +1,7 @@
 import {
   allAccounts,
-  assetClasses,
   shiftDate,
+  symbolGroups,
   wallets,
 } from "../../web/src/features/dashboard/model";
 import type {
@@ -18,6 +18,7 @@ export type PreviewScenario = "complete" | "missing-price" | "missing-flows";
 
 const firstDate = "2026-08-19";
 export const latestDate = "2026-11-16";
+const observedAt = latestDate + "T14:30:00+08:00";
 export const minMonth = firstDate.slice(0, 7);
 
 const missingPriceDates = [latestDate, "2026-11-12"];
@@ -73,7 +74,7 @@ const histories = fixtures.map((account, index) => {
 
 interface Position {
   wallet: keyof typeof wallets;
-  assetClass: keyof typeof assetClasses;
+  symbol: string;
   cents: number | null;
 }
 
@@ -83,18 +84,20 @@ function positions(index: number, scenario: PreviewScenario): Position[] {
   const spot = Math.round(closing * weights.spot);
   const funding = Math.round(closing * weights.funding);
   const earn = Math.round(closing * weights.earn);
+  const bnb = Math.round(closing * 0.004);
   return [
-    { wallet: "spot", assetClass: "other", cents: spot },
-    { wallet: "funding", assetClass: "other", cents: funding - equityCents },
+    { wallet: "spot", symbol: "BTC", cents: spot - bnb },
+    { wallet: "spot", symbol: "BNB", cents: bnb },
+    { wallet: "funding", symbol: "USDT", cents: funding - equityCents },
     {
       wallet: "funding",
-      assetClass: "us_equity",
+      symbol: "MU",
       cents: scenario === "missing-price" && index === 0 ? null : equityCents,
     },
-    { wallet: "earn", assetClass: "other", cents: earn },
+    { wallet: "earn", symbol: "ETH", cents: earn },
     {
       wallet: "usdm",
-      assetClass: "other",
+      symbol: "USDT",
       cents: closing - spot - funding - earn,
     },
   ];
@@ -127,7 +130,7 @@ function priceCoverage(cents: number | null) {
 function allocation(
   names: Record<string, string>,
   items: Position[],
-  dimension: "wallet" | "assetClass",
+  dimension: "wallet" | "symbol",
   total: number | null,
 ): AllocationGroup[] {
   return Object.entries(names).map(([key, name]) => {
@@ -164,12 +167,31 @@ function overviewFor(indices: number[], scenario: PreviewScenario): Overview {
   const values = items.map(({ cents }) => cents);
   const total = completeSum(values);
   return {
-    date: latestDate,
+    observedAt,
     totalUsd: amount(total),
     pricedSubtotalUsd: amount(sum(values.filter((value) => value !== null))),
     coverage: priceCoverage(total),
     wallets: allocation(wallets, items, "wallet", total),
-    classes: allocation(assetClasses, items, "assetClass", total),
+    symbols: symbolGroups(
+      allocation(
+        Object.fromEntries(items.map(({ symbol }) => [symbol, symbol])),
+        items,
+        "symbol",
+        total,
+      )
+        .sort((left, right) => {
+          if (left.valueUsd === null) return right.valueUsd === null ? 0 : 1;
+          if (right.valueUsd === null) return -1;
+          return Number(right.valueUsd) - Number(left.valueUsd);
+        })
+        .map(({ key, valueUsd, share, coverage }) => ({
+          symbol: key,
+          assetClass: key === "MU" ? "us_equity" : "other",
+          valueUsd,
+          share,
+          coverage,
+        })),
+    ),
     accounts: byAccount.map(({ row }) => row),
   };
 }
@@ -202,11 +224,14 @@ function historyFor(indices: number[], scenario: PreviewScenario) {
         : pnl / (opening + flow);
     const reasons = [
       ...(opening === null ? ["日初" + missingStockReason] : []),
-      ...(closing === null ? ["日终" + missingStockReason] : []),
+      ...(closing === null
+        ? [(date === latestDate ? "今日" : "日终") + missingStockReason]
+        : []),
       ...(flow === null ? [missingFlowReason] : []),
     ];
     const daily: Daily = {
       date,
+      observedAt: date === latestDate ? observedAt : null,
       openingUsd: amount(opening),
       closingUsd: amount(closing),
       assetChangeUsd: amount(change),
@@ -270,6 +295,7 @@ export function previewData(
   const rows = historyFor(indices, scenario);
   return {
     overview: overviewFor(indices, scenario),
+    today: rows.at(-1)!.daily,
     performance: performanceFor(rows.slice(-range)),
     calendar: calendarFor(
       month,

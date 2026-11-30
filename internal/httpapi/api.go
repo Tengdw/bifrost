@@ -68,7 +68,12 @@ func serveOverview(w http.ResponseWriter, r *http.Request, store postgres.Store)
 	}
 	snap, ok := readSnapshot(w, r, store, "", time.Time{})
 	if ok {
-		write(w, 200, holdings.Summarize(snap))
+		overview := holdings.Summarize(snap)
+		write(w, 200, holdings.LatestOverview{
+			Overview:   overview,
+			ObservedAt: &snap.At,
+			Symbols:    holdings.Symbols([]holdings.Snapshot{snap}, overview.TotalUSD, snap.At),
+		})
 	}
 }
 func serveItems(w http.ResponseWriter, r *http.Request, store postgres.Store) {

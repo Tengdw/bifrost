@@ -70,6 +70,12 @@ type Overview struct {
 	Accounts []AccountRow     `json:"accountRows"`
 }
 
+type LatestOverview struct {
+	Overview
+	ObservedAt *time.Time    `json:"observedAt"`
+	Symbols    []SymbolValue `json:"symbols"`
+}
+
 func (s Snapshot) coverage() Coverage {
 	return Coverage{"complete", []string{}, s.At, []string{s.Account}}
 }
@@ -84,15 +90,23 @@ func (i Item) Value() *decimal.Decimal {
 	v := i.Quantity.Mul(*i.Price)
 	return &v
 }
+func (s Snapshot) missingWallets(wallet string) []string {
+	var reasons []string
+	for _, w := range WalletNames {
+		if (wallet == "" || wallet == w) && !slices.Contains(s.Wallets, w) {
+			reasons = append(reasons, w+" 未观察")
+		}
+	}
+	return reasons
+}
+
 func (s Snapshot) group(wallet, class string) Group {
 	sum := decimal.Zero
 	priced := false
 	g := Group{Wallet: wallet, Class: class, Coverage: s.coverage()}
-	for _, w := range WalletNames {
-		if (wallet == "" || wallet == w) && !slices.Contains(s.Wallets, w) {
-			g.Coverage.Quality = "partial"
-			g.Coverage.Reasons = append(g.Coverage.Reasons, w+" 未观察")
-		}
+	if missing := s.missingWallets(wallet); len(missing) > 0 {
+		g.Coverage.Quality = "partial"
+		g.Coverage.Reasons = append(g.Coverage.Reasons, missing...)
 	}
 	for _, i := range s.Items {
 		if (wallet != "" && i.Wallet != wallet) || (class != "" && i.Class != class) {

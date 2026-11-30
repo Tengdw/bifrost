@@ -43,6 +43,7 @@ const staleWallet = z.object({
 const overviewSchema = z.object({
   batchId: z.uuid(),
   asOf: z.iso.datetime({ offset: true }),
+  observedAt: z.iso.datetime({ offset: true }).nullable().default(null),
   totalUsd: decimal.nullable(),
   pricedSubtotalUsd: decimal.nullable(),
   staleWallets: z.array(staleWallet).default([]),

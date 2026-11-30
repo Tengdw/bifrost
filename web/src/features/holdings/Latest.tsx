@@ -1,4 +1,5 @@
 import { displayTime } from "../../shared/displayTime";
+import { compareDecimal } from "../../shared/decimal";
 import { Positions } from "./Positions";
 import { useEffect, useState } from "react";
 import { Alert, Button, Segmented, Table } from "antd";
@@ -32,14 +33,7 @@ function compareUsdDescending(left: string | null, right: string | null) {
   if (left === null) return 1;
   if (right === null) return -1;
 
-  // 对齐小数位后再比较，保留 API 金额的完整精度。
-  const [leftWhole, leftFraction = ""] = left.split(".");
-  const [rightWhole, rightFraction = ""] = right.split(".");
-  const scale = Math.max(leftFraction.length, rightFraction.length);
-  const leftScaled = BigInt(leftWhole + leftFraction.padEnd(scale, "0"));
-  const rightScaled = BigInt(rightWhole + rightFraction.padEnd(scale, "0"));
-  if (leftScaled > rightScaled) return -1;
-  return leftScaled < rightScaled ? 1 : 0;
+  return compareDecimal(right, left);
 }
 function percentage(ratio: string | null) {
   if (ratio === null) return "—";
@@ -153,7 +147,11 @@ export function Latest({
             <h2 id="holdings-summary-title">本批资产</h2>
             <p className="bf-observed-at">
               <span>{managed ? "所选账号" : "合成账号"} · 观察时间</span>
-              <time dateTime={o.asOf}>{displayTime(o.asOf)}</time>
+              {o.observedAt ? (
+                <time dateTime={o.observedAt}>{displayTime(o.observedAt)}</time>
+              ) : (
+                <span>暂无成功观察</span>
+              )}
             </p>
           </div>
         </div>

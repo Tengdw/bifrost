@@ -47,7 +47,7 @@ func TestPersistedOverview(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := get("/api/v1/overview?basis=latest")
-	if first["totalUsd"] != "1000" {
+	if first["totalUsd"] != "1000" || first["observedAt"] == nil || first["observedAt"] != first["asOf"] {
 		t.Fatal(first)
 	}
 	if err = store.SeedExample(ctx, true); err != nil {
@@ -56,6 +56,15 @@ func TestPersistedOverview(t *testing.T) {
 	latest := get("/api/v1/overview?basis=latest")
 	if v, ok := latest["totalUsd"]; !ok || v != nil || latest["pricedSubtotalUsd"] != "800" {
 		t.Fatal(latest)
+	}
+	symbols, ok := latest["symbols"].([]any)
+	if !ok || len(symbols) != 2 {
+		t.Fatal(latest)
+	}
+	cash, stock := symbols[0].(map[string]any), symbols[1].(map[string]any)
+	if cash["symbol"] != "USD" || cash["valueUsd"] != "800" || cash["share"] != nil ||
+		stock["symbol"] != "MU" || stock["assetClass"] != "us_equity" || stock["valueUsd"] != nil {
+		t.Fatal(symbols)
 	}
 	for _, tc := range []struct {
 		batch string

@@ -151,6 +151,13 @@
   color: var(--bf-muted);
   font-size: 12px;
 }
+.today-status {
+  color: var(--bf-gold);
+}
+.hero .today-status {
+  margin-bottom: 5px;
+  font-size: 12px;
+}
 .worth {
   display: block;
   margin-top: 6px;
@@ -286,10 +293,14 @@
   grid-template-rows: minmax(205px, 1fr);
 }
 .lineFoot {
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  justify-content: space-between;
   padding-top: 4px;
   color: var(--bf-muted);
   font-size: 11px;
+}
+.lineFoot > span:last-child {
+  margin-inline-start: auto;
 }
 .chart-empty {
   display: grid;
@@ -341,6 +352,30 @@
 .legend b,
 .legend em {
   text-align: right;
+}
+.legend-toggle {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bf-primary);
+  text-align: start;
+}
+.other-symbols {
+  grid-column: 2 / -1;
+  margin: 0;
+  padding: 0 0 0 9px;
+  border-inline-start: 1px solid var(--bf-border);
+  list-style: none;
+}
+.other-symbols .legend {
+  grid-template-columns: minmax(0, 1fr) minmax(min-content, auto) minmax(
+      37px,
+      auto
+    );
+}
+.other-symbols .legend:last-child {
+  border-bottom: 0;
 }
 .legend em {
   color: var(--bf-muted);

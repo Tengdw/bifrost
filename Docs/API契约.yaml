@@ -314,7 +314,7 @@ paths:
   "/overview":
     get:
       operationId: getOverview
-      summary: 当前权益、账号矩阵及按钱包与资产类别的分布
+      summary: 权益、账号矩阵及持仓分布
       parameters:
       - name: accountIds
         in: query
@@ -332,7 +332,7 @@ paths:
       - name: basis
         in: query
         required: false
-        description: 看板主卡与环图共用最近日终；latest 供查看最新采集。
+        description: 资产分析页显式选择 latest，主卡、分布和账号明细共用最新采集批次。
         schema:
           type: string
           enum:
@@ -362,8 +362,10 @@ paths:
   "/performance":
     get:
       operationId: getPerformance
-      summary: 过去 7/30/90 个完整自然日的折线与区间摘要
+      summary: 7/30/90 天的折线与区间摘要
       parameters:
+      - "$ref": "#/components/parameters/HistoryBasis"
+      - "$ref": "#/components/parameters/HistoryBatch"
       - name: accountIds
         in: query
         required: false
@@ -380,7 +382,7 @@ paths:
       - name: days
         in: query
         required: false
-        description: 截至最近已结束的北京时间自然日。
+        description: basis=latest 时最后一天为北京时间今天；默认截至最近已结束日。
         schema:
           type: integer
           enum:
@@ -406,6 +408,8 @@ paths:
       operationId: getCalendar
       summary: 选定月份各自然日及已记录日小计
       parameters:
+      - "$ref": "#/components/parameters/HistoryBasis"
+      - "$ref": "#/components/parameters/HistoryBatch"
       - name: accountIds
         in: query
         required: false
@@ -444,6 +448,8 @@ paths:
       operationId: getDay
       summary: 日历点击明细；口径与曲线同日点相同
       parameters:
+      - "$ref": "#/components/parameters/HistoryBasis"
+      - "$ref": "#/components/parameters/HistoryBatch"
       - name: date
         in: path
         required: true
@@ -777,6 +783,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
 components:
+  parameters:
+    HistoryBasis:
+      name: basis
+      in: query
+      description: latest 在北京时间今天使用最新批次作为进行中的权益观察；历史日期使用日终。
+      schema: {type: string, enum: [day_close, latest], default: day_close}
+    HistoryBatch:
+      name: batchId
+      in: query
+      description: 搭配 latest 使用，固定为 overview 返回的批次，供同屏核对。
+      schema: {type: string, format: uuid}
   requestBodies:
     WebAuthnResponse:
       description: 浏览器 PublicKeyCredential.toJSON() 的结果。待验证的挑战由同源 Cookie 关联，仅能使用一次。
@@ -805,8 +822,7 @@ components:
       type: apiKey
       in: cookie
       name: __Host-bifrost_session
-      description: HTTPS 部署中的登录 Cookie。仅本机 HTTP 调试使用 bifrost_local_session。
-      description: 受保护入口签发和校验的 HttpOnly 会话；不是币安凭据。
+      description: HTTPS 部署中由受保护入口签发和校验的 HttpOnly 会话 Cookie。仅本机 HTTP 调试使用 bifrost_local_session。
   schemas:
     PositionReplay:
       type: object
@@ -1038,6 +1054,23 @@ components:
           type: string
           format: date
           description: 日终视图按北京时间标注的已结束自然日。
+        observedAt:
+          description: 最新批次中所选账号的最近实际观察时间。没有成功观察时为空。
+          anyOf:
+          - {type: string, format: date-time}
+          - {type: 'null'}
+        symbols:
+          type: array
+          description: 最新批次按标的聚合的 USD 估值，份额以组合完整权益为分母。
+          items:
+            type: object
+            required: [symbol, assetClass, valueUsd, share, coverage]
+            properties:
+              symbol: {type: string}
+              assetClass: {"$ref": "#/components/schemas/AssetClass"}
+              valueUsd: {"$ref": "#/components/schemas/NullableDecimal"}
+              share: {"$ref": "#/components/schemas/NullableDecimal"}
+              coverage: {"$ref": "#/components/schemas/Coverage"}
         staleWallets:
           type: array
           items: {"$ref": "#/components/schemas/StaleWallet"}
@@ -1090,6 +1123,11 @@ components:
         date:
           type: string
           format: date
+        observedAt:
+          description: 当日指标对应的实际观察时间，缺少观察时为空。
+          anyOf:
+          - {type: string, format: date-time}
+          - {type: 'null'}
         openingUsd:
           "$ref": "#/components/schemas/NullableDecimal"
         closingUsd:

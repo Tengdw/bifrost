@@ -66,6 +66,22 @@ const dayClose = (id) =>
   apiJSON(
     "overview?" + new URLSearchParams({ basis: "day_close", accountIds: id }),
   );
+const latestBatch = (id) =>
+  apiJSON(
+    "overview?" + new URLSearchParams({ basis: "latest", accountIds: id }),
+  );
+const currentHistory = (id, batchId, options = {}) =>
+  new URLSearchParams({ basis: "latest", accountIds: id, batchId, ...options });
+const observedTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
 const amount = new Intl.NumberFormat("en-US", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -294,40 +310,68 @@ try {
     assert.equal(await accountScope.getAttribute("aria-expanded"), "true");
     await page.getByText(alias, { exact: true }).last().click();
   };
-  const equity = page.getByRole("region", { name: "日终权益摘要" });
+  const equity = page.getByRole("region", { name: "最新采集摘要" });
   const worth = equity.locator("strong.worth");
-  const stamp = equity.locator('time[datetime="' + beforeRefresh.date + '"]');
+  const assertLatest = async ({ observedAt, totalUsd }) => {
+    const expected = totalUsd === null ? "—" : "$" + amount.format(totalUsd);
+    if (observedAt) {
+      const stamp = equity.locator('time[datetime="' + observedAt + '"]');
+      await stamp.waitFor();
+      assert.equal(
+        await stamp.textContent(),
+        observedTime.format(new Date(observedAt)),
+      );
+    }
+    await worth.filter({ hasText: expected }).waitFor();
+    assert.equal(await worth.textContent(), expected);
+    return expected;
+  };
+  const latestB = await latestBatch(secondAccount.id);
   await chooseAccount(aliases[1]);
-  await stamp.waitFor();
-  await page.getByText("暂无日终数据", { exact: true }).waitFor();
-  assert.equal(await worth.textContent(), "—");
+  await assertLatest(latestB);
   const rate = page.getByRole("button", { name: "每日收益率", exact: true });
   await rate.press("Space");
   assert.equal(await rate.getAttribute("aria-pressed"), "true");
   await page.getByText("暂无可靠收益数据", { exact: true }).waitFor();
 
+  const latestA = await latestBatch(firstAccount.id);
+  const historyQuery = currentHistory(firstAccount.id, latestA.batchId, {
+    days: 7,
+  });
+  const series = await apiJSON("performance?" + historyQuery);
+  const today = series.to;
+  const requests = [
+    "/api/v1/performance",
+    "/api/v1/calendar",
+    "/api/v1/calendar/" + today,
+  ].map((path) =>
+    page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === path &&
+        url.searchParams.get("accountIds") === firstAccount.id &&
+        url.searchParams.get("basis") === "latest" &&
+        url.searchParams.get("batchId") === latestA.batchId
+      );
+    }),
+  );
   await chooseAccount(aliases[0]);
-  const expectedWorth =
-    beforeRefresh.totalUsd === null
-      ? "—"
-      : "$" + amount.format(beforeRefresh.totalUsd);
-  const assertDayClose = async () => {
-    await stamp.waitFor();
-    await worth.filter({ hasText: expectedWorth }).waitFor();
-    assert.equal(await worth.textContent(), expectedWorth);
-  };
-  await assertDayClose();
+  await Promise.all(requests);
+  const expectedWorth = await assertLatest(latestA);
+  const legend = page.getByRole("list", { name: "分组金额与占比" });
+  assert(
+    latestA.symbols.length > 0,
+    "Latest overview includes symbol allocation",
+  );
+  await legend.getByText(latestA.symbols[0].symbol, { exact: true }).waitFor();
   const range = page.getByText("7 天", { exact: true });
   await range.click();
   await page.getByText("近 7 天收益额", { exact: true }).waitFor();
-  await assertDayClose();
-  const allocation = page.getByText("按资产类别", { exact: true });
+  await assertLatest(latestA);
+  const allocation = page.getByText("按钱包", { exact: true });
   await allocation.click();
-  await page
-    .getByRole("list", { name: "分组金额与占比" })
-    .getByText("美股", { exact: true })
-    .waitFor();
-  await assertDayClose();
+  await legend.getByText("资金", { exact: true }).waitFor();
+  await assertLatest(latestA);
 
   const details = page.getByRole("button", {
     name: "查看账号分布",
@@ -340,11 +384,17 @@ try {
     details,
     nav("登录安全"),
   ]);
-  await assertDayClose();
+  await assertLatest(latestA);
   await details.press("Enter");
   const distributions = page.getByRole("dialog", {
     name: "账号资产分布 · USD",
   });
+  await distributions
+    .getByRole("row")
+    .filter({ hasText: aliases[0] })
+    .getByRole("cell", { name: expectedWorth.replace(/^\$/, ""), exact: true })
+    .last()
+    .waitFor();
   await distributions.getByRole("button", { name: "Close" }).click();
   await distributions.waitFor({ state: "hidden" });
 
@@ -379,31 +429,46 @@ try {
     (value) => document.activeElement?.getAttribute("data-date") === value,
     date,
   );
-  if (beforeRefresh.totalUsd !== null) {
+  const todayDetail = await apiJSON(
+    "calendar/" +
+      today +
+      "?" +
+      currentHistory(firstAccount.id, latestA.batchId),
+  );
+  assert.deepEqual(series.days.at(-1), todayDetail);
+  await dates.and(page.locator('[data-date="' + today + '"]')).press("Enter");
+  const todayDialog = page.getByRole("dialog", { name: today + " · 每日明细" });
+  await todayDialog.getByText("截至采集时资产", { exact: true }).waitFor();
+  await todayDialog.getByText(/^进行中/).waitFor();
+  if (todayDetail.observedAt) {
+    await todayDialog
+      .getByText(observedTime.format(new Date(todayDetail.observedAt)), {
+        exact: true,
+      })
+      .waitFor();
+  }
+  await dismissWithEscape(todayDialog);
+  if (todayDetail.closingUsd !== null) {
     await page
       .getByRole("button", { name: "资产走势", exact: true })
       .press("Enter");
     const trend = page.getByRole("group", { name: "资产走势，最近 7 天" });
     const point = trend.getByRole("status");
-    const lastPoint = beforeRefresh.date + " · 资产走势 · " + expectedWorth;
+    const lastPoint =
+      today +
+      " · 资产走势 · " +
+      expectedWorth +
+      " · 进行中 · " +
+      observedTime.format(new Date(todayDetail.observedAt));
     await trend.press("End");
     await point.filter({ hasText: lastPoint }).waitFor();
     await trend.press("Home");
     assert.notEqual(await point.textContent(), lastPoint);
     await trend.press("End");
     assert.equal(await point.textContent(), lastPoint);
-    await page.getByRole("img", { name: "按资产类别的美元估值占比" }).waitFor();
-    await dates
-      .and(page.locator('[data-date="' + beforeRefresh.date + '"]'))
-      .press("Enter");
-    const closeDay = page.getByRole("dialog", {
-      name: beforeRefresh.date + " · 每日明细",
-    });
-    await closeDay.getByText(expectedWorth, { exact: true }).waitFor();
-    await dismissWithEscape(closeDay);
   }
   console.log(
-    "Synthetic UI smoke passed: two accounts, four wallets each, totals, stale observations, day close, keyboard, and 1440/768/390px layouts.",
+    "Synthetic UI smoke passed: two accounts, four wallets each, latest batch and pinned today, stale observations, day close, keyboard, and 1440/768/390px layouts.",
   );
 
   const authenticator = await page.context().newCDPSession(page);

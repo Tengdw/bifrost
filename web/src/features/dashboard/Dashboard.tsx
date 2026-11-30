@@ -1,8 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { Button, ConfigProvider, Modal, Segmented, Select, Table } from "antd";
 import { color, graphic } from "echarts/core";
 import { bifrostTheme, ledgerColors } from "../../theme";
+import { displayTime } from "../../shared/displayTime";
+import { symbolAllocation } from "./allocation";
 import { Chart } from "./Chart";
 import type { ChartOption } from "./Chart";
 import { numberClass, percent, useDashboardAmounts } from "./format";
@@ -30,15 +32,16 @@ const calendarShortcuts: Record<string, number> = {
   ArrowDown: 7,
 };
 
-function missingEquity(daily: Daily) {
-  if (daily.closingUsd === null) return "日终权益不完整";
+function missingEquity(daily: Daily, inProgress: boolean) {
+  if (daily.closingUsd === null)
+    return inProgress ? "今日权益不完整" : "日终权益不完整";
   if (daily.openingUsd === null) return "日初权益不完整";
   return null;
 }
 
-function missingDailyReturn(daily: Daily) {
+function missingDailyReturn(daily: Daily, inProgress: boolean) {
   return (
-    missingEquity(daily) ??
+    missingEquity(daily, inProgress) ??
     (daily.netFlowUsd === null ? "外部资金流水不完整" : null)
   );
 }
@@ -70,8 +73,9 @@ interface Props {
   onSelect: (selection: DashboardSelection) => void;
   accounts: AccountOption[];
   overview: Overview | null;
+  overviewMissing?: boolean;
+  today: Daily | null;
   performance: Performance | null;
-  performancePending?: boolean;
   calendar: Calendar | null;
   minMonth: string;
   latestDate: string;
@@ -85,8 +89,9 @@ export function Dashboard({
   onSelect,
   accounts,
   overview,
+  overviewMissing = false,
+  today,
   performance,
-  performancePending = false,
   calendar,
   minMonth,
   latestDate,
@@ -108,14 +113,12 @@ export function Dashboard({
   );
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
-  const [previousClose, setPreviousClose] = useState<{
-    account: string;
-    day: Daily;
-  }>();
   const [accountDetails, setAccountDetails] = useState(false);
-  const [allocationMode, setAllocationMode] = useState<"按钱包" | "按资产类别">(
-    "按钱包",
+  const [allocationMode, setAllocationMode] = useState<"按标的" | "按钱包">(
+    "按标的",
   );
+  const [otherExpanded, setOtherExpanded] = useState(false);
+  const otherId = useId();
   const calendarNoteId = useId();
 
   const calendarMetric =
@@ -131,7 +134,13 @@ export function Dashboard({
     shiftDate(shiftMonth(month, 1) + "-01", -1).slice(-2),
   );
   const days = new Map(calendar?.days.map((row) => [row.date, row]));
-  const active = selectedDay ? days.get(selectedDay) : undefined;
+  if (today && !days.has(latestDate)) days.set(latestDate, today);
+  const active =
+    selectedDay === latestDate
+      ? (today ?? days.get(latestDate))
+      : selectedDay
+        ? days.get(selectedDay)
+        : undefined;
   const calendarDays = Array.from({ length: daysInMonth }, (_, index) => {
     const date = month + "-" + String(index + 1).padStart(2, "0");
     return { date, row: date <= latestDate ? days.get(date) : undefined };
@@ -141,37 +150,25 @@ export function Dashboard({
     calendarDays.find(({ row }) => row)?.date;
   const view = metrics[metric];
   const points = performance?.days ?? [];
-  const closeDate = overview?.date;
-  const currentClose = closeDate
-    ? performancePending
-      ? days.get(closeDate)
-      : points.find(({ date }) => date === closeDate)
-    : undefined;
-  useEffect(() => {
-    if (currentClose && !preview)
-      setPreviousClose({ account, day: currentClose });
-  }, [account, currentClose, preview]);
-  // 区间和月份请求各自更新，仅沿用当前账户同一日终的记录。
-  const closingDay =
-    currentClose ??
-    (performancePending &&
-    previousClose?.account === account &&
-    previousClose.day.date === closeDate
-      ? previousClose.day
-      : undefined);
-  const missingClosingDay =
-    overview?.date && performance ? "该日暂无逐日记录" : null;
+  const todayPoint = points.find(({ date }) => date === latestDate);
   const dates = points.map(({ date }) => date.slice(5).replace("-", "/"));
   const values = points.map((row) => row[view.key]);
   const pointLabels = points.map((row) => {
     const value = row[view.key];
+    const inProgress = row.date === latestDate;
     const detail =
       value !== null
         ? view.format(value)
         : metric === 0
-          ? "暂无日终权益"
-          : (missingDailyReturn(row) ?? "暂无可靠收益数据");
-    return row.date + " · " + view.label + " · " + detail;
+          ? inProgress
+            ? "暂无今日权益"
+            : "暂无日终权益"
+          : (missingDailyReturn(row, inProgress) ?? "暂无可靠收益数据");
+    const status = inProgress
+      ? " · 进行中" +
+        (row.observedAt ? " · " + displayTime(row.observedAt) : "")
+      : "";
+    return row.date + " · " + view.label + " · " + detail + status;
   });
 
   const line: ChartOption = {
@@ -245,8 +242,9 @@ export function Dashboard({
     ],
   };
 
+  const symbols = symbolAllocation(overview?.symbols ?? []);
   const groups =
-    (allocationMode === "按钱包" ? overview?.wallets : overview?.classes) ?? [];
+    allocationMode === "按钱包" ? (overview?.wallets ?? []) : symbols.groups;
   const hasNegativeShare = groups.some(
     ({ share }) => numberClass(share) === "negative",
   );
@@ -346,6 +344,7 @@ export function Dashboard({
                 value={account}
                 onChange={(value) => {
                   setSelectedDay(null);
+                  setOtherExpanded(false);
                   onSelect({ ...selection, account: value });
                 }}
                 options={[
@@ -363,13 +362,15 @@ export function Dashboard({
           </div>
         </div>
         {notices}
-        <section className="hero" aria-label="日终权益摘要">
+        <section className="hero" aria-label="最新采集摘要">
           <div className="hero-equity">
-            <h2>期末权益</h2>
-            {overview?.date && (
+            <h2>最新权益</h2>
+            {overview?.observedAt && (
               <p className="stamp">
-                截至 <time dateTime={overview.date}>{overview.date}</time> ·
-                UTC+8
+                观察时间{" "}
+                <time dateTime={overview.observedAt}>
+                  {displayTime(overview.observedAt)}
+                </time>
               </p>
             )}
             <strong className="worth">{usd(overview?.totalUsd ?? null)}</strong>
@@ -381,41 +382,43 @@ export function Dashboard({
                   </p>
                 )}
                 <p className="hero-reason">
-                  {overview.coverage.quality === "unavailable"
-                    ? "暂无日终观测"
-                    : "暂无完整日终估值"}
+                  {overview.observedAt ? "暂无完整估值" : "暂无成功观察"}
                 </p>
               </>
             )}
+            {overviewMissing && <p className="hero-reason">暂无采集快照</p>}
           </div>
-          <dl className="hero-periods">
-            <SummaryItem
-              label="当日资产变化"
-              value={closingDay?.assetChangeUsd ?? null}
-              format={signedUsd}
-              missing={
-                closingDay
-                  ? (missingEquity(closingDay) ?? "暂无当日资产变化")
-                  : missingClosingDay
-              }
-            />
-            <SummaryItem
-              label="当日净流入"
-              value={closingDay?.netFlowUsd ?? null}
-              format={signedUsd}
-              missing={closingDay ? "暂无完整当日净流入" : missingClosingDay}
-            />
-            <SummaryItem
-              label="当日盈亏"
-              value={closingDay?.pnlUsd ?? null}
-              format={signedUsd}
-              missing={
-                closingDay
-                  ? (missingDailyReturn(closingDay) ?? "暂无可靠当日盈亏")
-                  : missingClosingDay
-              }
-            />
-          </dl>
+          <div>
+            <p className="today-status">今日 · 进行中</p>
+            <dl className="hero-periods">
+              <SummaryItem
+                label="资产变化"
+                value={today?.assetChangeUsd ?? null}
+                format={signedUsd}
+                missing={
+                  today
+                    ? (missingEquity(today, true) ?? "暂无当日资产变化")
+                    : null
+                }
+              />
+              <SummaryItem
+                label="净流入"
+                value={today?.netFlowUsd ?? null}
+                format={signedUsd}
+                missing={today ? "暂无完整当日净流入" : null}
+              />
+              <SummaryItem
+                label="盈亏"
+                value={today?.pnlUsd ?? null}
+                format={signedUsd}
+                missing={
+                  today
+                    ? (missingDailyReturn(today, true) ?? "暂无可靠当日盈亏")
+                    : null
+                }
+              />
+            </dl>
+          </div>
         </section>
         <div className="dashboard-charts">
           <article className="panel trends">
@@ -469,7 +472,7 @@ export function Dashboard({
                 <div className="chart-empty">
                   {performance
                     ? metric === 0
-                      ? "暂无日终数据"
+                      ? "暂无权益数据"
                       : "暂无可靠收益数据"
                     : "—"}
                 </div>
@@ -482,6 +485,7 @@ export function Dashboard({
               )}
             </div>
             <div className="lineFoot">
+              {todayPoint && <TodayStatus daily={todayPoint} />}
               {performance && (
                 <span>
                   {performance.from} — {performance.to}
@@ -497,7 +501,7 @@ export function Dashboard({
                 aria-label="资产分布分组"
                 value={allocationMode}
                 onChange={setAllocationMode}
-                options={["按钱包", "按资产类别"]}
+                options={["按标的", "按钱包"]}
               />
             </div>
             <div className="ring">
@@ -519,9 +523,38 @@ export function Dashboard({
                     aria-hidden="true"
                     style={{ background: tones[index % tones.length] }}
                   />
-                  <span className="legend-name">{group.name}</span>
+                  {group === symbols.other ? (
+                    <button
+                      className="legend-toggle"
+                      aria-expanded={otherExpanded}
+                      aria-controls={otherId}
+                      onClick={() => setOtherExpanded((value) => !value)}
+                    >
+                      其他{" "}
+                      <span aria-hidden="true">
+                        {otherExpanded ? "▴" : "▾"}
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="legend-name">{group.name}</span>
+                  )}
                   <b>{usd(group.valueUsd)}</b>
-                  <em>{percent(group.share, 1, false)}</em>
+                  <em>{percent(group.share, 2, false)}</em>
+                  {group === symbols.other && (
+                    <ul
+                      className="other-symbols"
+                      id={otherId}
+                      hidden={!otherExpanded}
+                    >
+                      {symbols.small.map((item) => (
+                        <li className="legend" key={item.key}>
+                          <span className="legend-name">{item.name}</span>
+                          <b>{usd(item.valueUsd)}</b>
+                          <em>{percent(item.share, 2, false)}</em>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               ))}
             </ul>
@@ -586,6 +619,7 @@ export function Dashboard({
             ))}
             {calendarDays.map(({ date, row }, index) => {
               const amount = row?.[calendarMetric] ?? null;
+              const inProgress = date === latestDate;
               return (
                 <button
                   key={date}
@@ -603,10 +637,12 @@ export function Dashboard({
                     " " +
                     calendarMode +
                     " " +
-                    (amount === null ? "无数据" : signedUsd(amount))
+                    (amount === null ? "无数据" : signedUsd(amount)) +
+                    (inProgress ? " 进行中" : "")
                   }
                 >
                   <span>{index + 1}</span>
+                  {inProgress && <span className="today-status">进行中</span>}
                   <b>{signedAmount(amount)}</b>
                 </button>
               );
@@ -615,10 +651,15 @@ export function Dashboard({
           <p className="note" id={calendarNoteId}>
             按北京时间结算。可用方向键移动焦点，按 Enter 查看明细。
           </p>
+          {month === maxMonth && days.get(latestDate)?.observedAt && (
+            <p className="note">
+              今日 <TodayStatus daily={days.get(latestDate)} />
+            </p>
+          )}
         </article>
         <footer>
           <span>Bifrost / 资产分析</span>
-          <span>{preview ? "示例估值" : "日终估值"} · USD · UTC+8</span>
+          <span>{preview ? "示例估值 · " : ""}USD · UTC+8</span>
         </footer>
       </main>
       <Modal
@@ -627,7 +668,13 @@ export function Dashboard({
         footer={null}
         onCancel={() => setSelectedDay(null)}
       >
-        {active && <DailyDetail daily={active} preview={preview} />}
+        {active && (
+          <DailyDetail
+            daily={active}
+            inProgress={active.date === latestDate}
+            preview={preview}
+          />
+        )}
       </Modal>
       <Modal
         open={accountDetails}
@@ -642,7 +689,7 @@ export function Dashboard({
           scroll={{ x: 600 }}
           rowKey="id"
           dataSource={overview?.accounts ?? []}
-          locale={{ emptyText: "暂无日终数据" }}
+          locale={{ emptyText: "暂无采集数据" }}
           columns={[
             { title: "账号", dataIndex: "name" },
             ...Object.entries(wallets).map(([key, title]) => ({
@@ -690,10 +737,35 @@ function SummaryItem({
   );
 }
 
-function DailyDetail({ daily, preview }: { daily: Daily; preview: boolean }) {
+function TodayStatus({ daily }: { daily?: Daily }) {
+  return (
+    <span className="today-status">
+      进行中
+      {daily?.observedAt && (
+        <>
+          {" "}
+          ·{" "}
+          <time dateTime={daily.observedAt}>
+            {displayTime(daily.observedAt)}
+          </time>
+        </>
+      )}
+    </span>
+  );
+}
+
+function DailyDetail({
+  daily,
+  inProgress,
+  preview,
+}: {
+  daily: Daily;
+  inProgress: boolean;
+  preview: boolean;
+}) {
   const { usd, signedAmount } = useDashboardAmounts();
   const missing =
-    missingDailyReturn(daily) ??
+    missingDailyReturn(daily, inProgress) ??
     (daily.pnlUsd === null || daily.returnRate === null
       ? "暂无可靠收益数据"
       : null);
@@ -703,10 +775,15 @@ function DailyDetail({ daily, preview }: { daily: Daily; preview: boolean }) {
     ["资产变化", signedAmount(daily.assetChangeUsd)],
     ["当日盈亏", signedAmount(daily.pnlUsd), numberClass(daily.pnlUsd)],
     ["当日收益率", percent(daily.returnRate), numberClass(daily.returnRate)],
-    ["期末资产", usd(daily.closingUsd)],
+    [inProgress ? "截至采集时资产" : "期末资产", usd(daily.closingUsd)],
   ];
   return (
     <>
+      {inProgress && (
+        <p className="modalNote">
+          <TodayStatus daily={daily} />
+        </p>
+      )}
       <p className="modalNote">
         {preview
           ? "金额均以美元计价，本日外部资金流按日初发生。"

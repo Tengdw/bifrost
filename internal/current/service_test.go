@@ -29,7 +29,7 @@ func TestSelectedAccountsAreIndependent(t *testing.T) {
 
 func TestMissingStockPriceDoesNotHideKnownCash(t *testing.T) {
 	s := holdings.Example(nil)
-	b := Batch{ID: s.ID, At: s.At, Accounts: []string{s.Account}}
+	b := Batch{ID: s.ID, At: s.At.Add(-time.Second), Accounts: []string{s.Account}}
 	for _, w := range holdings.WalletNames {
 		r := binance.Result{ObservedAt: s.At, Complete: true, Reasons: []string{}}
 		state := "succeeded"
@@ -44,6 +44,21 @@ func TestMissingStockPriceDoesNotHideKnownCash(t *testing.T) {
 	o := b.Overview()
 	if o.TotalUSD != nil || o.Classes[1].ValueUSD == nil || o.Classes[1].ValueUSD.String() != "800" || o.Wallets[1].ValueUSD != nil || o.Wallets[0].ValueUSD == nil {
 		t.Fatalf("known cash hidden: %+v", o)
+	}
+	if o.ObservedAt == nil || !o.ObservedAt.Equal(s.At) || !o.At.Equal(b.At) {
+		t.Fatalf("unexpected latest timestamps: asOf=%s observedAt=%v", o.At, o.ObservedAt)
+	}
+}
+
+func TestLatestObservationExcludesFailedAndStaleRuns(t *testing.T) {
+	s := holdings.Example(nil)
+	b := Batch{ID: s.ID, At: s.At, Accounts: []string{s.Account}, Runs: []Run{{
+		Account: s.Account, Wallet: "funding", State: "failed", Stale: &Run{
+			Result: binance.Result{ObservedAt: s.At.Add(-time.Hour), Complete: true},
+		},
+	}}}
+	if o := b.Overview(); o.ObservedAt != nil || len(o.Symbols) != 0 || !o.At.Equal(b.At) {
+		t.Fatalf("failed batch shows stale observation: %+v", o)
 	}
 }
 

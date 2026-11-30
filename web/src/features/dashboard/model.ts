@@ -7,6 +7,7 @@ export interface Coverage {
 
 export interface Daily {
   date: string;
+  observedAt: string | null;
   openingUsd: Amount;
   closingUsd: Amount;
   assetChangeUsd: Amount;
@@ -45,6 +46,29 @@ export interface AllocationGroup {
   coverage: Coverage;
 }
 
+export interface SymbolAllocation {
+  symbol: string;
+  assetClass: "us_equity" | "other";
+  valueUsd: Amount;
+  share: Amount;
+  coverage: Coverage;
+}
+
+export function symbolGroups(entries: SymbolAllocation[]): AllocationGroup[] {
+  const counts = new Map<string, number>();
+  for (const { symbol } of entries)
+    counts.set(symbol, (counts.get(symbol) ?? 0) + 1);
+
+  return entries.map(({ symbol, assetClass, ...values }) => ({
+    key: assetClass + ":" + symbol,
+    name:
+      counts.get(symbol) === 1
+        ? symbol
+        : symbol + (assetClass === "us_equity" ? "（美股）" : "（其他资产）"),
+    ...values,
+  }));
+}
+
 export interface AllocationAccount {
   id: string;
   name: string;
@@ -53,12 +77,12 @@ export interface AllocationAccount {
 }
 
 export interface Overview {
-  date: string | null;
+  observedAt: string | null;
   totalUsd: Amount;
   pricedSubtotalUsd: Amount;
   coverage: Coverage;
   wallets: AllocationGroup[];
-  classes: AllocationGroup[];
+  symbols: AllocationGroup[];
   accounts: AllocationAccount[];
 }
 
@@ -80,7 +104,6 @@ export const wallets = {
   usdm: "U 本位合约权益",
 };
 
-export const assetClasses = { us_equity: "美股", other: "其他资产" };
 export const allAccounts = "all";
 
 export function shanghaiDate(date = new Date()) {

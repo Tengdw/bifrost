@@ -2,10 +2,13 @@ package current
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
 	"bifrost/internal/holdings"
+
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -27,6 +30,7 @@ type dayOverview struct {
 
 type dailySummary struct {
 	Date          string           `json:"date"`
+	ObservedAt    *time.Time       `json:"observedAt"`
 	OpeningUSD    *decimal.Decimal `json:"openingUsd"`
 	ClosingUSD    *decimal.Decimal `json:"closingUsd"`
 	AssetChange   *decimal.Decimal `json:"assetChangeUsd"`
@@ -50,6 +54,7 @@ type history struct {
 	selected []string
 	stamp    time.Time
 	closes   map[string]*boundaryObservation
+	today    *dayOverview
 }
 
 func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, selected []string) (history, error) {
@@ -133,6 +138,53 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	return h, rows.Err()
 }
 
+func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batchID string) (*dayOverview, error) {
+	today := &dayOverview{
+		CloseDate: h.stamp.Format(dateLayout),
+		Quality: historyCoverage{Coverage: holdings.Coverage{
+			Quality: "unavailable", Reasons: []string{"尚无今天的采集观测"}, Accounts: []string{},
+		}},
+	}
+	if len(h.selected) == 0 {
+		return today, nil
+	}
+	batch, err := s.loadBatch(ctx, batchID, h.selected, &h.stamp)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrRunning) {
+		return today, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if batch.At.After(now) {
+		return today, nil
+	}
+	for _, run := range batch.Runs {
+		at := run.Result.ObservedAt
+		if !at.IsZero() && (at.Before(h.stamp) || at.After(now)) {
+			return today, nil
+		}
+	}
+	overview := batch.Overview()
+	if overview.ObservedAt == nil {
+		today.Quality.Reasons = append(today.Quality.Reasons, overview.Coverage.Reasons...)
+		return today, nil
+	}
+	today.Overview = overview.Overview
+	today.Quality = comparableCoverage(overview.Overview, overview.ObservedAt)
+	return today, nil
+}
+
+func comparableCoverage(overview holdings.Overview, observedAt *time.Time) historyCoverage {
+	coverage := historyCoverage{Coverage: overview.Coverage, ObservedAt: observedAt}
+	coverage.Accounts = []string{}
+	for _, account := range overview.Accounts {
+		if account.Total != nil {
+			coverage.Accounts = append(coverage.Accounts, account.Account)
+		}
+	}
+	return coverage
+}
+
 func (h history) overview(date time.Time) dayOverview {
 	boundary := date.AddDate(0, 0, 1)
 	b := h.closes[boundary.Format(dateLayout)]
@@ -154,13 +206,7 @@ func (h history) overview(date time.Time) dayOverview {
 		snapshots = append(snapshots, s)
 	}
 	overview := combine(snapshots)
-	coverage := historyCoverage{Coverage: overview.Coverage}
-	coverage.Accounts = []string{}
-	for _, account := range overview.Accounts {
-		if account.Total != nil {
-			coverage.Accounts = append(coverage.Accounts, account.Account)
-		}
-	}
+	coverage := comparableCoverage(overview, nil)
 	if b != nil {
 		coverage.Reasons = append(coverage.Reasons, b.reasons...)
 	}
@@ -182,12 +228,18 @@ func (h history) overview(date time.Time) dayOverview {
 }
 
 func (h history) day(date time.Time) dailySummary {
-	close := h.overview(date)
+	isToday := h.today != nil && date.Equal(h.stamp)
+	var close dayOverview
+	if isToday {
+		close = *h.today
+	} else {
+		close = h.overview(date)
+	}
 	result := dailySummary{
-		Date: close.CloseDate, ClosingUSD: close.TotalUSD, Coverage: close.Quality,
+		Date: close.CloseDate, ObservedAt: close.Quality.ObservedAt, ClosingUSD: close.TotalUSD, Coverage: close.Quality,
 		ReturnMissing: noCashFlows,
 	}
-	if !date.Before(h.stamp) {
+	if !isToday && !date.Before(h.stamp) {
 		result.ReturnMissing = "北京时间当天尚未结束"
 		return result
 	}
@@ -196,6 +248,9 @@ func (h history) day(date time.Time) dailySummary {
 	result.Coverage.Accounts = intersectAccounts(result.Coverage.Accounts, open.Quality.Accounts)
 	if result.ClosingUSD == nil {
 		result.ReturnMissing = "日终权益不完整"
+		if isToday {
+			result.ReturnMissing = "今天的采集权益不完整"
+		}
 	} else if result.OpeningUSD == nil {
 		result.ReturnMissing = "日初权益不完整"
 		result.Coverage.Quality = "partial"
@@ -237,7 +292,11 @@ func (h history) period(from, to time.Time) ([]dailySummary, *decimal.Decimal, i
 	}
 	reasons := []string{noCashFlows}
 	if usable < len(days) {
-		reasons = append(reasons, "部分日期没有可比的日初和日终权益")
+		if h.today != nil {
+			reasons = append(reasons, "部分日期没有可比的期初和期末权益")
+		} else {
+			reasons = append(reasons, "部分日期没有可比的日初和日终权益")
+		}
 	}
 	coverage := historyCoverage{Coverage: holdings.Coverage{Quality: "partial", Reasons: reasons, Accounts: comparable}, ObservedAt: last}
 	if last == nil {

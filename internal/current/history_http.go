@@ -30,20 +30,31 @@ type historyCalendar struct {
 	Coverage    historyCoverage  `json:"coverage"`
 }
 
-func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected []string) {
+func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected []string, now time.Time) {
 	path := r.URL.Path
 	q := r.URL.Query()
-	allowed := map[string]bool{"accountIds": true}
-	now := time.Now()
-	last := dayStart(now).AddDate(0, 0, -1)
+	allowed := map[string]bool{"accountIds": true, "basis": true}
+	basis := q.Get("basis")
+	if basis != "" && basis != "day_close" && (basis != "latest" || path == "/api/v1/overview") {
+		fail(w, 400, "invalid_basis")
+		return
+	}
+	var batchID string
+	if basis == "latest" {
+		allowed["batchId"] = true
+		if values, ok := q["batchId"]; ok {
+			if len(values) != 1 || !validID(values[0]) {
+				fail(w, 400, "invalid_batch")
+				return
+			}
+			batchID = values[0]
+		}
+	}
+	today := dayStart(now)
+	last := today.AddDate(0, 0, -1)
 	from, to := last, last
 	switch path {
 	case "/api/v1/overview":
-		allowed["basis"] = true
-		if basis := q.Get("basis"); basis != "" && basis != "day_close" {
-			fail(w, 400, "invalid_basis")
-			return
-		}
 	case "/api/v1/performance":
 		allowed["days"] = true
 		days := 30
@@ -54,6 +65,9 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 				fail(w, 400, "invalid_days")
 				return
 			}
+		}
+		if basis == "latest" {
+			to = today
 		}
 		from = to.AddDate(0, 0, 1-days)
 	case "/api/v1/calendar":
@@ -84,9 +98,17 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 	}
 	h, err := s.loadHistory(r.Context(), from, to.AddDate(0, 0, 1), now, selected)
 	if err != nil {
-		log.Print("read day-close observations failed")
+		log.Print("read history observations failed")
 		fail(w, 503, "read_failed")
 		return
+	}
+	if basis == "latest" && !from.After(today) && !to.Before(today) {
+		h.today, err = s.loadToday(r.Context(), h, now, batchID)
+		if err != nil {
+			log.Print("read today's batch observations failed")
+			fail(w, 503, "read_failed")
+			return
+		}
 	}
 	switch path {
 	case "/api/v1/overview":

@@ -249,6 +249,24 @@ type Run struct {
 }
 
 func (s *Service) Load(ctx context.Context, batch string, selected []string) (Batch, error) {
+	b, err := s.loadBatch(ctx, batch, selected, nil)
+	if err != nil {
+		return b, err
+	}
+	for i := range b.Runs {
+		run := &b.Runs[i]
+		if run.State == "failed" || run.State == "interrupted" {
+			old, err := s.staleRun(ctx, b, *run)
+			if err != nil {
+				return b, err
+			}
+			run.Stale = old
+		}
+	}
+	return b, nil
+}
+
+func (s *Service) loadBatch(ctx context.Context, batch string, selected []string, requestedSince *time.Time) (Batch, error) {
 	var b Batch
 	seen := map[string]bool{}
 	for _, id := range selected {
@@ -268,7 +286,12 @@ func (s *Service) Load(ctx context.Context, batch string, selected []string) (Ba
 		}
 	}
 	var raw []byte
-	err := s.pool.QueryRow(ctx, "SELECT id::text,requested_at,accounts FROM bifrost.current_batches WHERE ($1::uuid IS NULL OR id=$1::uuid) AND ($2::jsonb='[]'::jsonb OR accounts ?| ARRAY(SELECT jsonb_array_elements_text($2::jsonb))) ORDER BY requested_at DESC LIMIT 1", optional(batch), jsonList(selected)).Scan(&b.ID, &b.At, &raw)
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text,requested_at,accounts FROM bifrost.current_batches
+		WHERE ($1::uuid IS NULL OR id=$1)
+		  AND ($2::jsonb='[]'::jsonb OR accounts ?| ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))
+		  AND ($3::timestamptz IS NULL OR requested_at >= $3)
+		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected), requestedSince).Scan(&b.ID, &b.At, &raw)
 	if err != nil {
 		return b, err
 	}
@@ -316,15 +339,6 @@ func (s *Service) Load(ctx context.Context, batch string, selected []string) (Ba
 			return b, err
 		}
 	}
-	for i := range b.Runs {
-		if b.Runs[i].State == "failed" || b.Runs[i].State == "interrupted" {
-			old, err := s.staleRun(ctx, b, b.Runs[i])
-			if err != nil {
-				return b, err
-			}
-			b.Runs[i].Stale = old
-		}
-	}
 	return b, nil
 }
 func optional(v string) any {
@@ -340,11 +354,11 @@ func jsonList(v []string) []byte {
 	b, _ := json.Marshal(v)
 	return b
 }
-func (b Batch) Overview() holdings.Overview {
+func (b Batch) Overview() holdings.LatestOverview {
 	snapshots := []holdings.Snapshot{}
-	var earliest, latest time.Time
+	var earliest, latest, latestUsable time.Time
 	for _, r := range b.Runs {
-		if r.Result.ObservedAt.IsZero() {
+		if !slices.Contains(b.Accounts, r.Account) || r.Result.ObservedAt.IsZero() {
 			continue
 		}
 		if earliest.IsZero() || r.Result.ObservedAt.Before(earliest) {
@@ -353,8 +367,11 @@ func (b Batch) Overview() holdings.Overview {
 		if r.Result.ObservedAt.After(latest) {
 			latest = r.Result.ObservedAt
 		}
+		if usableQuantity(r.State, r.Reason, r.Result) && r.Result.ObservedAt.After(latestUsable) {
+			latestUsable = r.Result.ObservedAt
+		}
 	}
-	withinWindow := latest.Sub(earliest) <= 2*time.Minute
+	withinWindow := latest.Sub(earliest) <= observationWindow
 	for _, a := range b.Accounts {
 		snap := holdings.Snapshot{ID: b.ID, Account: a, At: b.At}
 		for _, r := range b.Runs {
@@ -364,7 +381,7 @@ func (b Batch) Overview() holdings.Overview {
 			if r.State != "failed" && r.State != "interrupted" {
 				snap.Items = append(snap.Items, r.Result.Items...)
 			}
-			if withinWindow && r.State != "failed" && r.State != "running" && observed(r.Result) && r.Reason != "观察超出批次 2 分钟窗口" {
+			if withinWindow && usableQuantity(r.State, r.Reason, r.Result) {
 				snap.Wallets = append(snap.Wallets, r.Wallet)
 			}
 		}
@@ -372,11 +389,15 @@ func (b Batch) Overview() holdings.Overview {
 	}
 	o := combine(snapshots)
 	for _, r := range b.Runs {
-		if r.Reason != "" {
+		if r.Reason != "" && slices.Contains(b.Accounts, r.Account) {
 			o.Coverage.Reasons = append(o.Coverage.Reasons, r.Account+" "+r.Wallet+" "+r.Reason)
 		}
 	}
-	return o
+	result := holdings.LatestOverview{Overview: o, Symbols: holdings.Symbols(snapshots, o.TotalUSD, b.At)}
+	if !latestUsable.IsZero() {
+		result.ObservedAt = &latestUsable
+	}
+	return result
 }
 
 type batchTimeKey struct{}

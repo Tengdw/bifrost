@@ -23,7 +23,7 @@ const scenarios = [
 
 const scenarioDescriptions: Record<PreviewScenario, string> = {
   complete: "示例外部资金流按日初计入。",
-  "missing-price": "主账号 11 月 12 日和 16 日的日终美股缺价。",
+  "missing-price": "主账号 11 月 12 日日终及 16 日最新采集的美股缺价。",
   "missing-flows": "策略账号 11 月 5 日和 16 日的外部资金流水缺失。",
 };
 
