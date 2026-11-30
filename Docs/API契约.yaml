@@ -787,7 +787,7 @@ components:
     HistoryBasis:
       name: basis
       in: query
-      description: latest 在北京时间今天使用最新批次作为进行中的权益观察；历史日期使用日终。
+      description: latest 对北京时间今天使用最新批次的实际观测时间；晚于该观测的日初数据不参与当天资产变化。历史日期使用日终。
       schema: {type: string, enum: [day_close, latest], default: day_close}
     HistoryBatch:
       name: batchId

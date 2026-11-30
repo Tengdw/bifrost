@@ -160,8 +160,10 @@ func TestLatestHistoryUsesPinnedCurrentBatch(t *testing.T) {
 	account, other := uuid(), uuid()
 	one := 1
 	old := insert(yesterday, yesterday.Add(time.Second), &yesterday, account, 90, &one)
-	crossedMidnight := insert(today.Add(-5*time.Second), today.Add(time.Second), nil, account, 500, &one)
-	insert(today, today.Add(time.Second), &today, account, 100, &one)
+	previousDay := insert(today.Add(-10*time.Second), today.Add(-5*time.Second), nil, account, 500, &one)
+	crossedMidnight := insert(today.Add(-5*time.Second), today.Add(45*time.Second), nil, account, 115, &one)
+	opening := insert(today, today.Add(30*time.Second), &today, account, 100, &one)
+	early := insert(today.Add(3*time.Second), today.Add(15*time.Second), nil, account, 120, &one)
 	observed := today.Add(time.Hour + 15*time.Second)
 	pinned := insert(today.Add(time.Hour), observed, nil, account, 110, &one)
 	insert(today.Add(2*time.Hour), today.Add(2*time.Hour+time.Second), nil, account, 125, &one)
@@ -194,7 +196,11 @@ func TestLatestHistoryUsesPinnedCurrentBatch(t *testing.T) {
 	assertHistoryJSON(t, get(dayPath, account), `"closingUsd":"125"`, `"assetChangeUsd":"25"`)
 	assertHistoryJSON(t, get("calendar/2024-06-09?"+query, account), `"openingUsd":"90"`, `"closingUsd":"100"`, `"assetChangeUsd":"10"`)
 	assertHistoryJSON(t, get("performance?days=7", account), `"from":"2024-06-03"`, `"to":"2024-06-09"`)
-	for _, unavailable := range []string{old, crossedMidnight, uuid(), otherBatch} {
+	assertHistoryJSON(t, get(dayPath+"&batchId="+crossedMidnight, account), `"openingUsd":"100"`, `"closingUsd":"115"`, `"assetChangeUsd":"15"`)
+	assertHistoryJSON(t, get(dayPath+"&batchId="+opening, account), `"openingUsd":"100"`, `"closingUsd":"100"`, `"assetChangeUsd":"0"`)
+	assertHistoryJSON(t, get(dayPath+"&batchId="+early, account), `"openingUsd":null`, `"closingUsd":"120"`, `"assetChangeUsd":null`, `日初观测晚于本批采集`)
+	assertHistoryJSON(t, get("calendar?month=2024-06&basis=latest&batchId="+early, account), `"recordedChangeSumUsd":"10"`, `"changeDays":1`)
+	for _, unavailable := range []string{old, previousDay, uuid(), otherBatch} {
 		assertHistoryJSON(t, get(dayPath+"&batchId="+unavailable, account), `"observedAt":null`, `"openingUsd":"100"`, `"closingUsd":null`, `"assetChangeUsd":null`)
 	}
 	assertHistoryJSON(t, get("performance?days=7&basis=latest&batchId="+old, account), `"closingUsd":"100"`, `"observedAt":null`)

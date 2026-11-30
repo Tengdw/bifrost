@@ -148,7 +148,7 @@ func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batch
 	if len(h.selected) == 0 {
 		return today, nil
 	}
-	batch, err := s.loadBatch(ctx, batchID, h.selected, &h.stamp)
+	batch, err := s.loadBatch(ctx, batchID, h.selected)
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrRunning) {
 		return today, nil
 	}
@@ -244,6 +244,13 @@ func (h history) day(date time.Time) dailySummary {
 		return result
 	}
 	open := h.overview(date.AddDate(0, 0, -1))
+	openingMissingReason := "日初权益不完整"
+	if isToday && open.ObservedAt != nil && result.ObservedAt != nil && open.ObservedAt.After(*result.ObservedAt) {
+		// 迟到的自动边界批次不能作为较早普通批次的期初。
+		open.TotalUSD = nil
+		open.Quality.Accounts = nil
+		openingMissingReason = "日初观测晚于本批采集"
+	}
 	result.OpeningUSD = open.TotalUSD
 	result.Coverage.Accounts = intersectAccounts(result.Coverage.Accounts, open.Quality.Accounts)
 	if result.ClosingUSD == nil {
@@ -252,7 +259,7 @@ func (h history) day(date time.Time) dailySummary {
 			result.ReturnMissing = "今天的采集权益不完整"
 		}
 	} else if result.OpeningUSD == nil {
-		result.ReturnMissing = "日初权益不完整"
+		result.ReturnMissing = openingMissingReason
 		result.Coverage.Quality = "partial"
 		result.Coverage.Reasons = append(result.Coverage.Reasons, result.ReturnMissing)
 	} else {

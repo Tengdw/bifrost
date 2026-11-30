@@ -249,7 +249,7 @@ type Run struct {
 }
 
 func (s *Service) Load(ctx context.Context, batch string, selected []string) (Batch, error) {
-	b, err := s.loadBatch(ctx, batch, selected, nil)
+	b, err := s.loadBatch(ctx, batch, selected)
 	if err != nil {
 		return b, err
 	}
@@ -266,7 +266,7 @@ func (s *Service) Load(ctx context.Context, batch string, selected []string) (Ba
 	return b, nil
 }
 
-func (s *Service) loadBatch(ctx context.Context, batch string, selected []string, requestedSince *time.Time) (Batch, error) {
+func (s *Service) loadBatch(ctx context.Context, batch string, selected []string) (Batch, error) {
 	var b Batch
 	seen := map[string]bool{}
 	for _, id := range selected {
@@ -290,8 +290,7 @@ func (s *Service) loadBatch(ctx context.Context, batch string, selected []string
 		SELECT id::text,requested_at,accounts FROM bifrost.current_batches
 		WHERE ($1::uuid IS NULL OR id=$1)
 		  AND ($2::jsonb='[]'::jsonb OR accounts ?| ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))
-		  AND ($3::timestamptz IS NULL OR requested_at >= $3)
-		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected), requestedSince).Scan(&b.ID, &b.At, &raw)
+		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected)).Scan(&b.ID, &b.At, &raw)
 	if err != nil {
 		return b, err
 	}
