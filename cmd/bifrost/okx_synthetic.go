@@ -36,6 +36,8 @@ func (syntheticOKX) Get(_ context.Context, _ okxapi.Credentials, path string, _ 
 		data = "[]"
 	case "/api/v5/finance/savings/balance":
 		data = `[{"ccy":"USDT","amt":"50","loanAmt":"40","pendingAmt":"10","earnings":"1"}]`
+	case okxapi.AssetBillsHistory:
+		data = "[]"
 	case "/api/v5/asset/asset-valuation":
 		data = fmt.Sprintf(`[{"ts":"%d","totalBal":"399.70","details":{"trading":"250","funding":"99.80","earn":"49.90","classic":"0"}}]`, now)
 	default:

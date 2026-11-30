@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -69,6 +70,9 @@ func TestGetRejectsOtherDestinations(t *testing.T) {
 	}
 	if err := api.Get(ctx, Credentials{}, "/api/v5/trade/order", nil, &out); err == nil {
 		t.Fatal("accepted an unsupported endpoint")
+	}
+	if err := api.Get(ctx, Credentials{}, "/api/v5/asset/bills", nil, &out); err == nil {
+		t.Fatal("accepted the short-history endpoint")
 	}
 	if err := api.Get(ctx, Credentials{}, AccountConfig, nil, &out); err == nil {
 		t.Fatal("treated redirect as success")
@@ -155,4 +159,57 @@ func TestGetCachesCooldownByDomainAccountAndEndpoint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAssetBillsHistorySpacedAfterResponseForSameAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		firstStarted := make(chan struct{})
+		firstFinished := make(chan struct{})
+		start := time.Now()
+		client := NewClient("", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method != http.MethodGet || req.URL.Path != AssetBillsHistory || req.URL.Query().Get("pagingType") != "2" {
+				t.Error("unexpected history request destination or pagination mode")
+			}
+			switch req.Header.Get("OK-ACCESS-KEY") {
+			case "first-key":
+				close(firstStarted)
+				time.Sleep(400 * time.Millisecond)
+			case "rotated-key":
+				if elapsed := time.Since(start); elapsed < 1500*time.Millisecond {
+					t.Errorf("next request started %v after first request started", elapsed)
+				}
+			case "other-key":
+				if time.Since(start) != 0 {
+					t.Error("independent account was delayed")
+				}
+			default:
+				t.Error("canceled request reached the transport")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":"0","data":[]}`))}, nil
+		})})
+		get := func(ctx context.Context, apiKey, account, billType string) error {
+			var out []any
+			return client.Get(ctx, Credentials{APIKey: apiKey, AccountID: account}, AssetBillsHistory,
+				url.Values{"type": {billType}, "pagingType": {"2"}}, &out)
+		}
+		go func() {
+			defer close(firstFinished)
+			if err := get(t.Context(), "first-key", "account-a", "339"); err != nil {
+				t.Error(err)
+			}
+		}()
+		<-firstStarted
+		if err := get(t.Context(), "other-key", "account-b", "339"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		if err := get(ctx, "canceled-key", "account-a", "340"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("waiting request did not respect its deadline: %v", err)
+		}
+		if err := get(t.Context(), "rotated-key", "account-a", "341"); err != nil {
+			t.Fatal(err)
+		}
+		<-firstFinished
+	})
 }

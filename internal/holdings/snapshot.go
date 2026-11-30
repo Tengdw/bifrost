@@ -13,8 +13,10 @@ type Snapshot struct {
 	At                    time.Time
 	Wallets               []string
 	// nil 表示旧版的固定币安钱包范围，空列表表示该账号在批次中的范围未知。
-	ExpectedScopes []string
-	Items          []Item
+	ExpectedScopes      []string
+	OutsideBatch        bool
+	PartialScopeReasons map[string]string
+	Items               []Item
 }
 type Item struct {
 	Wallet, Key, Asset, Class string
@@ -127,12 +129,19 @@ func (s Snapshot) Scopes() []string {
 
 func (s Snapshot) missingWallets(wallet string) []string {
 	var reasons []string
+	if s.OutsideBatch {
+		return []string{s.Account + " 本批未采集"}
+	}
 	if len(s.Scopes()) == 0 {
 		return []string{"该批次未覆盖此账号"}
 	}
 	for _, w := range s.Scopes() {
 		if (wallet == "" || wallet == w) && !slices.Contains(s.Wallets, w) {
-			reasons = append(reasons, w+" 未观察")
+			reason := s.PartialScopeReasons[w]
+			if reason == "" {
+				reason = w + " 未观察"
+			}
+			reasons = append(reasons, reason)
 		}
 	}
 	return reasons

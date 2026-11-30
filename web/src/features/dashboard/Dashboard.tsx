@@ -11,6 +11,8 @@ import type { ChartOption } from "./Chart";
 import { numberClass, percent, useDashboardAmounts } from "./format";
 import { accountOptions, shiftDate, shiftMonth } from "./model";
 import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
+import { coverageMessages } from "../../shared/coverageMessages";
+import type { CoverageAccount } from "../../shared/coverageMessages";
 import type {
   AccountOption,
   Amount,
@@ -74,6 +76,7 @@ interface Props {
   selection: DashboardSelection;
   onSelect: (selection: DashboardSelection) => void;
   accounts: AccountOption[];
+  coverageAccounts?: ReadonlyMap<string, CoverageAccount>;
   overview: Overview | null;
   overviewMissing?: boolean;
   excludedAccountNames?: string[];
@@ -91,6 +94,7 @@ export function Dashboard({
   selection,
   onSelect,
   accounts,
+  coverageAccounts = new Map(),
   overview,
   overviewMissing = false,
   excludedAccountNames = [],
@@ -115,6 +119,11 @@ export function Dashboard({
     excludedAccountNames.length > 0 && overview?.accounts.length === 0;
   const partialEquity =
     overview?.totalUsd === null && overview.pricedSubtotalUsd !== null;
+  const {
+    notices: coverageNotices,
+    diagnostics,
+    hasObservedPartialEarn,
+  } = coverageMessages(overview?.coverage.reasons ?? [], coverageAccounts);
   const missingPeriodFlows = performance?.netFlowUsd === null;
   const maxMonth = latestDate.slice(0, 7);
   const [metric, setMetric] = useState(0);
@@ -435,12 +444,22 @@ export function Dashboard({
               {usd(overview?.totalUsd ?? overview?.pricedSubtotalUsd ?? null)}
             </strong>
             {overview?.totalUsd === null && !allAccountsExcluded && (
-              <p className="hero-reason">
-                {overview.observedAt
-                  ? [...new Set(overview.coverage.reasons)].join("；") ||
-                    "暂无完整估值"
-                  : "暂无成功观察"}
-              </p>
+              <>
+                {!overview.observedAt && !hasObservedPartialEarn && (
+                  <p className="hero-reason">暂无成功观察</p>
+                )}
+                {(coverageNotices.length > 0 || overview.observedAt) && (
+                  <p className="hero-reason">
+                    {coverageNotices.join("；") || "暂无完整估值"}
+                  </p>
+                )}
+                {diagnostics.length > 0 && (
+                  <details className="hero-reason">
+                    <summary>采集诊断</summary>
+                    <div>{diagnostics.join("；")}</div>
+                  </details>
+                )}
+              </>
             )}
             {excludedAccountNames.length > 0 && (
               <p className="hero-reason">

@@ -2,180 +2,157 @@ package okx
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"bifrost/internal/holdings"
 	"bifrost/internal/okxapi"
 )
 
-func TestSplitTransferKeepsOneValuationAndExcludesOverlappingSubtotal(t *testing.T) {
-	scopes := []string{"funding", "trading", "earn"}
-	for i, from := range scopes {
-		to, remaining := scopes[(i+1)%len(scopes)], scopes[(i+2)%len(scopes)]
-		t.Run(from+" to "+to, func(t *testing.T) {
+func TestAccountValuationReferenceDoesNotChangeLocalHoldings(t *testing.T) {
+	tests := []struct {
+		name, response, total, at string
+		parts                     map[string]string
+	}{
+		{
+			name:     "reference values differ from local holdings and their own total",
+			response: reportedPartsAt(observedAt, "1999.00", `{"funding":"000.20","trading":"200.00","earn":"-5.000","classic":"7"}`),
+			total:    "1999.00",
+			at:       strconv.FormatInt(observedAt.UnixMilli(), 10),
+			parts:    map[string]string{"funding": "000.20", "trading": "200.00", "earn": "-5.000"},
+		},
+		{
+			name:     "stale reference",
+			response: reportedPartsAt(observedAt.Add(-10*time.Minute), "9", `{"funding":"1","trading":"2","earn":"6"}`),
+			total:    "9",
+			at:       strconv.FormatInt(observedAt.Add(-10*time.Minute).UnixMilli(), 10),
+			parts:    map[string]string{"funding": "1", "trading": "2", "earn": "6"},
+		},
+		{
+			name:     "partial and malformed reference fields",
+			response: `[{"ts":"unknown","totalBal":"invalid","details":{"funding":"invalid","earn":"0.00"}}]`,
+			total:    "invalid",
+			at:       "unknown",
+			parts:    map[string]string{"funding": "invalid", "earn": "0.00"},
+		},
+		{
+			name:     "missing total and timestamp",
+			response: `[{"details":{"funding":"8.0","trading":"9.0","earn":"6.0"}}]`,
+			parts:    map[string]string{"funding": "8.0", "trading": "9.0", "earn": "6.0"},
+		},
+		{name: "empty response", response: `[]`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			balances := map[string]string{"funding": "30", "trading": "-20", "earn": "10"}
+			fixtures := okxBalanceFixtures(balances)
+			fixtures[assetValuationPath] = tc.response
+			c := fixtureCollector(t, fixtures)
+			for _, scope := range []string{"funding", "trading", "earn"} {
+				r, err := c.Collect(t.Context(), scope, nil)
+				if err != nil || !r.Complete || len(r.Reasons) != 0 || !r.ObservedAt.Equal(observedAt) ||
+					len(r.Items) != 1 || r.Items[0].Quantity.String() != balances[scope] ||
+					r.Items[0].Value() == nil || r.Items[0].Value().String() != balances[scope] || len(r.Quotes) != 1 {
+					t.Fatalf("%s result = %+v, err = %v", scope, r, err)
+				}
+				assertValuationReference(t, r.Components["okx:reconciliation"], tc.parts[scope], tc.total, tc.at)
+			}
+		})
+	}
+}
+
+func TestAccountValuationReferenceCachesSuccessAndFailureAcrossScopes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{
+		{"success", false},
+		{"failure", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				at := time.Now()
-				// The transfer is below the 1% price-difference tolerance on either scope.
-				const total = "2100000"
-				before := map[string]string{from: "1000000", to: "1000000", remaining: "100000"}
-				after := map[string]string{from: "995000", to: "1005000", remaining: "100000"}
-				beforeParts, _ := json.Marshal(before)
-				afterParts, _ := json.Marshal(after)
-				balances := map[string]string{from: before[from], to: after[to], remaining: before[remaining]}
-				c := fixtureCollector(t, okxBalanceFixtures(balances))
+				balances := map[string]string{"funding": "30", "trading": "20", "earn": "10"}
+				parts := map[string]string{"funding": "1", "trading": "2", "earn": "6"}
+				fixtures := okxBalanceFixtures(balances)
+				fixtures[assetValuationPath] = reportedPartsAt(observedAt, "9", `{"funding":"1","trading":"2","earn":"6"}`)
+				c := fixtureCollector(t, fixtures)
+				c.AccountID, c.BatchAt, c.Valuations = "synthetic-account", observedAt, &ValuationCache{}
 				baseClient := c.Client
-				c.Now = time.Now
-				c.AccountID, c.BatchAt, c.Valuations = "transfer-account", at, &ValuationCache{}
 				calls := 0
 				c.Client = fixtureReader(func(ctx context.Context, credentials okxapi.Credentials, path string, query url.Values, out any) error {
-					if path != assetValuationPath {
-						return baseClient.Get(ctx, credentials, path, query, out)
+					if path == assetValuationPath {
+						calls++
+						if tc.fail {
+							return errors.New("synthetic valuation request failure")
+						}
 					}
-					calls++
-					if time.Since(at) >= time.Second {
-						return json.Unmarshal([]byte(reportedPartsAt(time.Now(), total, string(afterParts))), out)
-					}
-					return json.Unmarshal([]byte(reportedPartsAt(at, total, string(beforeParts))), out)
+					return baseClient.Get(ctx, credentials, path, query, out)
 				})
-				snapshot := holdings.Snapshot{ExpectedScopes: scopes, Wallets: scopes}
-				for i, scope := range []string{from, to, remaining} {
-					if i > 0 {
-						time.Sleep(1100 * time.Millisecond)
-					}
+				for _, scope := range []string{"funding", "trading", "earn"} {
 					r, err := c.Collect(t.Context(), scope, nil)
-					if err != nil || len(r.Items) != 1 || r.Items[0].Quantity.String() != balances[scope] {
+					if err != nil || !r.Complete || len(r.Reasons) != 0 || len(r.Items) != 1 ||
+						r.Items[0].Value() == nil || r.Items[0].Value().String() != balances[scope] {
 						t.Fatalf("%s result = %+v, err = %v", scope, r, err)
 					}
 					evidence := r.Components["okx:reconciliation"]
-					if evidence["okxValuationAtMillis"] != strconv.FormatInt(at.UnixMilli(), 10) || evidence["okxWalletValueUsd"] != before[scope] {
-						t.Fatalf("%s did not reconcile against the frozen valuation: %+v", scope, evidence)
+					if tc.fail {
+						assertValuationReference(t, evidence, "", "", "")
+					} else {
+						assertValuationReference(t, evidence, parts[scope], "9", strconv.FormatInt(observedAt.UnixMilli(), 10))
 					}
-					if scope == to {
-						if r.Complete || r.Items[0].Value() != nil || len(r.Quotes) != 0 || r.Components["USD"]["valuationBlockedReason"] == "" {
-							t.Fatalf("%s included overlapping value: %+v", scope, r)
-						}
-					} else if !r.Complete || r.Items[0].Value() == nil {
-						t.Fatalf("%s lost attributable value: %+v", scope, r)
-					}
-					snapshot.Items = append(snapshot.Items, r.Items...)
+					fixtures[assetValuationPath] = reportedAt(observedAt.Add(time.Second), scope, "999")
 				}
-				overview := holdings.Summarize(snapshot)
-				if calls != 1 || overview.TotalUSD != nil || overview.Subtotal == nil || overview.Subtotal.String() != "1100000" {
-					t.Fatalf("valuation calls = %d, total = %v, attributed subtotal = %v", calls, overview.TotalUSD, overview.Subtotal)
+				if calls != 1 {
+					t.Fatalf("valuation calls = %d, want 1", calls)
 				}
 			})
 		})
 	}
 }
 
-func TestInvalidAccountValuationBlocksAttributionInEveryScope(t *testing.T) {
-	const validParts = `{"funding":"30","trading":"-20","earn":"10"}`
-	tests := []struct{ name, total, parts, reason string }{
-		{"absent classic", "20", validParts, ""},
-		{"empty classic", "20", `{"funding":"30","trading":"-20","earn":"10","classic":""}`, ""},
-		{"rounding at one cent", "20.01", validParts, ""},
-		{"missing total", "", validParts, "OKX 账户总估值金额缺失或无效"},
-		{"invalid total", "invalid", validParts, "OKX 账户总估值金额缺失或无效"},
-		{"misaligned total", "20.02", validParts, "OKX 账户总估值与官方分项合计不一致"},
-		{"missing trading part", "40", `{"funding":"30","earn":"10"}`, "OKX 账户分项估值金额缺失或无效"},
-		{"empty funding part", "-10", `{"funding":"","trading":"-20","earn":"10"}`, "OKX 账户分项估值金额缺失或无效"},
-		{"invalid classic", "20", `{"funding":"30","trading":"-20","earn":"10","classic":"invalid"}`, "OKX 账户分项估值金额缺失或无效"},
-		{"negative earn", "0", `{"funding":"30","trading":"-20","earn":"-10"}`, "OKX 账户分项估值金额缺失或无效"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			balances := map[string]string{"funding": "30", "trading": "-20", "earn": "10"}
-			fixtures := okxBalanceFixtures(balances)
-			fixtures[assetValuationPath] = reportedPartsAt(observedAt, tc.total, tc.parts)
-			c := fixtureCollector(t, fixtures)
-			for _, scope := range []string{"funding", "trading", "earn"} {
-				r, err := c.Collect(t.Context(), scope, nil)
-				complete := tc.reason == ""
-				if err != nil || len(r.Items) != 1 || r.Complete != complete || (r.Items[0].Value() != nil) != complete ||
-					r.Items[0].Quantity.String() != balances[scope] || !complete && !slices.Contains(r.Reasons, tc.reason) {
-					t.Fatalf("%s result = %+v, err = %v", scope, r, err)
-				}
-			}
-		})
-	}
-}
-
-func TestClassicPartContributesToOfficialTotalAndLeavesCoverageGap(t *testing.T) {
-	fixtures := okxBalanceFixtures(map[string]string{"funding": "30", "trading": "20", "earn": "10"})
-	fixtures[assetValuationPath] = reportedPartsAt(observedAt, "65", `{"funding":"30","trading":"20","earn":"10","classic":"5"}`)
-	c := fixtureCollector(t, fixtures)
-	r, err := c.Collect(t.Context(), "funding", nil)
-	evidence := r.Components["okx:reconciliation"]
-	if err != nil || r.Complete || len(r.Items) != 1 || r.Items[0].Value() == nil || r.Items[0].Value().String() != "30" ||
-		evidence["okxClassicValueUsd"] != "5" || evidence["okxAccountPartsUsd"] != "65" ||
-		!slices.Contains(r.Reasons, "OKX 旧账户分项存在未覆盖的资产") {
-		t.Fatalf("funding result = %+v, err = %v", r, err)
-	}
-}
-
-func TestScopeCoverageShortfallKeepsAttributedValue(t *testing.T) {
-	fixtures := okxBalanceFixtures(map[string]string{"funding": "3", "trading": "2", "earn": "1"})
-	fixtures[assetValuationPath] = reportedPartsAt(observedAt, "60", `{"funding":"30","trading":"20","earn":"10"}`)
-	c := fixtureCollector(t, fixtures)
-	for scope, reason := range map[string]string{
-		"funding": "资金余额不足以解释 OKX 资金账户分项估值",
-		"trading": "交易账户总净权益不足以解释 OKX 交易分项估值",
-		"earn":    "活期简单赚币无法解释 OKX 金融账户分项估值",
-	} {
-		r, err := c.Collect(t.Context(), scope, nil)
-		if err != nil || r.Complete || len(r.Items) != 1 || r.Items[0].Value() == nil || !slices.Contains(r.Reasons, reason) {
-			t.Fatalf("%s result = %+v, err = %v", scope, r, err)
-		}
-	}
-}
-
-func TestTradingPerCurrencyOverageIsExcludedWhenTotalEqMatches(t *testing.T) {
-	c := fixtureCollector(t, map[string]string{
-		tradingPath:        `[{"totalEq":"20","details":[{"ccy":"USD","eq":"50","eqUsd":"50"}]}]`,
-		assetValuationPath: reportedAt(observedAt, "trading", "20"),
-		accountConfigPath:  `[{"uid":"42","perm":"read_only","acctLv":"2","posMode":"net_mode"}]`,
-		positionsPath:      `[]`,
-	})
-	r, err := c.Collect(t.Context(), "trading", nil)
-	if err != nil || r.Complete || len(r.Items) != 1 || r.Items[0].Value() != nil ||
-		!slices.Contains(r.Reasons, "交易净权益超出 OKX 交易分项估值，归属待核对") {
-		t.Fatalf("trading result = %+v, err = %v", r, err)
-	}
-}
-
-func TestValuationFailureIsFrozenAcrossScopes(t *testing.T) {
+func TestAccountValuationReferenceTimeoutPreservesBatchEligibility(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := fixtureCollector(t, okxBalanceFixtures(map[string]string{"funding": "30", "trading": "20", "earn": "10"}))
-		c.AccountID, c.BatchAt, c.Valuations = "failed-valuation-account", observedAt, &ValuationCache{}
+		c := earnFixture(t, observedAt, "1")
+		stubFixedEarn(t, &c, map[billPageCursor][]fixedEarnBill{
+			{"339", ""}: {testBill(12, "339", "USDT", "-20")}, {"339", "12"}: {},
+		})
 		baseClient := c.Client
-		calls := 0
+		referenceCalled := false
 		c.Client = fixtureReader(func(ctx context.Context, credentials okxapi.Credentials, path string, query url.Values, out any) error {
 			if path == assetValuationPath {
-				calls++
-				return errors.New("synthetic valuation request failure")
+				referenceCalled = true
+				<-ctx.Done()
+				return ctx.Err()
 			}
 			return baseClient.Get(ctx, credentials, path, query, out)
 		})
-		for _, scope := range []string{"funding", "trading", "earn"} {
-			r, err := c.Collect(t.Context(), scope, nil)
-			if err != nil || r.Complete || len(r.Items) != 1 || r.Items[0].Value() != nil ||
-				!slices.Contains(r.Reasons, "OKX 账户分项估值不可用") {
-				t.Fatalf("%s result = %+v, err = %v", scope, r, err)
-			}
-			time.Sleep(1100 * time.Millisecond)
-		}
-		if calls != 1 {
-			t.Fatalf("valuation calls = %d, want 1", calls)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		r, err := c.Collect(ctx, "earn", testBook())
+		if err != nil || ctx.Err() != nil || !referenceCalled || !r.Complete || len(r.Reasons) != 0 ||
+			len(r.Items) != 2 || r.Items[1].Key != "fixed:USDT" || r.Items[1].Value() == nil || r.Items[1].Value().String() != "19.8" {
+			t.Fatalf("earn result = %+v, err = %v, batch error = %v, reference called = %v", r, err, ctx.Err(), referenceCalled)
 		}
 	})
+}
+
+func assertValuationReference(t *testing.T, evidence map[string]string, wallet, total, at string) {
+	t.Helper()
+	if evidence["okxWalletValueUsd"] != wallet || evidence["okxAccountTotalUsd"] != total || evidence["okxValuationAtMillis"] != at {
+		t.Fatalf("valuation reference = %v, want wallet %q, total %q, timestamp %q", evidence, wallet, total, at)
+	}
+	for _, key := range []string{
+		"commonQuoteDeltaUsd", "commonQuoteSubtotalUsd", "okxAccountPartsUsd",
+		"okxPerCurrencyEqUsd", "okxClassicValueUsd", "okxInvalidValuationPart",
+	} {
+		if _, ok := evidence[key]; ok {
+			t.Errorf("unexpected derived reference field %q in %v", key, evidence)
+		}
+	}
 }
 
 func okxBalanceFixtures(balances map[string]string) map[string]string {

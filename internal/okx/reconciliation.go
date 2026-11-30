@@ -4,24 +4,16 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"strconv"
 	"sync"
 	"time"
 
 	"bifrost/internal/collection"
-
-	"github.com/shopspring/decimal"
 )
 
 const (
 	assetValuationPath = "/api/v5/asset/asset-valuation"
 	valuationWindow    = 2 * time.Minute
 	valuationRateLimit = time.Second
-)
-
-var (
-	usdCent             = decimal.New(1, -2)
-	coveragePriceMargin = decimal.New(1, -2)
 )
 
 type accountValuation struct {
@@ -133,8 +125,8 @@ func (c Collector) loadAccountValuation(ctx context.Context) (accountValuation, 
 	return data[0], nil
 }
 
-func reconciliation(r *collection.Result) map[string]string {
-	// 账户级核对证据单独保留，避免成为一条持仓。
+func accountEvidence(r *collection.Result) map[string]string {
+	// 沿用已有快照的账户级证据键，参考金额单独保存。
 	const key = "okx:reconciliation"
 	if r.Components[key] == nil {
 		r.Components[key] = map[string]string{}
@@ -142,119 +134,23 @@ func reconciliation(r *collection.Result) map[string]string {
 	return r.Components[key]
 }
 
-func (c Collector) reconcile(ctx context.Context, wallet string, r *collection.Result, pricedSubtotal decimal.Decimal, allPriced bool, trading tradingValuation) {
-	response, err := c.accountValuation(ctx)
+// 官方估值随批次留作参考，优先完成持仓、仓位和本地估值。
+func (c Collector) recordValuationReference(ctx context.Context, wallet string, r *collection.Result) {
+	deadline := time.Now().Add(5 * time.Second)
+	if end, ok := ctx.Deadline(); ok && end.Add(-time.Second).Before(deadline) {
+		deadline = end.Add(-time.Second)
+	}
+	if !time.Now().Before(deadline) {
+		return
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	reference, err := c.accountValuation(ctx)
 	if err != nil {
-		blockAttribution(r, "OKX 账户分项估值不可用")
 		return
 	}
-	evidence := reconciliation(r)
-	evidence["okxValuationAtMillis"] = response.Ts
-	evidence["okxAccountTotalUsd"] = response.TotalBal
-	millis, err := strconv.ParseInt(response.Ts, 10, 64)
-	if err != nil || millis <= 0 || time.UnixMilli(millis).Sub(r.ObservedAt).Abs() > valuationWindow {
-		blockAttribution(r, "OKX 账户分项估值与持仓观察时间无法核对")
-		return
-	}
-	parts, partsTotal, invalidPart := response.parseParts()
-	if invalidPart != "" {
-		evidence["okxInvalidValuationPart"] = invalidPart
-		blockAttribution(r, "OKX 账户分项估值金额缺失或无效")
-		return
-	}
-	official := parts[wallet]
-	evidence["okxWalletValueUsd"] = official.String()
-	evidence["okxAccountPartsUsd"] = partsTotal.String()
-	total, err := decimal.NewFromString(response.TotalBal)
-	if err != nil {
-		blockAttribution(r, "OKX 账户总估值金额缺失或无效")
-		return
-	}
-	if total.Sub(partsTotal).Abs().GreaterThan(usdCent) {
-		blockAttribution(r, "OKX 账户总估值与官方分项合计不一致")
-		return
-	}
-	if wallet == "trading" {
-		// 先在 OKX 的报价口径内核对，再单独记录统一报价造成的 USD 差额。
-		if trading.total == nil {
-			blockAttribution(r, "OKX 交易净权益归属无法核对")
-			return
-		}
-		if allPriced {
-			evidence["commonQuoteDeltaUsd"] = pricedSubtotal.Sub(*trading.total).String()
-		}
-		overlap := scopeOverage(official, *trading.total) ||
-			trading.perCurrency != nil && scopeOverage(official, *trading.perCurrency)
-		if overlap {
-			blockAttribution(r, "交易净权益超出 OKX 交易分项估值，归属待核对")
-		} else if coverageDifference(official, *trading.total) {
-			r.MarkIncomplete("交易账户总净权益不足以解释 OKX 交易分项估值")
-		}
-		return
-	}
-	if wallet == "funding" && !parts["classic"].IsZero() {
-		evidence["okxClassicValueUsd"] = parts["classic"].String()
-		r.MarkIncomplete("OKX 旧账户分项存在未覆盖的资产")
-	}
-	if allPriced {
-		evidence["commonQuoteDeltaUsd"] = pricedSubtotal.Sub(official).String()
-	}
-	// 资金和理财数量均非负。即使缺价，已估值小计超出分项金额仍需核对。
-	if scopeOverage(official, pricedSubtotal) {
-		if wallet == "earn" {
-			blockAttribution(r, "活期简单赚币超出 OKX 金融账户分项估值，归属待核对")
-		} else {
-			blockAttribution(r, "资金余额超出 OKX 资金账户分项估值，归属待核对")
-		}
-		return
-	}
-	if allPriced && coverageDifference(official, pricedSubtotal) {
-		if wallet == "earn" {
-			r.MarkIncomplete("活期简单赚币无法解释 OKX 金融账户分项估值")
-		} else {
-			r.MarkIncomplete("资金余额不足以解释 OKX 资金账户分项估值")
-		}
-	}
-}
-
-func (v accountValuation) parseParts() (parts map[string]decimal.Decimal, total decimal.Decimal, invalidPart string) {
-	parts = make(map[string]decimal.Decimal, 4)
-	total = decimal.Zero
-	for _, name := range [...]string{"funding", "trading", "earn", "classic"} {
-		raw := v.Details[name]
-		// classic 已废弃。缺省或空字符串等同于零。
-		if name == "classic" && raw == "" {
-			continue
-		}
-		part, err := decimal.NewFromString(raw)
-		if err != nil || (name != "trading" && part.IsNegative()) {
-			return nil, decimal.Zero, name
-		}
-		parts[name] = part
-		total = total.Add(part)
-	}
-	return parts, total, ""
-}
-
-func blockAttribution(r *collection.Result, reason string) {
-	r.MarkIncomplete(reason)
-	// 保留原始数量。归属未核对的金额不能与其他范围的资产一同计入小计。
-	for i := range r.Items {
-		item := &r.Items[i]
-		item.Price = nil
-		item.QuoteCurrency = ""
-		delete(r.Quotes, item.Key)
-		r.Components[item.Key]["valuationBlockedReason"] = reason
-	}
-}
-
-func scopeOverage(official, observed decimal.Decimal) bool {
-	// 百分比容差会在大额账号中掩盖跨范围重复观察。超额只容许到分的舍入差。
-	return observed.Sub(official).GreaterThan(usdCent)
-}
-
-func coverageDifference(official, observed decimal.Decimal) bool {
-	// 未覆盖金额可能来自小幅报价或观察时间差异，保持有向核对的不足金额容限。
-	tolerance := decimal.Max(usdCent, official.Abs().Mul(coveragePriceMargin))
-	return official.Sub(observed).Abs().GreaterThan(tolerance)
+	evidence := accountEvidence(r)
+	evidence["okxValuationAtMillis"] = reference.Ts
+	evidence["okxAccountTotalUsd"] = reference.TotalBal
+	evidence["okxWalletValueUsd"] = reference.Details[wallet]
 }

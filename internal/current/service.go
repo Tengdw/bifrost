@@ -531,6 +531,8 @@ func (b Batch) Overview() holdings.LatestOverview {
 	withinWindow := latest.Sub(earliest) <= observationWindow
 	for _, a := range b.Accounts {
 		snap := b.accountMetadata(a).snapshot(a, b.ID, b.At)
+		_, participating := b.Expected[a]
+		snap.OutsideBatch = b.Expected != nil && !participating
 		for _, r := range b.Runs {
 			if r.Account != a {
 				continue
@@ -540,6 +542,9 @@ func (b Batch) Overview() holdings.LatestOverview {
 			}
 			if withinWindow && usableQuantity(r.State, r.Reason, r.Result) {
 				snap.Wallets = append(snap.Wallets, r.Wallet)
+			} else if withinWindow && snap.Provider == "okx" && r.Wallet == "earn" && r.State == "partial" &&
+				r.Reason != outsideObservationWindow && !r.Result.ObservedAt.IsZero() {
+				snap.PartialScopeReasons = map[string]string{"earn": a + " earn 已采集，部分资产待核对"}
 			}
 		}
 		snapshots = append(snapshots, snap)

@@ -93,12 +93,14 @@ export function DashboardPage({
   const accountList = data(currentAccounts);
   const readyOverview = data(currentOverview);
   const excludedAccountIds = readyOverview?.excludedAccountIds ?? [];
-  const labels = new Map(
+  const coverageAccounts = new Map(
     [...(data(currentAccountLookup) ?? []), ...(accountList ?? [])]
       .filter(({ alias }) => alias.trim())
-      .map((account) => [account.id, accountLabel(account)]),
+      .map((account) => [account.id, account]),
   );
-  const needsAccountLookup = excludedAccountIds.some((id) => !labels.has(id));
+  const needsAccountLookup = excludedAccountIds.some(
+    (id) => !coverageAccounts.has(id),
+  );
   const ids = useMemo(
     () => selectedAccountIds(accountId, accountList),
     [accountId, accountList],
@@ -280,11 +282,13 @@ export function DashboardPage({
         provider: account.provider,
         providerName: account.providerName,
       }))}
+      coverageAccounts={coverageAccounts}
       overview={readyOverview}
       overviewMissing={currentOverview?.state === "ready" && !readyOverview}
-      excludedAccountNames={excludedAccountIds.map(
-        (id) => labels.get(id) ?? `名称未识别（ID ${id}）`,
-      )}
+      excludedAccountNames={excludedAccountIds.map((id) => {
+        const account = coverageAccounts.get(id);
+        return account ? accountLabel(account) : `名称未识别（ID ${id}）`;
+      })}
       today={data(currentToday)}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}

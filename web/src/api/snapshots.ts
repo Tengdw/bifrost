@@ -64,6 +64,7 @@ const overviewSchema = z.object({
     .array(
       z.object({
         accountId: z.uuid(),
+        provider: z.string().optional(),
         wallets: z.array(group.extend({ wallet })),
       }),
     )

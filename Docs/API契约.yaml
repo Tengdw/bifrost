@@ -977,6 +977,7 @@ components:
           "$ref": "#/components/schemas/Quality"
         reasons:
           type: array
+          description: 最新采集总览对本批未参与的所选账号各返回一条账号级原因。OKX 赚币已有观察但数量覆盖不完整时，提示已采集、部分资产待核对，并保留采集诊断。
           items:
             type: string
         asOf:

@@ -102,12 +102,16 @@ func (row positionRow) position() (*collection.Position, error) {
 	default:
 		return nil, errors.New("unknown position instrument type")
 	}
-	for _, raw := range []string{row.AvgPx, row.MarkPx, row.Upl, row.NotionalUsd} {
+	for _, raw := range []string{row.AvgPx, row.MarkPx, row.Upl} {
 		if raw != "" {
 			if _, err := decimal.NewFromString(raw); err != nil {
 				return nil, errors.New("invalid position decimal")
 			}
 		}
+	}
+	// 名义美元金额仅作仓位参考，无法按数值存储时留空。
+	if _, err := decimal.NewFromString(row.NotionalUsd); err != nil {
+		row.NotionalUsd = ""
 	}
 	return &collection.Position{
 		Symbol: row.InstID, PositionID: row.PosID, Side: side, MarginMode: row.MgnMode,

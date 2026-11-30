@@ -56,6 +56,19 @@ export function createAmountFormatters({
     );
   }
 
+  function holdingQuantity(value: string, asset: string) {
+    const amount = assetAmount(value, asset);
+    if (/^-?0(?:\.0+)?$/.test(amount) && /[1-9]/.test(value)) {
+      const code = asset.toUpperCase();
+      const digits = cashScale(code) ?? holdings.get(code)?.[2];
+      if (digits != null) {
+        const unit = digits === 0 ? "1" : "0." + "0".repeat(digits - 1) + "1";
+        return value.startsWith("-") ? "> -" + unit : "< " + unit;
+      }
+    }
+    return amount;
+  }
+
   function marketRule(symbol: Decimal, market: string) {
     const key = symbol?.toUpperCase() ?? "";
     const rules = markets[market];
@@ -89,6 +102,7 @@ export function createAmountFormatters({
 
   return {
     assetAmount,
+    holdingQuantity,
     marketQuantity,
     marketPrice,
     marketQuoteAmount,

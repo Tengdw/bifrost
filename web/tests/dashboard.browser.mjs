@@ -10,6 +10,9 @@ const brokerId = "00000000-0000-4000-8000-000000000002";
 const otherBrokerId = "00000000-0000-4000-8000-000000000003";
 const newlyBoundId = "00000000-0000-4000-8000-000000000004";
 const unknownAccountId = "00000000-0000-4000-8000-000000000005";
+const absentBinanceId = "00000000-0000-4000-8000-000000000006";
+const absentOkxId = "00000000-0000-4000-8000-000000000007";
+const okxId = "00000000-0000-4000-8000-000000000008";
 const batchA = "00000000-0000-4000-8000-000000000010";
 const batchB = "00000000-0000-4000-8000-000000000011";
 const batchMissingPrice = "00000000-0000-4000-8000-000000000012";
@@ -60,6 +63,18 @@ const brokerAccount = {
   enabledFrom: "2026-09-01T00:00:00+08:00",
   disabledAt: null,
 };
+const okxAccount = {
+  ...brokerAccount,
+  id: okxId,
+  alias: "合成 OKX 主账户",
+  provider: "okx",
+  providerName: "OKX",
+  wallets: ["funding", "trading", "earn"],
+};
+const absentAccountIds = [absentBinanceId, absentOkxId];
+const absentReasons = absentAccountIds.map((id) => `${id} 本批未采集`);
+const earnReason = `${okxId} earn 已采集，部分资产待核对`;
+const earnDiagnostic = `${okxId} earn BETH 余额归属待核对`;
 
 function day(date, closingUsd, observedAt = null) {
   return {
@@ -93,6 +108,8 @@ try {
   let latest = "running";
   let omitPositionScope = false;
   let isolation = null;
+  let coverageScenario = false;
+  let participatingPositionGap = false;
   let pendingAccountLookup;
   await page.route(origin + "/**", async (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
@@ -105,6 +122,43 @@ try {
         searchParams.get("excludeUnhealthy"),
         allAccounts && assetAnalysis ? "true" : null,
       );
+      if (coverageScenario && (!assetAnalysis || !allAccounts)) {
+        const missing = assetAnalysis ? [] : absentReasons;
+        const group = (reasons) => ({
+          valueUsd: null,
+          pricedSubtotalUsd: "20",
+          share: null,
+          coverage: { quality: "partial", reasons },
+        });
+        const earn = { ...group([...missing, earnReason]), wallet: "earn" };
+        return route.fulfill({
+          json: {
+            batchId: batchB,
+            asOf: prices[batchB].observedAt,
+            observedAt: assetAnalysis ? null : prices[batchB].observedAt,
+            ...group([...missing, earnReason, earnDiagnostic]),
+            totalUsd: null,
+            allocation: [{ ...group(missing), wallet: "funding" }, earn],
+            assetClassAllocation: [
+              { ...group([...missing, earnReason]), assetClass: "other" },
+            ],
+            accountRows: [
+              { accountId: okxId, totalUsd: null, wallets: [earn] },
+              ...missing.map((reason, index) => ({
+                accountId: absentAccountIds[index],
+                totalUsd: null,
+                wallets: [
+                  {
+                    ...group([reason]),
+                    wallet: index === 0 ? "usdm" : "trading",
+                  },
+                ],
+              })),
+            ],
+            symbols: [],
+          },
+        });
+      }
       if (isolation) {
         const mixed = allAccounts && isolation === "mixed";
         const allExcluded = allAccounts && !mixed;
@@ -341,6 +395,19 @@ try {
             },
             brokerAccount,
             { ...brokerAccount, id: otherBrokerId, alias: "第二券商账号" },
+            ...(coverageScenario
+              ? [
+                  okxAccount,
+                  {
+                    id: absentBinanceId,
+                    alias: "同名测试账号",
+                    exchange: "binance",
+                    enabledFrom: okxAccount.enabledFrom,
+                    disabledAt: null,
+                  },
+                  { ...okxAccount, id: absentOkxId, alias: "同名测试账号" },
+                ]
+              : []),
             ...(pendingAccountLookup
               ? [{ ...brokerAccount, id: newlyBoundId, alias: "新绑定账号" }]
               : []),
@@ -376,6 +443,31 @@ try {
           },
         });
       case "/api/v1/positions":
+        if (coverageScenario)
+          return route.fulfill({
+            json: {
+              items: [],
+              nextCursor: null,
+              positionCoverage: [
+                ...absentAccountIds.map((id, index) => ({
+                  accountId: id,
+                  provider: index === 0 ? "binance" : "okx",
+                  wallet: index === 0 ? "usdm" : "trading",
+                  quality: "unavailable",
+                  reason: "本批未采集此范围",
+                  observedAt: null,
+                })),
+                {
+                  accountId: okxId,
+                  provider: "okx",
+                  wallet: "trading",
+                  quality: participatingPositionGap ? "partial" : "complete",
+                  reason: participatingPositionGap ? "合成仓位读取缺口" : null,
+                  observedAt: prices[batchB].observedAt,
+                },
+              ],
+            },
+          });
         return route.fulfill({
           json: {
             items: [],
@@ -735,8 +827,66 @@ try {
   assert.equal(accountReads, beforeAccountLookup.accountReads + 1);
   assert.equal(overviewReads, beforeAccountLookup.overviewReads + 1);
 
+  coverageScenario = true;
+  await page.getByRole("link", { name: "最新采集", exact: true }).click();
+  const batchSummary = page.getByRole("region", { name: "本批资产" });
+  const earnNotice = "合成 OKX 主账户 · OKX 赚币 已采集，部分资产待核对";
+  const earnDetail = "合成 OKX 主账户 · OKX 赚币 BETH 余额归属待核对";
+  const expectedSummary = [
+    ...absentAccountIds.map(
+      (id) => `同名测试账号（${id.slice(-8)}） 本批未采集`,
+    ),
+    earnNotice,
+  ].join("；");
+  await batchSummary.getByText(expectedSummary, { exact: true }).waitFor();
+  const batchDiagnostic = batchSummary.getByText(earnDetail, { exact: true });
+  await batchDiagnostic.waitFor({ state: "hidden" });
+  await batchSummary.getByText("采集诊断", { exact: true }).click();
+  await batchDiagnostic.waitFor();
+  const allocation = page.getByRole("region", { name: "资产分布" });
+  await allocation
+    .getByRole("cell", { name: "部分覆盖", exact: true })
+    .waitFor();
+  await allocation
+    .getByRole("cell", { name: "部分覆盖；" + earnNotice, exact: true })
+    .waitFor();
+  await allocation.getByText("按资产类别", { exact: true }).click();
+  await allocation
+    .getByRole("cell", { name: "部分覆盖；" + earnNotice, exact: true })
+    .waitFor();
+  assert.doesNotMatch(await allocation.innerText(), /本批未采集|同名测试账号/);
+  await positions
+    .getByText("本批暂无可展示的合约仓位", { exact: true })
+    .waitFor();
+  assert.equal(await positions.getByRole("alert").count(), 0);
+
+  participatingPositionGap = true;
+  await page.getByRole("button", { name: "重新读取", exact: true }).click();
+  await positions
+    .getByRole("alert")
+    .filter({ hasText: "合成仓位读取缺口" })
+    .waitFor();
+  assert.equal(await positions.getByRole("alert").count(), 1);
+
+  await page.goto(origin);
+  await equity.getByText("$55.00", { exact: true }).waitFor();
+  await accountScope.press("Enter");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("合成 OKX 主账户 · OKX", { exact: true })
+    .click();
+  await equity.getByText(earnNotice, { exact: true }).waitFor();
+  const equityDiagnostic = equity.getByText(earnDetail, { exact: true });
+  await equityDiagnostic.waitFor({ state: "hidden" });
+  await equity.getByText("采集诊断", { exact: true }).click();
+  await equityDiagnostic.waitFor();
+  assert.doesNotMatch(
+    await equity.innerText(),
+    new RegExp(`${okxId}|未观察|暂无成功观察`),
+  );
+
   console.log(
-    "Dashboard account isolation, late account lookup, refresh triggers, institution history, allocation, holding categories and position coverage passed.",
+    "Dashboard account isolation, late account lookup, refresh triggers, institution history, allocation, holding categories, and overview and position coverage passed.",
   );
 } finally {
   await browser.close();

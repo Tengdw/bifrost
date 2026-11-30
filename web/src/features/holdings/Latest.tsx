@@ -12,6 +12,7 @@ import {
   scopeLabel,
 } from "../../shared/accountScopes";
 import { assetClassLabel, quantityUnitLabel } from "../../shared/assetLabels";
+import { coverageMessages } from "../../shared/coverageMessages";
 
 function holdingScopeLabel(scope: string) {
   switch (scope) {
@@ -30,6 +31,19 @@ const balanceComponents = new Set([
   "withdrawing",
   "collateralAmount",
   "redeemingAmt",
+  "bal",
+  "availBal",
+  "frozenBal",
+  "eq",
+  "cashBal",
+  "isoEq",
+  "upl",
+  "liab",
+  "autoLendMtAmt",
+  "amt",
+  "loanAmt",
+  "pendingAmt",
+  "earnings",
 ]);
 const positionScopes = new Set(["usdm", "trading"]);
 function displayEquitySymbols(text: string) {
@@ -140,7 +154,29 @@ export function Latest({
         )}
       </section>
     );
-  const { overview: o, items } = state.data;
+  const { overview: o } = state.data;
+  const accounts = new Map(
+    accountNames.map((account) => [account.id, account]),
+  );
+  const {
+    notices,
+    diagnostics,
+    uncollectedAccountIds,
+    hasObservedPartialEarn,
+  } = coverageMessages(o.coverage.reasons, accounts);
+  const providers = new Map(
+    o.accountRows.map((row) => [row.accountId, row.provider]),
+  );
+  const providerOf = (id: string, provider?: string, wallet?: string) =>
+    provider ||
+    providers.get(id) ||
+    accounts.get(id)?.provider ||
+    (wallet === "trading" ? "okx" : undefined);
+  const items = state.data.items.filter(
+    (row) =>
+      providerOf(row.accountId, row.provider, row.wallet) !== "okx" ||
+      compareDecimal(row.quantity, "0") !== 0,
+  );
   const unobservedPositionScopes = o.accountRows.flatMap(
     ({ accountId, wallets }) =>
       wallets.flatMap(({ wallet, coverage }) => {
@@ -189,19 +225,26 @@ export function Latest({
   const confirmedEmpty = (
     visibleCoverage.length ? visibleCoverage : [o.coverage]
   ).every((coverage) => coverage?.quality === "complete");
-  const accounts = new Map(
-    accountNames.map((account) => [account.id, account]),
-  );
+
   const renderAccount = (id: string) => {
     const account = accounts.get(id);
     return <span title={id}>{account ? accountLabel(account) : id}</span>;
   };
   const holdingFormats = (id: string, provider?: string, wallet?: string) =>
-    formats(
-      provider ||
-        accounts.get(id)?.provider ||
-        (wallet === "trading" ? "okx" : undefined),
-    );
+    formats(providerOf(id, provider, wallet));
+  function quantityText(
+    id: string,
+    wallet: string,
+    asset: string,
+    quantity: string,
+    provider?: string,
+  ) {
+    const source = providerOf(id, provider, wallet);
+    const f = formats(source);
+    return source === "okx"
+      ? f.holdingQuantity(quantity, asset)
+      : f.assetAmount(quantity, asset);
+  }
   return (
     <>
       <section
@@ -216,7 +259,7 @@ export function Latest({
               {o.observedAt ? (
                 <time dateTime={o.observedAt}>{displayTime(o.observedAt)}</time>
               ) : (
-                <span>暂无成功观察</span>
+                <span>{hasObservedPartialEarn ? "—" : "暂无成功观察"}</span>
               )}
             </p>
           </div>
@@ -235,12 +278,18 @@ export function Latest({
             </dd>
           </div>
         </dl>
-        {o.coverage.reasons.length > 0 && (
+        {notices.length > 0 && (
           <Alert
             type="warning"
             showIcon
-            message={displayEquitySymbols(o.coverage.reasons.join("；"))}
+            message={displayEquitySymbols(notices.join("；"))}
           />
+        )}
+        {diagnostics.length > 0 && (
+          <details>
+            <summary>采集诊断</summary>
+            <div>{displayEquitySymbols(diagnostics.join("；"))}</div>
+          </details>
         )}
       </section>
       <section className="bf-panel" aria-labelledby="holdings-allocation-title">
@@ -289,7 +338,13 @@ export function Latest({
             {
               title: "说明",
               render: (_: unknown, r: Group) =>
-                displayEquitySymbols(r.coverage.reasons.join("；")) || "完整",
+                displayEquitySymbols(
+                  coverageMessages(
+                    r.coverage.reasons,
+                    accounts,
+                    true,
+                  ).notices.join("；"),
+                ) || (r.coverage.quality === "complete" ? "完整" : "部分覆盖"),
             },
           ]}
         />
@@ -453,11 +508,13 @@ export function Latest({
               dataIndex: "quantity",
               align: "right",
               render: (_, row) => {
-                const amount = holdingFormats(
+                const amount = quantityText(
                   row.accountId,
-                  row.provider,
                   row.wallet,
-                ).assetAmount(row.quantity, row.asset);
+                  row.asset,
+                  row.quantity,
+                  row.provider,
+                );
                 return [amount, quantityUnitLabel(row.quantityUnit)]
                   .filter(Boolean)
                   .join(" ");
@@ -514,15 +571,21 @@ export function Latest({
                 title: "持仓",
                 render: (_: unknown, r: (typeof o.staleWallets)[number]) =>
                   r.items
+                    .filter(
+                      (i) =>
+                        providerOf(r.accountId, undefined, r.wallet) !==
+                          "okx" || compareDecimal(i.quantity, "0") !== 0,
+                    )
                     .map(
                       (i) =>
                         displayEquitySymbols(i.asset) +
                         " " +
-                        holdingFormats(
+                        quantityText(
                           r.accountId,
-                          undefined,
                           r.wallet,
-                        ).assetAmount(i.quantity, i.asset) +
+                          i.asset,
+                          i.quantity,
+                        ) +
                         " · " +
                         usdAmount(i.valueUsd) +
                         " USD",
@@ -569,6 +632,7 @@ export function Latest({
           batchId={o.batchId}
           complete={o.coverage.quality === "complete"}
           unobservedScopes={unobservedPositionScopes}
+          uncollectedAccountIds={uncollectedAccountIds}
         />
       )}
     </>

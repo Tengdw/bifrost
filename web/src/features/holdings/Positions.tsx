@@ -28,12 +28,14 @@ export function Positions({
   batchId,
   complete,
   unobservedScopes,
+  uncollectedAccountIds,
 }: {
   accountIds: string[];
   accountNames: Account[];
   batchId: string;
   complete: boolean;
   unobservedScopes: PositionCoverageGap[];
+  uncollectedAccountIds: ReadonlySet<string>;
 }) {
   const formats = useProviderAmountFormatters();
   const [data, setData] = useState<Awaited<ReturnType<typeof positions>>>();
@@ -50,7 +52,7 @@ export function Positions({
   const reportedScopes = new Set(
     data?.coverage?.map(({ accountId, wallet }) => accountId + "/" + wallet),
   );
-  const problems = data
+  const positionGaps = data
     ? [
         ...(data.coverage?.filter(({ quality }) => quality !== "complete") ??
           []),
@@ -60,8 +62,15 @@ export function Positions({
         ),
       ]
     : [];
+  const problems = positionGaps.filter(
+    ({ accountId }) => !uncollectedAccountIds.has(accountId),
+  );
   const confirmed =
-    problems.length === 0 && (data?.coverage !== undefined || complete);
+    positionGaps.length === 0 && (data?.coverage !== undefined || complete);
+  const onlyUncollectedGaps =
+    problems.length === 0 &&
+    (positionGaps.length > 0 ||
+      (data?.coverage === undefined && uncollectedAccountIds.size > 0));
   const provider = (row: Position) =>
     row.provider ??
     accounts.get(row.accountId)?.provider ??
@@ -126,7 +135,9 @@ export function Positions({
           locale={{
             emptyText: confirmed
               ? "没有合约仓位"
-              : "本批未确认合约仓位，请核对钱包状态",
+              : onlyUncollectedGaps
+                ? "本批暂无可展示的合约仓位"
+                : "本批未确认合约仓位，请核对钱包状态",
           }}
           columns={[
             {

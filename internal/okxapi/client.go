@@ -27,8 +27,9 @@ const (
 	RegionUS       = "us"
 	RegionEU       = "eu"
 
-	AccountConfig = "/api/v5/account/config"
-	maxResponse   = 16 << 20
+	AccountConfig     = "/api/v5/account/config"
+	AssetBillsHistory = "/api/v5/asset/bills-history"
+	maxResponse       = 16 << 20
 )
 
 type Credentials struct {
@@ -40,10 +41,11 @@ type Credentials struct {
 }
 
 type Client struct {
-	baseURL   string
-	http      *http.Client
-	mu        sync.Mutex
-	cooldowns map[cooldownKey]time.Time
+	baseURL      string
+	http         *http.Client
+	mu           sync.Mutex
+	cooldowns    map[cooldownKey]time.Time
+	billRequests map[cooldownKey]*billHistoryRequest
 }
 
 func NewClient(baseURL string, client *http.Client) *Client {
@@ -92,12 +94,18 @@ func (c *Client) Get(ctx context.Context, credentials Credentials, path string, 
 	}
 	switch path {
 	case AccountConfig, "/api/v5/asset/balances", "/api/v5/account/balance", "/api/v5/account/positions",
-		"/api/v5/finance/savings/balance", "/api/v5/asset/asset-valuation":
+		"/api/v5/finance/savings/balance", AssetBillsHistory, "/api/v5/asset/asset-valuation":
 	default:
 		return errors.New("unsupported OKX read endpoint")
 	}
 	keys := cooldownKeys(domain, path, credentials)
-	if remaining := c.cooldown(keys); remaining > 0 {
+	if path == AssetBillsHistory {
+		release, err := c.acquireBillsHistorySlot(ctx, keys)
+		if err != nil {
+			return err
+		}
+		defer release()
+	} else if remaining := c.cooldown(keys); remaining > 0 {
 		return rateLimited{delay: remaining}
 	}
 	if encoded := query.Encode(); encoded != "" {

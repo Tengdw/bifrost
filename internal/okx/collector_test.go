@@ -36,6 +36,9 @@ func fixtureCollector(t *testing.T, data map[string]string) Collector {
 	return Collector{
 		Now: func() time.Time { return observedAt },
 		Client: fixtureReader(func(_ context.Context, _ okxapi.Credentials, path string, query url.Values, out any) error {
+			if path == okxapi.AssetBillsHistory {
+				return json.Unmarshal([]byte(`[]`), out)
+			}
 			if path == assetValuationPath && query.Encode() != "ccy=USD" || path != assetValuationPath && len(query) != 0 {
 				t.Errorf("unexpected query for %s: %v", path, query)
 			}
@@ -139,15 +142,15 @@ func TestFundingUsesTotalWithFrozenBalanceAndActualFX(t *testing.T) {
 
 func TestTradingRetainsNegativeEquityAndSeparatePositions(t *testing.T) {
 	c := fixtureCollector(t, map[string]string{
-		tradingPath: `[{"totalEq":"40","details":[
-			{"ccy":"USDT","eq":"50","eqUsd":"50","cashBal":"61","upl":"-11","isoEq":"3"},
-			{"ccy":"BTC","eq":"-0.1","eqUsd":"-10","liab":"0.1"}
+		tradingPath: `[{"totalEq":"40.000","details":[
+			{"ccy":"USDT","eq":"50","eqUsd":"50.00","cashBal":"61","upl":"-11","isoEq":"3"},
+			{"ccy":"BTC","eq":"-0.1","eqUsd":"-10.00","liab":"0.1"}
 		]}]`,
 		accountConfigPath:  `[{"acctLv":"3","posMode":"net_mode","perm":"read_only"}]`,
 		assetValuationPath: reportedAt(observedAt, "trading", "40"),
 		positionsPath: `[
 			{"instId":"BTC-USDT-SWAP","instType":"SWAP","posId":"1752810569801498626","posSide":"net","pos":"-4","mgnMode":"cross","ccy":"USDT","upl":"-11","notionalUsd":"400"},
-			{"instId":"BTC-USDT-SWAP","instType":"SWAP","posId":"1752810569801498627","posSide":"net","pos":"3","mgnMode":"isolated","ccy":"USDT","markPx":"99.9"},
+			{"instId":"BTC-USDT-SWAP","instType":"SWAP","posId":"1752810569801498627","posSide":"net","pos":"3","mgnMode":"isolated","ccy":"USDT","markPx":"99.9","notionalUsd":"unavailable"},
 			{"instId":"BTC-USDT","instType":"MARGIN","posId":"3","posSide":"net","pos":"0.2","mgnMode":"cross","ccy":"USDT","posCcy":"USDT"},
 			{"instId":"BTC-USDT","instType":"MARGIN","posId":"5","posSide":"net","pos":"0.2","mgnMode":"cross","ccy":"BTC","posCcy":"BTC"},
 			{"instId":"BTC-USDT-SWAP","instType":"SWAP","posId":"4","posSide":"net","pos":"0","mgnMode":"isolated","ccy":"USDT"}
@@ -165,9 +168,11 @@ func TestTradingRetainsNegativeEquityAndSeparatePositions(t *testing.T) {
 	if err != nil || !r.Complete || len(r.Items) != 2 || len(r.Positions) != 4 || r.PositionReason != "" {
 		t.Fatalf("trading result = %+v, err = %v", r, err)
 	}
-	if r.Items[1].Quantity.String() != "-0.1" || r.Items[0].Value().Add(*r.Items[1].Value()).String() != "39.6" ||
+	if r.Items[0].Value() == nil || r.Items[1].Value() == nil || r.Items[1].Quantity.String() != "-0.1" ||
+		r.Items[0].Value().Add(*r.Items[1].Value()).String() != "39.6" ||
 		r.Mode != "3" || r.Components["okx:reconciliation"]["okxPositionMode"] != "net_mode" ||
-		r.Components["okx:reconciliation"]["commonQuoteDeltaUsd"] != "-0.4" {
+		r.Components["okx:reconciliation"]["okxTotalEqUsd"] != "40.000" ||
+		r.Components["USDT"]["eqUsd"] != "50.00" || r.Components["BTC"]["eqUsd"] != "-10.00" {
 		t.Fatalf("trading equity = %+v, reconciliation = %+v", r.Items, r.Components)
 	}
 	if !slices.Equal(requests, []string{accountConfigPath, tradingPath}) {
@@ -175,8 +180,8 @@ func TestTradingRetainsNegativeEquityAndSeparatePositions(t *testing.T) {
 	}
 	p := r.Positions[0]
 	if p.PositionID != "1752810569801498626" || p.Quantity != "-4" || p.QuantityUnit != "contracts" ||
-		p.MarginMode != "cross" || p.EntryPrice != "" || p.MarkPrice != "" || p.Unrealized != "-11" ||
-		r.Positions[1].MarginMode != "isolated" || r.Positions[1].Unrealized != "" {
+		p.MarginMode != "cross" || p.EntryPrice != "" || p.MarkPrice != "" || p.Unrealized != "-11" || p.Notional != "400" ||
+		r.Positions[1].MarginMode != "isolated" || r.Positions[1].Unrealized != "" || r.Positions[1].Notional != "" {
 		t.Fatalf("positions = %+v", r.Positions)
 	}
 	short, long := r.Positions[2], r.Positions[3]
@@ -242,48 +247,63 @@ func TestTradingPositionsTimeoutPreservesBatchEligibility(t *testing.T) {
 	}
 }
 
-func TestTradingUnexplainedEquityAndAccountMode(t *testing.T) {
+func TestTradingUSDReferencesDoNotChangeNetEquity(t *testing.T) {
+	for _, tc := range []struct {
+		name, balance, total, row string
+	}{
+		{"different and opposite sign", `[{"totalEq":"999.00","details":[{"ccy":"USDT","eq":"20","eqUsd":"-77.000"}]}]`, "999.00", "-77.000"},
+		{"missing", `[{"details":[{"ccy":"USDT","eq":"20"}]}]`, "", ""},
+		{"malformed", `[{"totalEq":"unknown","details":[{"ccy":"USDT","eq":"20","eqUsd":"not-provided"}]}]`, "unknown", "not-provided"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fixtureCollector(t, map[string]string{
+				tradingPath:        tc.balance,
+				accountConfigPath:  `[{"acctLv":"2","posMode":"net_mode","perm":"read_only"}]`,
+				assetValuationPath: reportedAt(observedAt, "trading", "1"),
+				positionsPath:      `[]`,
+			})
+			r, err := c.Collect(t.Context(), "trading", testBook())
+			if err != nil || !r.Complete || len(r.Reasons) != 0 || len(r.Items) != 1 ||
+				r.Items[0].Quantity.String() != "20" || r.Items[0].Value() == nil || r.Items[0].Value().String() != "19.8" {
+				t.Fatalf("trading result = %+v, err = %v", r, err)
+			}
+			evidence := r.Components["okx:reconciliation"]
+			assertValuationReference(t, evidence, "1", "1", fmt.Sprint(observedAt.UnixMilli()))
+			if evidence["okxTotalEqUsd"] != tc.total || r.Components["USDT"]["eqUsd"] != tc.row {
+				t.Fatalf("raw trading references = %v / %v", evidence, r.Components["USDT"])
+			}
+		})
+	}
+}
+
+func TestTradingMissingQuantityAndInvalidModesKeepKnownEquity(t *testing.T) {
 	c := fixtureCollector(t, map[string]string{
-		tradingPath:        `[{"totalEq":"40","details":[{"ccy":"USD","eq":"20","eqUsd":"20"}]}]`,
+		tradingPath:        `[{"totalEq":"40","details":[{"ccy":"USD","eq":"20","eqUsd":"20"},{"ccy":"USDT","eqUsd":"20"}]}]`,
 		accountConfigPath:  `[{"acctLv":"unknown","posMode":"unknown","perm":"read_only"}]`,
 		assetValuationPath: reportedAt(observedAt, "trading", "40"),
 		positionsPath:      `[]`,
 	})
 	r, err := c.Collect(t.Context(), "trading", nil)
-	if err != nil || r.Complete || r.PositionReason != "" || r.Items[0].Value().String() != "20" ||
-		!slices.Contains(r.Reasons, "交易账户总净权益与逐币净权益无法核对") ||
-		!slices.Contains(r.Reasons, "OKX 交易账户模式待核对") ||
-		!slices.Contains(r.Reasons, "OKX 交易仓位模式待核对") {
+	if err != nil || r.Complete || r.QuantityComplete == nil || *r.QuantityComplete || r.PositionReason != "" ||
+		len(r.Items) != 1 || r.Items[0].Value() == nil || r.Items[0].Value().String() != "20" ||
+		!slices.Equal(r.Reasons, []string{"USDT 交易净权益数量不可用", "OKX 交易账户模式待核对", "OKX 交易仓位模式待核对"}) {
 		t.Fatalf("trading result = %+v, err = %v", r, err)
 	}
 }
 
-func TestEarnCoverageAndOverlap(t *testing.T) {
-	tests := []struct {
-		name, reported string
-		complete       bool
-		priceAvailable bool
-	}{
-		{"matched", "7.92", true, true},
-		{"uncovered financial assets", "22", false, true},
-		{"potential overlap with another wallet", "0", false, false},
+func TestFlexibleEarnKeepsReportedBalanceAndDetails(t *testing.T) {
+	c := fixtureCollector(t, map[string]string{
+		accountConfigPath:  readOnlyConfig,
+		earnPath:           `[{"ccy":"USDT","amt":"8","loanAmt":"6","pendingAmt":"1.9999","earnings":"0.2"}]`,
+		assetValuationPath: reportedAt(observedAt, "earn", "0"),
+	})
+	r, err := c.Collect(t.Context(), "earn", testBook())
+	if err != nil || !r.Complete || len(r.Reasons) != 0 || len(r.Items) != 1 || r.Items[0].Quantity.String() != "8" ||
+		r.Items[0].Value() == nil || r.Items[0].Value().String() != "7.92" {
+		t.Fatalf("earn result = %+v, err = %v", r, err)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			c := fixtureCollector(t, map[string]string{
-				accountConfigPath:  readOnlyConfig,
-				earnPath:           `[{"ccy":"USDT","amt":"8","loanAmt":"6","pendingAmt":"2","earnings":"0.2"}]`,
-				assetValuationPath: reportedAt(observedAt, "earn", tc.reported),
-			})
-			r, err := c.Collect(t.Context(), "earn", testBook())
-			if err != nil || r.Complete != tc.complete || len(r.Items) != 1 || r.Items[0].Quantity.String() != "8" ||
-				(r.Items[0].Price != nil) != tc.priceAvailable || r.Components["USDT"]["earnings"] != "0.2" {
-				t.Fatalf("earn result = %+v, err = %v", r, err)
-			}
-			if !tc.priceAvailable && (len(r.Quotes) != 0 || r.Components["USDT"]["valuationBlockedReason"] == "") {
-				t.Fatalf("ambiguous earn valuation retained: %+v", r)
-			}
-		})
+	if details := r.Components["USDT"]; details["loanAmt"] != "6" || details["pendingAmt"] != "1.9999" || details["earnings"] != "0.2" {
+		t.Fatalf("earn balance details = %v", details)
 	}
 }
 
@@ -297,8 +317,7 @@ func TestEmptyAndUnpricedBalances(t *testing.T) {
 		{"confirmed empty", `[]`, reportedAt(observedAt, "funding", "0"), true, 0, []string{}},
 		{"unpriced", `[{"ccy":"OTHER","bal":"2","availBal":"2","frozenBal":"0"}]`, reportedAt(observedAt, "funding", "15"), false, 1, []string{"OTHER 缺少合格 USD 报价"}},
 		{"unverified component", `[{"ccy":"USD","bal":"2","availBal":"0","frozenBal":"1"}]`, reportedAt(observedAt, "funding", "2"), false, 1, []string{"USD 资金总余额与可用、冻结余额无法核对"}},
-		{"stale official cross-check", `[]`, reportedAt(observedAt.Add(-5*time.Minute), "funding", "0"), false, 0, []string{"OKX 账户分项估值与持仓观察时间无法核对"}},
-		{"missing official cross-check", `[]`, `[]`, false, 0, []string{"OKX 账户分项估值不可用"}},
+		{"invalid native balance", `[{"ccy":"USD","bal":"?","availBal":"0","frozenBal":"0"}]`, reportedAt(observedAt, "funding", "15"), false, 0, []string{"USD 资金总余额不可用"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,22 +330,6 @@ func TestEmptyAndUnpricedBalances(t *testing.T) {
 				t.Fatalf("OKX valuation took the place of missing common price: %+v", r)
 			}
 		})
-	}
-}
-
-func TestEarnOverlapStillDetectedWithMissingQuote(t *testing.T) {
-	c := fixtureCollector(t, map[string]string{
-		accountConfigPath: readOnlyConfig,
-		earnPath: `[
-			{"ccy":"USDT","amt":"8","loanAmt":"6","pendingAmt":"2"},
-			{"ccy":"UNPRICED","amt":"3","loanAmt":"0","pendingAmt":"3"}
-		]`,
-		assetValuationPath: reportedAt(observedAt, "earn", "2"),
-	})
-	r, err := c.Collect(t.Context(), "earn", testBook())
-	if err != nil || r.Complete || len(r.Items) != 2 || r.Items[0].Price != nil || len(r.Quotes) != 0 ||
-		!slices.Contains(r.Reasons, "活期简单赚币超出 OKX 金融账户分项估值，归属待核对") {
-		t.Fatalf("earn result = %+v, err = %v", r, err)
 	}
 }
 

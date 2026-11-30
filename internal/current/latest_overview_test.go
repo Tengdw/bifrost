@@ -18,6 +18,27 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+func TestOverviewPartialEarnAndAbsentAccounts(t *testing.T) {
+	at := time.Now()
+	result := collection.Result{ObservedAt: at}
+	result.MarkIncomplete("金融账户分项待核对")
+	b := Batch{
+		Accounts:           []string{"first", "second", "exchange"},
+		Expected:           scopePlan{"exchange": {Provider: "okx", Scopes: []string{"earn"}}},
+		absentCapabilities: scopePlan{"first": legacyAccountMetadata, "second": legacyAccountMetadata},
+		Runs:               []Run{{Account: "exchange", Wallet: "earn", State: "partial", Reason: result.Reasons[0], Result: result}},
+	}
+	o := b.Overview()
+	want := []string{"first 本批未采集", "second 本批未采集", "exchange earn 已采集，部分资产待核对", "exchange earn 金融账户分项待核对"}
+	if !slices.Equal(o.Coverage.Reasons, want) || o.TotalUSD != nil || o.Coverage.Quality != "partial" {
+		t.Fatalf("partial batch overview = %+v", o)
+	}
+	b.Runs[0].State = "failed"
+	if reasons := b.Overview().Coverage.Reasons; !slices.Contains(reasons, "earn 未观察") || slices.Contains(reasons, want[2]) {
+		t.Fatalf("failed collection reasons = %v", reasons)
+	}
+}
+
 func TestHealthyAccountsRequireCompleteEquity(t *testing.T) {
 	at := time.Now()
 	b := Batch{

@@ -5,15 +5,16 @@
 | 采集范围 | GET 路径 | 数量、计入与核对 |
 |---|---|---|
 | 资金 funding | /api/v5/asset/balances | 按 ccy 取 bal，availBal 与 frozenBal 用于分解核对。 |
-| 交易 trading | /api/v5/account/balance | 按 ccy 保存 eq（含负净权益）。eqUsd 与 totalEq 用于核对。逐币权益已经包含的损益只计一次。 |
+| 交易 trading | /api/v5/account/balance | 按 ccy 保存 eq（含负净权益）。eqUsd 与 totalEq 仅作官方参考。逐币权益已经包含的损益只计一次。 |
 | 交易仓位 | /api/v5/account/positions | 保留产品、仓位身份、方向、数量及单位、保证金模式。仓位用于核对风险，市值、名义金额和未实现盈亏不再加总。仓位明细失败时单独报告。 |
-| 活期简单赚币 earn | /api/v5/finance/savings/balance | 按 ccy 取 amt。loanAmt、pendingAmt 用于核对，earnings 只作明细。 |
-| 账户分项估值 | /api/v5/asset/asset-valuation?ccy=USD | 按同一时段的 funding、trading、earn 核对各范围，earn 包含整个金融账户。无法解释的资产保留覆盖缺口。 |
+| 活期简单赚币 earn | /api/v5/finance/savings/balance | 按 ccy 取非负的 amt 作为持仓数量。loanAmt、pendingAmt 和 earnings 原样保存为明细。 |
+| 定期简单赚币 earn | /api/v5/asset/bills-history | 按币种汇总定期本金账单。申购（339）增加本金，失败退款（340）、赎回（341）及本金返还（342）扣减本金。按资金账户变动 balChg 的反向金额计算。普通利息（343）和补偿利息（344）单列于交易所账单，不计入本金。 |
+| 账户分项估值 | /api/v5/asset/asset-valuation?ccy=USD | 记录官方总额、对应分项及其时间戳供参考。earn 包含整个金融账户。 |
 
-两个交易所的持仓优先使用本批次的币安现货 USD 估值。币安 USDT、USDC 路径均不可用时，OKX 持仓回退到 OKX 现货币/USDT 买卖一档中间价，乘同批次币安 USDT/USD 直接汇率。盘口与汇率均须在观察时点前五分钟内有效，记录两段来源及两者中较早的时刻。交易所返回的 USD 金额用作核对证据，保留原始数量、报价来源和观察时间。资金或理财的数量归属存疑时保留原因；缺失完整总额时仍可查看已估值小计。稳定币使用实际汇率。[交易账户](https://www.okx.com/docs-v5/zh/#trading-account-rest-api-get-balance) · [资金账户](https://www.okx.com/docs-v5/zh/#funding-account-rest-api-get-balance) · [简单赚币](https://www.okx.com/docs-v5/zh/#financial-product-simple-earn-flexible-get-saving-balance)
+两个交易所的持仓优先使用本批次的币安现货 USD 估值。币安 USDT、USDC 路径均不可用时，OKX 持仓回退到 OKX 现货币/USDT 买卖一档中间价，乘同批次币安 USDT/USD 直接汇率。盘口与汇率均须在观察时点前五分钟内有效，记录两段来源及两者中较早的时刻。持仓金额按原币数量与 Bifrost 同批报价计算，保留报价来源和观察时间。资金或理财的数量归属存疑时保留原因；缺失完整总额时仍可查看已估值小计。稳定币使用实际汇率。[交易账户](https://www.okx.com/docs-v5/zh/#trading-account-rest-api-get-balance) · [资金账户](https://www.okx.com/docs-v5/zh/#funding-account-rest-api-get-balance) · [简单赚币](https://www.okx.com/docs-v5/zh/#financial-product-simple-earn-flexible-get-saving-balance)
 
-同一批次的一个账号只取一份官方分项估值，并核对分项合计与 totalBal。资金划转造成某个范围重复观察、金额超出分项容限时，保留原币数量，待核对金额从已估值小计中排除。仓位明细请求使用独立超时，及时取得并核对的交易权益可单独展示。
+每批每个账号共享一份官方 USD 参考值。持仓完整性按已接入范围的采集状态、原币数量、定期本金账单和本地报价判定。官方金额、官方估值时间及参考接口的可用性均不参与判定。仓位明细请求使用独立超时，已取得的交易权益可单独展示。
 
-跨接口核对接受两分钟内的观察。采集金额超出官方分项一美分以上时保留归属缺口。采集金额低于官方分项时，差额容限为一美分与分项绝对金额的 1% 取较大值，以容纳小幅报价和观察时差。实盘联调应优先核对产品明细。
+定期本金来自资金账单重建。OKX 已下线旧定期订单查询。全历史资金账单覆盖 2021-02-01 起的记录，通常每 30 秒更新一次。每次采集按持仓观察时刻汇总定期本金，与活期余额分别按本批报价估值。历史账单只用于计算本批定期本金。[资金账单历史](https://www.okx.com/docs-v5/en/#funding-account-rest-api-asset-bills-history) · [旧定期接口下线公告](https://www.okx.com/docs-v5/log_zh/#2025-03-03)
 
-正式接入从首次真实采集开始。日终使用北京时间边界批次。订单成交重放、充提流水和收益覆盖尚未接入 OKX。实盘验收使用主动绑定的只读账号，同一时段核对冻结、逐币净权益和金融账户分项，尤其检查自动赚币、其他理财或模式差异带来的归属缺口。
+正式接入从首次真实采集开始。日终使用北京时间边界批次。订单成交重放、充提流水和收益覆盖尚未接入 OKX。实盘验收使用主动绑定的只读账号，同一时段核对冻结、逐币净权益和定期本金变动，尤其检查自动赚币、其他理财或模式差异带来的归属缺口。

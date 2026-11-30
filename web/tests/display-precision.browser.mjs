@@ -53,6 +53,21 @@ try {
                 valueUsd: "1000.5",
                 coverage,
               },
+              ...[
+                ["OKB", "0.44547137"],
+                ["ZETA", "0.000019"],
+                ["ZERO", "0.0000"],
+              ].map(([asset, quantity]) => ({
+                accountId: batchId,
+                provider: "okx",
+                wallet: "funding",
+                itemKey: asset,
+                asset,
+                assetClass: "other",
+                quantity,
+                valueUsd: null,
+                coverage,
+              })),
             ],
             nextCursor: null,
           },
@@ -72,6 +87,21 @@ try {
     }
   });
 
+  await page.route(origin + "/api/v1/display-precision?exchange=okx", (route) =>
+    route.fulfill({
+      json: {
+        cashDigits: { USD: 2 },
+        holdingQuotePreference: ["USDT", "USDC"],
+        markets: {
+          spot: {
+            "OKB-USDC": ["OKB", "USDC", 2, 5],
+            "OKB-USDT": ["OKB", "USDT", 6, 2],
+            "ZETA-USDT": ["ZETA", "USDT", 3, 5],
+          },
+        },
+      },
+    }),
+  );
   let requests = 0;
   let available = false;
   let cashDigits = 3;
@@ -111,6 +141,9 @@ try {
   await total.filter({ hasText: /^1,000\.50$/ }).waitFor();
   await page.getByText("2026-01-02 10:15:33", { exact: true }).waitFor();
   await quantity("1.123456").waitFor();
+  await quantity("0.445471").waitFor();
+  await quantity("< 0.001").waitFor();
+  assert.equal(await quantity("ZERO").count(), 0);
 
   available = true;
   const initialRecovery = precisionResponse();
