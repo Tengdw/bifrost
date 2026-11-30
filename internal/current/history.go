@@ -78,7 +78,7 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	rows, err := s.pool.Query(ctx, `
 		SELECT b.day_close_at,b.id::text,b.expected_scopes,b.accounts,r.account_id::text,r.wallet,r.observed_at,
 		       COALESCE(r.reason,''),COALESCE(r.quantity_complete,false),i.asset,i.asset_class,
-		       i.quantity::text,i.price_usd::text
+		       i.quantity::text,i.price_usd::text,COALESCE(r.payload->'Components'->i.item_key->>'valuationBlockedReason','')
 		FROM bifrost.current_batches b
 		LEFT JOIN bifrost.current_runs r ON r.batch_id=b.id AND ($3::text[] IS NULL OR r.account_id::text=ANY($3))
 		LEFT JOIN bifrost.current_items i ON (i.batch_id,i.account_id,i.wallet)=(r.batch_id,r.account_id,r.wallet)
@@ -92,12 +92,12 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	for rows.Next() {
 		var boundary time.Time
 		var observedAt *time.Time
-		var id, reason string
+		var id, reason, blockedReason string
 		var accountPtr, walletPtr *string
 		var expected, accounts []byte
 		var asset, class, qty, usd *string
 		var complete bool
-		if err := rows.Scan(&boundary, &id, &expected, &accounts, &accountPtr, &walletPtr, &observedAt, &reason, &complete, &asset, &class, &qty, &usd); err != nil {
+		if err := rows.Scan(&boundary, &id, &expected, &accounts, &accountPtr, &walletPtr, &observedAt, &reason, &complete, &asset, &class, &qty, &usd, &blockedReason); err != nil {
 			return history{}, err
 		}
 		key := boundary.In(beijing).Format(dateLayout)
@@ -161,7 +161,7 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 			if err != nil {
 				return history{}, err
 			}
-			item := holdings.Item{Wallet: wallet, Asset: *asset, Class: *class, Quantity: quantity}
+			item := holdings.Item{Wallet: wallet, Asset: *asset, Class: *class, Quantity: quantity, ValuationBlockedReason: blockedReason}
 			if usd != nil {
 				price, err := decimal.NewFromString(*usd)
 				if err != nil {

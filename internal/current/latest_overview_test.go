@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,8 +116,12 @@ func TestLatestOverviewIsolatesIncompleteAccounts(t *testing.T) {
 	}
 	saveResult(healthyID, "succeeded", "", collection.Result{ObservedAt: at, Complete: true, Items: []holdings.Item{item("USD", 55, &price)}})
 	partial := collection.Result{ObservedAt: at.Add(time.Second), Complete: true, Items: []holdings.Item{item("USD", 20, &price), item("UNPRICED", 1, nil)}}
+	const blocked = "交易净权益超出 OKX 交易分项估值，归属待核对"
+	partial.Items = append(partial.Items, item("BLOCKED", 2, nil))
+	partial.Components = map[string]map[string]string{"BLOCKED": {"valuationBlockedReason": blocked}}
 	partial.MissingPrice("UNPRICED")
-	saveResult(unpricedID, "partial", partial.Reasons[0], partial)
+	partial.MarkIncomplete(blocked)
+	saveResult(unpricedID, "partial", strings.Join(partial.Reasons, "；"), partial)
 	saveResult(failedID, "failed", "采集失败", collection.Result{})
 	get := func(query string) (out struct {
 		holdings.LatestOverview
@@ -157,10 +162,19 @@ func TestLatestOverviewIsolatesIncompleteAccounts(t *testing.T) {
 
 	single := get("&accountIds=" + unpricedID)
 	if single.TotalUSD != nil || len(single.ExcludedAccountIDs) != 0 || len(single.Accounts) != 1 ||
-		len(single.Symbols) != 2 || !slices.Contains(single.Coverage.Reasons, "UNPRICED 1 单位缺价") {
+		len(single.Symbols) != 3 || !slices.Contains(single.Coverage.Reasons, "UNPRICED 1 单位缺价") {
 		t.Fatalf("single account overview: %+v", single)
 	}
 	checkAmount(single.Subtotal, "20")
+	diagnostics := strings.Join(single.Coverage.Reasons, "；")
+	if strings.Contains(diagnostics, "BLOCKED 2 单位缺价") || strings.Count(diagnostics, blocked) != 1 {
+		t.Fatalf("unexpected overview diagnostics: %s", diagnostics)
+	}
+	for _, symbol := range single.Symbols {
+		if symbol.Symbol == "BLOCKED" && (symbol.ValueUSD != nil || !slices.Contains(symbol.Coverage.Reasons, blocked)) {
+			t.Fatalf("blocked symbol = %+v", symbol)
+		}
+	}
 
 	if _, err := pool.Exec(ctx, `UPDATE bifrost.current_runs SET state='failed' WHERE batch_id=$1 AND account_id=$2`, batchID, healthyID); err != nil {
 		t.Fatal(err)

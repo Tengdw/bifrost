@@ -30,7 +30,7 @@ type CollectFunc func(context.Context, string, string, *collection.PriceBook) (c
 type Service struct {
 	pool             *pgxpool.Pool
 	collect          CollectFunc
-	LoadPrices       func(context.Context) *collection.PriceBook
+	LoadPrices       func(ctx context.Context, includesOKX bool) *collection.PriceBook
 	ctx              context.Context
 	mu               sync.Mutex
 	running          map[string]string
@@ -240,10 +240,11 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 	for _, t := range fresh {
 		s.running[t.Account+"/"+t.Wallet] = id
 	}
-	go s.runBatch(fresh, started, boundary, source)
+	includesOKX := slices.ContainsFunc(fresh, func(t Task) bool { return batchScopes[t.Account].Provider == "okx" })
+	go s.runBatch(fresh, started, boundary, source, includesOKX)
 	return tasks, nil
 }
-func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source string) {
+func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source string, includesOKX bool) {
 	deadline := started.Add(observationWindow)
 	if !boundary.IsZero() {
 		deadline = boundary.Add(observationWindow)
@@ -252,7 +253,7 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 	defer cancel()
 	var prices *collection.PriceBook
 	if s.LoadPrices != nil {
-		prices = s.LoadPrices(ctx)
+		prices = s.LoadPrices(ctx, includesOKX)
 	}
 	var workers sync.WaitGroup
 	states := make([]string, len(tasks))

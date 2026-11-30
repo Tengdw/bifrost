@@ -142,6 +142,7 @@ func (s *Service) loadResult(ctx context.Context, batch string, r *Run) error {
 			}
 			r.Result.Quotes[i.Key] = q
 		}
+		i.ValuationBlockedReason = r.Result.Components[i.Key]["valuationBlockedReason"]
 		r.Result.Items = append(r.Result.Items, i)
 	}
 	if err = rows.Err(); err != nil {

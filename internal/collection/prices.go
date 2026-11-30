@@ -24,6 +24,7 @@ type PriceBook struct {
 	equities map[string]Quote
 	usdt     stableRoute
 	usdc     stableRoute
+	okxUSDT  stableRoute
 }
 
 type stableRoute struct {
@@ -44,6 +45,21 @@ func FreezeStablePrices(usdt, usdc map[string]Quote, usdtUSD, usdcUSD *Quote) *P
 		usdt: freezeStableRoute(usdt, usdtUSD),
 		usdc: freezeStableRoute(usdc, usdcUSD),
 	}
+}
+
+// WithOKXUSDT 冻结 OKX 专用现货回退，共用本批次的直接 USDT/USD 汇率。
+func (p *PriceBook) WithOKXUSDT(quotes map[string]Quote) *PriceBook {
+	book := *p
+	book.okxUSDT = freezeStableRoute(quotes, p.usdt.usd)
+	return &book
+}
+
+func (p *PriceBook) ResolveOKX(asset, class string, at time.Time) (Quote, bool) {
+	q, ok := p.Resolve(asset, class, at)
+	if ok || p == nil || class == "us_equity" {
+		return q, ok
+	}
+	return p.okxUSDT.resolve(asset, "USDT", at)
 }
 
 func freezeStableRoute(quotes map[string]Quote, usd *Quote) stableRoute {

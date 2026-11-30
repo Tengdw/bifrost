@@ -19,6 +19,7 @@ type Snapshot struct {
 type Item struct {
 	Wallet, Key, Asset, Class string
 	Symbol                    *string
+	ValuationBlockedReason    string `json:"-"`
 	Quantity                  decimal.Decimal
 	Price                     *decimal.Decimal
 	AssetKind                 string
@@ -154,7 +155,11 @@ func (s Snapshot) group(wallet, class string) Group {
 			priced = true
 		} else {
 			g.Coverage.Quality = "partial"
-			g.Coverage.Reasons = append(g.Coverage.Reasons, i.MissingReason())
+			reason := i.MissingReason()
+			// 总览从钱包采集记录附上完整核对原因，分组则单独报告一次。
+			if i.ValuationBlockedReason == "" || ((wallet != "" || class != "") && !slices.Contains(g.Coverage.Reasons, reason)) {
+				g.Coverage.Reasons = append(g.Coverage.Reasons, reason)
+			}
 		}
 	}
 	if g.Coverage.Quality == "complete" {
@@ -204,6 +209,9 @@ func SummarizeClasses(s Snapshot, classes []string) Overview {
 }
 
 func (i Item) MissingReason() string {
+	if i.ValuationBlockedReason != "" {
+		return i.ValuationBlockedReason
+	}
 	unit := " 单位"
 	if i.Class == "us_equity" || i.QuantityUnit == "share" || i.QuantityUnit == "shares" {
 		unit = " 股"

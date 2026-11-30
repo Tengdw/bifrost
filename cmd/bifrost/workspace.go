@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bifrost/internal/okx"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -83,11 +85,23 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			return nil, err
 		}
 		srv := registry.currentService(ctx, pool, a)
-		srv.LoadPrices = func(ctx context.Context) *collection.PriceBook {
+		srv.LoadPrices = func(ctx context.Context, includesOKX bool) *collection.PriceBook {
 			if mode == "synthetic" {
 				return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
 			}
-			return exchange.LoadPrices(ctx, client)
+			if !includesOKX {
+				return exchange.LoadPrices(ctx, client)
+			}
+			fallback := make(chan map[string]collection.Quote, 1)
+			go func() {
+				quotes, err := okx.LoadUSDTQuotes(ctx, client)
+				if err != nil {
+					slog.WarnContext(ctx, "OKX spot fallback unavailable", "error", err)
+				}
+				fallback <- quotes
+			}()
+			book := exchange.LoadPrices(ctx, client)
+			return book.WithOKXUSDT(<-fallback)
 		}
 		srv.AllAccounts = func(ctx context.Context) ([]string, error) {
 			list, err := a.List(ctx)

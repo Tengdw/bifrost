@@ -274,7 +274,7 @@ func valueItems(r *collection.Result, book *collection.PriceBook) (decimal.Decim
 	allPriced := true
 	for idx := range r.Items {
 		item := &r.Items[idx]
-		quote, ok := book.Resolve(item.Asset, item.Class, r.ObservedAt)
+		quote, ok := book.ResolveOKX(item.Asset, item.Class, r.ObservedAt)
 		if !ok {
 			r.MissingPrice(item.Asset)
 			allPriced = false

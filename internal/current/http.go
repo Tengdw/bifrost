@@ -247,7 +247,7 @@ func (s *Service) Handler() http.Handler {
 				}
 				quality := "complete"
 				reasons := []string{}
-				if item.Value() == nil {
+				if item.Value() == nil && item.ValuationBlockedReason == "" {
 					quality = "unpriced"
 					reasons = append(reasons, item.MissingReason())
 				}

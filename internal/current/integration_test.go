@@ -59,7 +59,7 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 		return binance.Result{Items: items, ObservedAt: BatchTime(ctx), Complete: true}, nil
 	}
 	svc := NewService(ctx, p, collect)
-	svc.LoadPrices = func(context.Context) *binance.PriceBook {
+	svc.LoadPrices = func(context.Context, bool) *binance.PriceBook {
 		loads.Add(1)
 		return book
 	}
