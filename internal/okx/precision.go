@@ -55,27 +55,28 @@ func LoadDisplayPrecision(ctx context.Context, client *http.Client, market strin
 
 func loadInstrumentRules(ctx context.Context, client *http.Client, instType string) (map[string]precision.Rule, error) {
 	query := url.Values{"instType": {instType}}
-	families := []string{""}
+	underlyings := []string{""}
 	if instType == "OPTION" {
 		var data [][]string
 		if err := readPublicData(ctx, client, underlyingsPath, query, &data); err != nil {
-			return nil, fmt.Errorf("read option families: %w", err)
+			return nil, fmt.Errorf("read option underlyings: %w", err)
 		}
 		if len(data) != 1 || len(data[0]) == 0 {
-			return nil, errors.New("no option families")
+			return nil, errors.New("no option underlyings")
 		}
-		families = data[0]
+		underlyings = data[0]
 	}
 	rules := make(map[string]precision.Rule)
 	seenInstruments := make(map[string]bool)
-	seenFamilies := make(map[string]bool)
-	for _, family := range families {
+	seenUnderlyings := make(map[string]bool)
+	for _, underlying := range underlyings {
 		if instType == "OPTION" {
-			if _, _, ok := splitPair(family); !ok || seenFamilies[family] {
-				return nil, errors.New("invalid or duplicate option family")
+			if _, _, ok := splitPair(underlying); !ok || seenUnderlyings[underlying] {
+				return nil, errors.New("invalid or duplicate option underlying")
 			}
-			seenFamilies[family] = true
-			query.Set("instFamily", family)
+			seenUnderlyings[underlying] = true
+			// 同一个指数可能同时包含币本位和美元保证金的合约组。
+			query.Set("uly", underlying)
 		}
 		var catalog []instrument
 		if err := readPublicData(ctx, client, instrumentsPath, query, &catalog); err != nil {
@@ -86,7 +87,7 @@ func loadInstrumentRules(ctx context.Context, client *http.Client, instType stri
 		}
 		for _, item := range catalog {
 			if !validIdentity(item.InstID) || item.InstType != instType ||
-				(family != "" && item.family() != family) || seenInstruments[item.InstID] {
+				(underlying != "" && item.Uly != underlying) || seenInstruments[item.InstID] {
 				return nil, errors.New("invalid or duplicate instrument identity")
 			}
 			seenInstruments[item.InstID] = true

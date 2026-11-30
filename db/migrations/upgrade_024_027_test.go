@@ -34,8 +34,8 @@ const (
 )
 
 // Run with local PostgreSQL server binaries and a non-root user:
-// BIFROST_UPGRADE_PGBIN="$(pg_config --bindir)" go test -count=1 -v ./db/migrations -run '^TestPopulatedUpgrade024To027$'
-func TestPopulatedUpgrade024To027(t *testing.T) {
+// BIFROST_UPGRADE_PGBIN="$(pg_config --bindir)" go test -count=1 -v ./db/migrations -run '^TestPopulatedUpgradeFrom024$'
+func TestPopulatedUpgradeFrom024(t *testing.T) {
 	pool := upgradeTestPostgres(t)
 	ctx := t.Context()
 	boundary := time.Date(2025, 1, 1, 16, 0, 0, 0, time.UTC)
@@ -50,10 +50,10 @@ func TestPopulatedUpgrade024To027(t *testing.T) {
 	}
 	var applied int
 	err := pool.QueryRow(ctx, "SELECT count(*) FROM bifrost.schema_migrations WHERE name = ANY($1)", []string{
-		"025_account_providers.sql", "026_current_scopes.sql", "027_okx_display_precision.sql",
+		"025_account_providers.sql", "026_current_scopes.sql", "027_okx_display_precision.sql", "028_retry_okx_option_precision.sql",
 	}).Scan(&applied)
-	if err != nil || applied != 3 {
-		t.Fatalf("migration records for 025–027: got %d, want 3 (error: %v)", applied, err)
+	if err != nil || applied != 4 {
+		t.Fatalf("migration records for 025–028: got %d, want 4 (error: %v)", applied, err)
 	}
 
 	accountService, err := accounts.New(pool, key, nil)
@@ -108,6 +108,24 @@ func TestPopulatedUpgrade024To027(t *testing.T) {
 	getUpgradeJSON(t, mux, "/api/v1/display-precision?exchange=okx", &config)
 	if config.CashDigits["USDT"] != 2 || len(config.Markets) != 5 {
 		t.Fatalf("migration 027 did not seed OKX cash precision and market catalogs: %+v", config)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		DELETE FROM bifrost.schema_migrations WHERE name='028_retry_okx_option_precision.sql';
+		UPDATE bifrost.precision_markets SET retry_at=now()+interval '1 day'
+		WHERE exchange='okx' AND market IN ('option','spot');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(ctx, pool); err != nil {
+		t.Fatalf("upgrade after failed initial option refresh: %v", err)
+	}
+	var optionReady, spotDeferred bool
+	if err := pool.QueryRow(ctx, `SELECT
+		(SELECT retry_at IS NULL FROM bifrost.precision_markets WHERE exchange='okx' AND market='option'),
+		(SELECT retry_at IS NOT NULL FROM bifrost.precision_markets WHERE exchange='okx' AND market='spot')
+	`).Scan(&optionReady, &spotDeferred); err != nil || !optionReady || !spotDeferred {
+		t.Fatalf("retry reset: option ready %t, spot deferred %t, error %v", optionReady, spotDeferred, err)
 	}
 }
 
