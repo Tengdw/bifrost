@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"bifrost/internal/applog"
-	"bifrost/internal/binance"
+	"bifrost/internal/collection"
 
 	"github.com/shopspring/decimal"
 )
@@ -46,9 +46,9 @@ func NewProvider(client MarketData) *Provider {
 
 // CloseQuote 在常规时段以外返回截至 at 最近一个交易日的已核验收盘价。
 // symbol 是已与币安目录核验的交易代码，例如 MU。
-func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) (binance.Quote, bool) {
+func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
 	if p == nil || p.client == nil || p.newYork == nil || symbol == "" || at.IsZero() {
-		return binance.Quote{}, false
+		return collection.Quote{}, false
 	}
 	at = at.In(p.newYork)
 	today := midnight(at)
@@ -56,17 +56,17 @@ func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) 
 		return p.tradingSessions(ctx, today)
 	})
 	if !ok {
-		return binance.Quote{}, false
+		return collection.Quote{}, false
 	}
 	closedAt := day.previousClose
 	if !day.open.IsZero() && !at.Before(day.open) {
 		if at.Before(day.close) {
-			return binance.Quote{}, false
+			return collection.Quote{}, false
 		}
 		closedAt = day.close
 	}
 	if closedAt.IsZero() {
-		return binance.Quote{}, false
+		return collection.Quote{}, false
 	}
 
 	key := closeKey{symbol: symbol + ".US", day: closedAt.Format(time.DateOnly)}
@@ -79,9 +79,9 @@ func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) 
 		return price, price.IsPositive()
 	})
 	if !ok {
-		return binance.Quote{}, false
+		return collection.Quote{}, false
 	}
-	return binance.Quote{
+	return collection.Quote{
 		Price:         price,
 		Source:        "longbridge-daily-close",
 		Path:          symbol + "/USD",

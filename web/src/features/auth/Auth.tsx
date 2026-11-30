@@ -124,7 +124,7 @@ export function Login({ onLogin }: { onLogin: () => void }) {
     <section className="bf-auth bf-login" aria-labelledby="bifrost-login-title">
       <div className="bf-login-intro">
         <p className="bf-auth-brand">Bifrost</p>
-        <p className="bf-login-intro-title">币安资产账本</p>
+        <p className="bf-login-intro-title">数字资产账本</p>
         <p>查看只读账号的资产分布、持仓与采集记录。</p>
       </div>
       <div className="bf-login-content">

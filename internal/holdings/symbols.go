@@ -2,6 +2,7 @@ package holdings
 
 import (
 	"cmp"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -10,40 +11,66 @@ import (
 )
 
 type SymbolValue struct {
-	Symbol   string           `json:"symbol"`
-	Class    string           `json:"assetClass"`
-	ValueUSD *decimal.Decimal `json:"valueUsd"`
-	Share    *decimal.Decimal `json:"share"`
-	Coverage Coverage         `json:"coverage"`
+	Symbol       string           `json:"symbol"`
+	Class        string           `json:"assetClass"`
+	Identity     string           `json:"identity"`
+	Market       string           `json:"market,omitempty"`
+	InstrumentID string           `json:"instrumentId,omitempty"`
+	ValueUSD     *decimal.Decimal `json:"valueUsd"`
+	Share        *decimal.Decimal `json:"share"`
+	Coverage     Coverage         `json:"coverage"`
+}
+
+func (i Item) displaySymbol() string {
+	if i.Symbol != nil && *i.Symbol != "" {
+		return *i.Symbol
+	}
+	if i.Class == "us_equity" {
+		return strings.TrimPrefix(i.Asset, "EQ_")
+	}
+	return i.Asset
+}
+
+func (i Item) identity(provider string) string {
+	if i.InstrumentID != "" {
+		return "instrument:" + i.InstrumentID
+	}
+	switch {
+	case i.AssetKind == "cash" || (i.AssetKind == "" && i.Class == "other" && i.Asset == "USD"):
+		return "cash:" + i.Asset
+	case i.AssetKind == "crypto" || (i.AssetKind == "" && i.Class == "other" && i.Market == ""):
+		return "crypto:" + i.Asset
+	case i.AssetKind == "" && i.Class == "us_equity" && i.Market == "":
+		return "legacy:us_equity:" + i.displaySymbol()
+	default:
+		return "asset:" + url.QueryEscape(provider) + ":" + url.QueryEscape(i.Market) + ":" + url.QueryEscape(i.Asset)
+	}
 }
 
 // Symbols 按标的汇总同一批持仓。未观察的钱包可能还有该标的，故完整金额未知。
 func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []SymbolValue {
-	type assetIdentity struct {
-		class, symbol string
-	}
 	type symbolTotal struct {
 		value   decimal.Decimal
 		missing map[string][]string
+		row     SymbolValue
 	}
-	totals := make(map[assetIdentity]*symbolTotal)
+	totals := make(map[string]*symbolTotal)
 	missingWallets := make(map[string][]string)
 	canShare := total != nil && total.IsPositive()
 	for _, snapshot := range snapshots {
 		missingWallets[snapshot.Account] = snapshot.missingWallets("")
 		for _, item := range snapshot.Items {
-			symbol := item.Asset
-			if item.Class == "us_equity" {
-				symbol = strings.TrimPrefix(symbol, "EQ_")
-				if item.Symbol != nil && *item.Symbol != "" {
-					symbol = *item.Symbol
+			identity := item.identity(snapshot.Provider)
+			if totals[identity] == nil {
+				totals[identity] = &symbolTotal{
+					value: decimal.Zero, missing: make(map[string][]string),
+					row: SymbolValue{Symbol: item.displaySymbol(), Class: item.Class, Identity: identity, Market: item.Market, InstrumentID: item.InstrumentID},
 				}
 			}
-			identity := assetIdentity{class: item.Class, symbol: symbol}
-			if totals[identity] == nil {
-				totals[identity] = &symbolTotal{value: decimal.Zero, missing: make(map[string][]string)}
-			}
 			sum := totals[identity]
+			if sum.row.Market != item.Market {
+				sum.row.Market = ""
+			}
 			if value := item.Value(); value != nil {
 				sum.value = sum.value.Add(*value)
 				canShare = canShare && !value.IsNegative()
@@ -53,7 +80,7 @@ func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []Sym
 		}
 	}
 	result := make([]SymbolValue, 0, len(totals))
-	for identity, sum := range totals {
+	for _, sum := range totals {
 		coverage := Coverage{Quality: "complete", AsOf: asOf, Reasons: []string{}, Accounts: []string{}}
 		for _, snapshot := range snapshots {
 			wallets, prices := missingWallets[snapshot.Account], sum.missing[snapshot.Account]
@@ -65,7 +92,8 @@ func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []Sym
 			coverage.Reasons = append(coverage.Reasons, wallets...)
 			coverage.Reasons = append(coverage.Reasons, prices...)
 		}
-		row := SymbolValue{Symbol: identity.symbol, Class: identity.class, Coverage: coverage}
+		row := sum.row
+		row.Coverage = coverage
 		if coverage.Quality == "complete" {
 			row.ValueUSD = &sum.value
 			if canShare {
@@ -89,7 +117,10 @@ func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []Sym
 		if order := cmp.Compare(a.Symbol, b.Symbol); order != 0 {
 			return order
 		}
-		return cmp.Compare(a.Class, b.Class)
+		if order := cmp.Compare(a.Class, b.Class); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Identity, b.Identity)
 	})
 	return result
 }

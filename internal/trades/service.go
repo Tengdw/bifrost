@@ -18,12 +18,13 @@ import (
 type RequesterForAccount func(context.Context, string) (binance.Requester, error)
 
 type Service struct {
-	ctx       context.Context
-	pool      *pgxpool.Pool
-	requester RequesterForAccount
-	mu        sync.Mutex
-	running   map[string]bool
-	pace      *pacers
+	SupportsReplay func(provider string) bool
+	ctx            context.Context
+	pool           *pgxpool.Pool
+	requester      RequesterForAccount
+	mu             sync.Mutex
+	running        map[string]bool
+	pace           *pacers
 }
 
 func New(ctx context.Context, pool *pgxpool.Pool, requester RequesterForAccount) *Service {

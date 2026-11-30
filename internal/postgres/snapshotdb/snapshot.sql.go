@@ -12,17 +12,23 @@ import (
 )
 
 const createAccount = `-- name: CreateAccount :exec
-INSERT INTO bifrost.accounts (id, exchange_uid, alias) VALUES ($1,$2,$3) ON CONFLICT(id) DO NOTHING
+INSERT INTO bifrost.accounts (id, provider, external_account_id, alias) VALUES ($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING
 `
 
 type CreateAccountParams struct {
-	ID          pgtype.UUID
-	ExchangeUid string
-	Alias       string
+	ID                pgtype.UUID
+	Provider          string
+	ExternalAccountID string
+	Alias             string
 }
 
 func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) error {
-	_, err := q.db.Exec(ctx, createAccount, arg.ID, arg.ExchangeUid, arg.Alias)
+	_, err := q.db.Exec(ctx, createAccount,
+		arg.ID,
+		arg.Provider,
+		arg.ExternalAccountID,
+		arg.Alias,
+	)
 	return err
 }
 

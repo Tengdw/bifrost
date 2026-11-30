@@ -96,6 +96,32 @@ const binancePrecision = (url) =>
 const waitForPrecision = () =>
   page.waitForResponse((response) => binancePrecision(new URL(response.url())));
 
+async function chooseOption(combobox, label) {
+  if ((await combobox.getAttribute("aria-expanded")) !== "true") {
+    await combobox.press("Enter");
+  }
+  // Use the combobox's keyboard selection while the narrow viewport scrolls.
+  const visited = new Set();
+  for (;;) {
+    const active = await combobox.evaluate((input) => {
+      const id = input.getAttribute("aria-activedescendant");
+      const option = id && document.getElementById(id);
+      return {
+        id,
+        label:
+          option && (option.getAttribute("aria-label") || option.textContent),
+      };
+    });
+    if (active.label === label) {
+      await combobox.press("Enter");
+      return;
+    }
+    assert(!visited.has(active.id), `Option ${label} was unavailable`);
+    visited.add(active.id);
+    await combobox.press("ArrowDown");
+  }
+}
+
 try {
   await page.goto(base + "/accounts");
   await page.getByRole("heading", { name: "登录工作区" }).waitFor();
@@ -195,8 +221,7 @@ try {
   assert.equal(await nav("最新采集").getAttribute("aria-current"), "page");
   const select = page.getByRole("combobox", { name: "账号范围", exact: true });
   for (const alias of aliases) {
-    await select.click();
-    await page.getByText(alias, { exact: true }).last().click();
+    await chooseOption(select, alias + " · 币安");
     await page.keyboard.press("Escape");
   }
   const refresh = page.getByRole("button", { name: "立即采集", exact: true });
@@ -308,7 +333,10 @@ try {
   const chooseAccount = async (alias) => {
     await accountScope.press("Enter");
     assert.equal(await accountScope.getAttribute("aria-expanded"), "true");
-    await page.getByText(alias, { exact: true }).last().click();
+    await page
+      .locator(".ant-select-dropdown:visible")
+      .getByText(alias + " · 币安", { exact: true })
+      .click();
   };
   const equity = page.getByRole("region", { name: "最新采集摘要" });
   const worth = equity.locator("strong.worth");
@@ -469,6 +497,156 @@ try {
   }
   console.log(
     "Synthetic UI smoke passed: two accounts, four wallets each, latest batch and pinned today, stale observations, day close, keyboard, and 1440/768/390px layouts.",
+  );
+
+  await nav("账号管理").click();
+  await bind.waitFor();
+  const providers = await apiJSON("accounts/providers");
+  const okxProvider = providers.find(({ provider }) => provider === "okx");
+  assert.deepEqual(
+    new Set(okxProvider.wallets),
+    new Set(["funding", "trading", "earn"]),
+  );
+  const okxFixture = {
+    apiKey: "demo-okx",
+    apiSecret: "fixture-only",
+    passphrase: "fixture-passphrase",
+  };
+  const fillOKX = async (dialog) => {
+    await dialog.getByLabel("API Key", { exact: true }).fill(okxFixture.apiKey);
+    await dialog
+      .getByLabel("API Secret", { exact: true })
+      .fill(okxFixture.apiSecret);
+    await dialog
+      .getByLabel("Passphrase", { exact: true })
+      .fill(okxFixture.passphrase);
+  };
+  let okxAccount = (await apiJSON("accounts")).find(
+    ({ provider, disabledAt }) => provider === "okx" && !disabledAt,
+  );
+  if (!okxAccount) {
+    const alias = "验收OKX-" + suffix;
+    await bind.click();
+    const dialog = page.getByRole("dialog", { name: "绑定只读账号" });
+    assert.equal(
+      await dialog.getByLabel("Passphrase", { exact: true }).count(),
+      0,
+    );
+    await chooseOption(dialog.getByRole("combobox", { name: "交易所" }), "OKX");
+    const region = dialog.getByRole("combobox", { name: "API 地区" });
+    await region.waitFor();
+    assert.equal(await region.inputValue(), "global");
+    await region.selectOption("us");
+    await dialog.getByLabel("账号别名").fill(alias);
+    await fillOKX(dialog);
+    const binding = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/v1/accounts") &&
+        response.request().method() === "POST",
+    );
+    await dialog.getByRole("button", { name: "验证并保存" }).click();
+    const response = await binding;
+    assert.equal(response.status(), 201);
+    assert.deepEqual(response.request().postDataJSON(), {
+      ...okxFixture,
+      alias,
+      provider: "okx",
+      region: "us",
+    });
+    okxAccount = await response.json();
+    assert.equal(okxAccount.provider, "okx");
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator("input[name=passphrase]").waitFor({ state: "detached" });
+  }
+  const okxRow = page.getByRole("listitem").filter({
+    has: page.getByLabel("别名 " + okxAccount.alias, { exact: true }),
+  });
+  async function rotateOKX(region) {
+    await okxRow.getByRole("button", { name: "更换密钥" }).click();
+    const rotation = page.getByRole("dialog", {
+      name: "轮换 " + okxAccount.alias + " 的只读凭据",
+    });
+    const regionSelect = rotation.getByRole("combobox", { name: "API 地区" });
+    await regionSelect.waitFor();
+    assert.equal(await regionSelect.inputValue(), "inherit");
+    if (region) {
+      await regionSelect.selectOption(region);
+    }
+    await fillOKX(rotation);
+    const rotated = page.waitForResponse(
+      (response) =>
+        response
+          .url()
+          .endsWith("/api/v1/accounts/" + okxAccount.id + "/credentials") &&
+        response.request().method() === "PUT",
+    );
+    await rotation.getByRole("button", { name: "验证并保存" }).click();
+    const rotationResult = await rotated;
+    assert.equal(rotationResult.status(), 200);
+    assert.deepEqual(rotationResult.request().postDataJSON(), {
+      ...okxFixture,
+      ...(region ? { region } : {}),
+    });
+    const rotatedOKX = await rotationResult.json();
+    assert.equal(rotatedOKX.id, okxAccount.id);
+    assert.ok(
+      ["apiKey", "apiSecret", "passphrase", "region"].every(
+        (field) => !(field in rotatedOKX),
+      ),
+    );
+    await rotation.waitFor({ state: "hidden" });
+  }
+  await rotateOKX();
+  await rotateOKX("eu");
+
+  await nav("最新采集").click();
+  await chooseOption(select, aliases[0] + " · 币安");
+  await page.keyboard.press("Escape");
+  await chooseOption(select, okxAccount.alias + " · OKX");
+  await page.keyboard.press("Escape");
+  const refreshWallets = page.getByRole("combobox", { name: "刷新钱包" });
+  await chooseOption(refreshWallets, "资金");
+  await page.keyboard.press("Escape");
+  await chooseOption(refreshWallets, "交易账户净权益");
+  await page.keyboard.press("Escape");
+  const mixedRefresh = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/refresh") &&
+      response.request().method() === "POST",
+  );
+  await refresh.click();
+  const mixedResponse = await mixedRefresh;
+  assert.equal(mixedResponse.status(), 202);
+  assert.deepEqual(mixedResponse.request().postDataJSON(), {
+    accountIds: [firstAccount.id, okxAccount.id],
+    wallets: ["funding", "trading"],
+  });
+  const mixedTasks = await mixedResponse.json();
+  assert.deepEqual(
+    mixedTasks.map(({ accountId, wallet }) => accountId + "/" + wallet).sort(),
+    [
+      firstAccount.id + "/funding",
+      okxAccount.id + "/funding",
+      okxAccount.id + "/trading",
+    ].sort(),
+  );
+  await page
+    .getByRole("region", { name: "采集范围" })
+    .getByRole("row")
+    .filter({ hasText: okxAccount.alias })
+    .filter({ hasText: "交易账户净权益" })
+    .getByRole("cell", { name: "succeeded", exact: true })
+    .waitFor({ timeout: 30_000 });
+  await page
+    .getByRole("region", { name: "同批持仓明细" })
+    .getByRole("row")
+    .filter({ hasText: okxAccount.alias })
+    .filter({ hasText: "交易账户净权益" })
+    .getByRole("cell", { name: "250.00", exact: true })
+    .last()
+    .waitFor();
+  console.log(
+    "OKX regional binding, key rotation, and mixed Binance/OKX refresh passed.",
   );
 
   const authenticator = await page.context().newCDPSession(page);

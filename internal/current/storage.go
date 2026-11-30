@@ -1,12 +1,14 @@
 package current
 
 import (
-	"bifrost/internal/binance"
-	"bifrost/internal/holdings"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"bifrost/internal/collection"
+	"bifrost/internal/holdings"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
@@ -17,9 +19,9 @@ func decimalText(v *decimal.Decimal) any {
 	}
 	return v.String()
 }
-func (s *Service) saveResult(ctx context.Context, t Task, state, reason string, r binance.Result) error {
+func (s *Service) saveResult(ctx context.Context, t Task, state, reason string, r collection.Result) error {
 	if state == "failed" || state == "interrupted" {
-		r = binance.Result{}
+		r = collection.Result{}
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if state != "failed" && state != "interrupted" {
@@ -40,6 +42,9 @@ func (s *Service) saveResult(ctx context.Context, t Task, state, reason string, 
 			return err
 		}
 		for _, i := range r.Items {
+			if i.Wallet != "" && i.Wallet != t.Wallet {
+				return fmt.Errorf("holding scope %q does not match collection scope %q", i.Wallet, t.Wallet)
+			}
 			var info []byte
 			var bid, ask any
 			if q, ok := r.Quotes[i.Key]; ok {
@@ -54,67 +59,86 @@ func (s *Service) saveResult(ctx context.Context, t Task, state, reason string, 
 				bid = decimalText(q.BidPrice)
 				ask = decimalText(q.AskPrice)
 			}
-			if _, err = tx.Exec(ctx, "INSERT INTO bifrost.current_items(batch_id,account_id,wallet,item_key,asset,asset_class,underlying_symbol,quantity,usd_value,price_usd,price_bid,price_ask,quote_info) VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric,$12::text::numeric,$13)", t.Batch, t.Account, t.Wallet, i.Key, i.Asset, i.Class, i.Symbol, i.Quantity.String(), decimalText(i.Value()), decimalText(i.Price), bid, ask, info); err != nil {
-				return err
+			if _, err = tx.Exec(ctx, `INSERT INTO bifrost.current_items(
+				batch_id,account_id,wallet,item_key,asset,asset_class,underlying_symbol,quantity,
+				usd_value,price_usd,price_bid,price_ask,quote_info,asset_kind,instrument_id,market,
+				quantity_unit,quote_currency,price_local,usd_exchange_rate,fx_source,fx_priced_at
+			) VALUES($1,$2,$3,$4,$5,$6,$7,$8::text::numeric,$9::text::numeric,$10::text::numeric,
+				$11::text::numeric,$12::text::numeric,$13,$14,$15,$16,$17,$18,$19::text::numeric,
+				$20::text::numeric,$21,$22)`, t.Batch, t.Account, t.Wallet, i.Key, i.Asset, i.Class, i.Symbol,
+				i.Quantity.String(), decimalText(i.Value()), decimalText(i.Price), bid, ask, info, optional(i.AssetKind),
+				optional(i.InstrumentID), optional(i.Market), optional(i.QuantityUnit), optional(i.QuoteCurrency),
+				decimalText(i.LocalPrice), decimalText(i.USDExchangeRate), optional(i.FXSource), i.FXPricedAt); err != nil {
+				return fmt.Errorf("save holding: %w", err)
 			}
 		}
 		for _, p := range r.Positions {
-			if _, err = tx.Exec(ctx, "INSERT INTO bifrost.current_positions(batch_id,account_id,wallet,symbol,side,quantity,margin_asset,entry_price,mark_price,unrealized,notional) VALUES($1,$2,$3,$4,$5,$6::text::numeric,$7,$8::text::numeric,$9::text::numeric,$10::text::numeric,$11::text::numeric)", t.Batch, t.Account, t.Wallet, p.Symbol, p.Side, p.Quantity, p.MarginAsset, p.EntryPrice, p.MarkPrice, p.Unrealized, p.Notional); err != nil {
-				return err
+			if _, err = tx.Exec(ctx, `INSERT INTO bifrost.current_positions(
+				batch_id,account_id,wallet,symbol,side,quantity,margin_asset,entry_price,mark_price,
+				unrealized,notional,position_id,margin_mode,quantity_unit
+			) VALUES($1,$2,$3,$4,$5,$6::text::numeric,$7,$8::text::numeric,$9::text::numeric,
+				$10::text::numeric,$11::text::numeric,$12,$13,$14)`, t.Batch, t.Account, t.Wallet,
+				p.Symbol, p.Side, p.Quantity, p.MarginAsset, optional(p.EntryPrice), optional(p.MarkPrice),
+				optional(p.Unrealized), optional(p.Notional), p.PositionID, p.MarginMode, optional(p.QuantityUnit)); err != nil {
+				return fmt.Errorf("save position: %w", err)
 			}
 		}
-		_, err = tx.Exec(ctx, "UPDATE bifrost.current_runs SET state=$4,reason=$5,observed_at=$6,payload=$7,quantity_complete=$8 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3", t.Batch, t.Account, t.Wallet, state, reason, r.ObservedAt, payload, usableQuantity(state, reason, r))
+		var observedAt any
+		if !r.ObservedAt.IsZero() {
+			observedAt = r.ObservedAt
+		}
+		_, err = tx.Exec(ctx, "UPDATE bifrost.current_runs SET state=$4,reason=$5,observed_at=$6,payload=$7,quantity_complete=$8 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3", t.Batch, t.Account, t.Wallet, state, reason, observedAt, payload, usableQuantity(state, reason, r))
 		return err
 	})
 }
 func (s *Service) loadResult(ctx context.Context, batch string, r *Run) error {
-	rows, err := s.pool.Query(ctx, "SELECT item_key,asset,asset_class,underlying_symbol,quantity::text,price_usd::text,price_bid::text,price_ask::text,quote_info FROM bifrost.current_items WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 ORDER BY item_key", batch, r.Account, r.Wallet)
+	rows, err := s.pool.Query(ctx, `SELECT item_key,asset,asset_class,underlying_symbol,quantity::text,
+		price_usd::text,price_bid::text,price_ask::text,quote_info,COALESCE(asset_kind,''),
+		COALESCE(instrument_id,''),COALESCE(market,''),COALESCE(quantity_unit,''),COALESCE(quote_currency,''),
+		price_local::text,usd_exchange_rate::text,COALESCE(fx_source,''),fx_priced_at
+		FROM bifrost.current_items WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 ORDER BY item_key`, batch, r.Account, r.Wallet)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	r.Result.Quotes = map[string]binance.Quote{}
+	r.Result.Quotes = map[string]collection.Quote{}
 	for rows.Next() {
 		var i holdings.Item
 		var qty string
-		var price, bid, ask *string
+		var price, bid, ask, local, rate *string
 		var info []byte
 		i.Wallet = r.Wallet
-		if err := rows.Scan(&i.Key, &i.Asset, &i.Class, &i.Symbol, &qty, &price, &bid, &ask, &info); err != nil {
+		if err := rows.Scan(&i.Key, &i.Asset, &i.Class, &i.Symbol, &qty, &price, &bid, &ask, &info,
+			&i.AssetKind, &i.InstrumentID, &i.Market, &i.QuantityUnit, &i.QuoteCurrency,
+			&local, &rate, &i.FXSource, &i.FXPricedAt); err != nil {
 			return err
 		}
 		i.Quantity, err = decimal.NewFromString(qty)
 		if err != nil {
 			return err
 		}
-		if price != nil {
-			v, e := decimal.NewFromString(*price)
-			if e != nil {
-				return e
-			}
-			i.Price = &v
+		if i.Price, err = parseDecimal(price); err != nil {
+			return err
+		}
+		if i.LocalPrice, err = parseDecimal(local); err != nil {
+			return err
+		}
+		if i.USDExchangeRate, err = parseDecimal(rate); err != nil {
+			return err
 		}
 		if len(info) > 0 {
-			var q binance.Quote
+			var q collection.Quote
 			if err = json.Unmarshal(info, &q); err != nil {
 				return err
 			}
 			if i.Price != nil {
 				q.Price = *i.Price
 			}
-			if bid != nil {
-				v, e := decimal.NewFromString(*bid)
-				if e != nil {
-					return e
-				}
-				q.BidPrice = &v
+			if q.BidPrice, err = parseDecimal(bid); err != nil {
+				return err
 			}
-			if ask != nil {
-				v, e := decimal.NewFromString(*ask)
-				if e != nil {
-					return e
-				}
-				q.AskPrice = &v
+			if q.AskPrice, err = parseDecimal(ask); err != nil {
+				return err
 			}
 			r.Result.Quotes[i.Key] = q
 		}
@@ -124,19 +148,35 @@ func (s *Service) loadResult(ctx context.Context, batch string, r *Run) error {
 		return err
 	}
 	rows.Close()
-	positions, err := s.pool.Query(ctx, "SELECT symbol,side,quantity::text,margin_asset,entry_price::text,mark_price::text,unrealized::text,notional::text FROM bifrost.current_positions WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 ORDER BY symbol,side", batch, r.Account, r.Wallet)
+	positions, err := s.pool.Query(ctx, `SELECT symbol,side,quantity::text,margin_asset,
+		COALESCE(entry_price::text,''),COALESCE(mark_price::text,''),COALESCE(unrealized::text,''),
+		COALESCE(notional::text,''),position_id,margin_mode,COALESCE(quantity_unit,'')
+		FROM bifrost.current_positions WHERE batch_id=$1 AND account_id=$2 AND wallet=$3
+		ORDER BY symbol,side,margin_mode,position_id`, batch, r.Account, r.Wallet)
 	if err != nil {
 		return err
 	}
 	defer positions.Close()
 	for positions.Next() {
-		var p binance.Position
-		if err = positions.Scan(&p.Symbol, &p.Side, &p.Quantity, &p.MarginAsset, &p.EntryPrice, &p.MarkPrice, &p.Unrealized, &p.Notional); err != nil {
+		var p collection.Position
+		if err = positions.Scan(&p.Symbol, &p.Side, &p.Quantity, &p.MarginAsset, &p.EntryPrice, &p.MarkPrice,
+			&p.Unrealized, &p.Notional, &p.PositionID, &p.MarginMode, &p.QuantityUnit); err != nil {
 			return err
 		}
 		r.Result.Positions = append(r.Result.Positions, p)
 	}
 	return positions.Err()
+}
+
+func parseDecimal(s *string) (*decimal.Decimal, error) {
+	if s == nil {
+		return nil, nil
+	}
+	v, err := decimal.NewFromString(*s)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
 }
 
 // staleRun 仅读取早于目标批次的成功观察，旧值与当前金额分开返回。

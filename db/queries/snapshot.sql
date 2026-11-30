@@ -1,5 +1,5 @@
 -- name: CreateAccount :exec
-INSERT INTO bifrost.accounts (id, exchange_uid, alias) VALUES ($1,$2,$3) ON CONFLICT(id) DO NOTHING;
+INSERT INTO bifrost.accounts (id, provider, external_account_id, alias) VALUES ($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING;
 -- name: CreateBatch :execrows
 INSERT INTO bifrost.batches (id,account_id,observed_at) VALUES ($1,$2,$3) ON CONFLICT(id) DO NOTHING;
 -- name: CreateRun :one

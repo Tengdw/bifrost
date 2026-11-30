@@ -1,3 +1,5 @@
+import { assetClassLabel } from "../../shared/assetLabels";
+
 export type Amount = string | null;
 
 export interface Coverage {
@@ -48,25 +50,58 @@ export interface AllocationGroup {
 
 export interface SymbolAllocation {
   symbol: string;
-  assetClass: "us_equity" | "other";
+  assetClass: string;
+  identity?: string;
+  market?: string;
+  instrumentId?: string;
   valueUsd: Amount;
   share: Amount;
   coverage: Coverage;
 }
 
 export function symbolGroups(entries: SymbolAllocation[]): AllocationGroup[] {
-  const counts = new Map<string, number>();
-  for (const { symbol } of entries)
-    counts.set(symbol, (counts.get(symbol) ?? 0) + 1);
+  const symbols = new Map<string, SymbolAllocation[]>();
+  for (const entry of entries) {
+    const group = symbols.get(entry.symbol);
+    if (group) group.push(entry);
+    else symbols.set(entry.symbol, [entry]);
+  }
 
-  return entries.map(({ symbol, assetClass, ...values }) => ({
-    key: assetClass + ":" + symbol,
-    name:
-      counts.get(symbol) === 1
-        ? symbol
-        : symbol + (assetClass === "us_equity" ? "（美股）" : "（其他资产）"),
-    ...values,
-  }));
+  return entries.map((entry) => {
+    const {
+      identity,
+      symbol,
+      assetClass,
+      market,
+      instrumentId,
+      valueUsd,
+      share,
+      coverage,
+    } = entry;
+    const group = symbols.get(symbol) ?? [];
+    const label = market || assetClassLabel(assetClass);
+    const sameLabel = group.filter(
+      (candidate) =>
+        (candidate.market || assetClassLabel(candidate.assetClass)) === label,
+    );
+    let detail = label;
+    if (sameLabel.length > 1) {
+      const uniqueInstrument =
+        instrumentId &&
+        sameLabel.filter((candidate) => candidate.instrumentId === instrumentId)
+          .length === 1;
+      const discriminator = uniqueInstrument ? instrumentId : identity;
+      if (discriminator) detail += " · " + discriminator;
+    }
+    return {
+      key:
+        identity ?? JSON.stringify([assetClass, symbol, market, instrumentId]),
+      name: group.length > 1 ? symbol + "（" + detail + "）" : symbol,
+      valueUsd,
+      share,
+      coverage,
+    };
+  });
 }
 
 export interface AllocationAccount {
@@ -89,6 +124,8 @@ export interface Overview {
 export interface AccountOption {
   id: string;
   name: string;
+  provider: string;
+  providerName: string;
 }
 
 export interface DashboardSelection {
@@ -97,14 +134,54 @@ export interface DashboardSelection {
   month: string;
 }
 
-export const wallets = {
-  spot: "现货",
-  funding: "资金",
-  earn: "赚币",
-  usdm: "U 本位合约权益",
-};
-
 export const allAccounts = "all";
+
+const providerPrefix = "provider:";
+
+export function matchesAccount(
+  selection: string,
+  account: Pick<AccountOption, "id" | "provider">,
+) {
+  return (
+    selection === allAccounts ||
+    selection === account.id ||
+    selection === providerPrefix + account.provider
+  );
+}
+
+export function selectedAccountIds(
+  selection: string,
+  accounts: Pick<AccountOption, "id" | "provider">[] | null,
+) {
+  if (selection === allAccounts) return [];
+  if (!selection.startsWith(providerPrefix)) return [selection];
+  const ids = accounts
+    ?.filter((account) => matchesAccount(selection, account))
+    .map(({ id }) => id);
+  return ids?.length ? ids : null;
+}
+
+export function accountOptions(accounts: AccountOption[]) {
+  const providers = new Map<string, { name: string; count: number }>();
+  for (const { provider, providerName } of accounts) {
+    const group = providers.get(provider);
+    if (group) group.count++;
+    else providers.set(provider, { name: providerName, count: 1 });
+  }
+  const institutionOptions =
+    providers.size > 1
+      ? Array.from(providers).flatMap(([provider, { name, count }]) =>
+          count > 1
+            ? [{ value: providerPrefix + provider, label: name + "全部账号" }]
+            : [],
+        )
+      : [];
+  return [
+    { value: allAccounts, label: "全部账号" },
+    ...institutionOptions,
+    ...accounts.map(({ id, name }) => ({ value: id, label: name })),
+  ];
+}
 
 export function shanghaiDate(date = new Date()) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(

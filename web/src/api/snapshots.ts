@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { binanceScopes } from "../shared/accountScopes";
 export const decimal = z.string().regex(/^-?[0-9]+(\.[0-9]+)?$/);
 export const coverage = z.object({
   quality: z.string(),
@@ -11,8 +12,28 @@ export const group = z.object({
   coverage,
 });
 export type Group = z.infer<typeof group>;
-const wallet = z.enum(["spot", "funding", "earn", "usdm"]);
-const assetClass = z.enum(["us_equity", "other"]);
+export const wallet = z.string().min(1);
+export const assetClass = z.string().min(1);
+const optionalPositionAmount = z
+  .union([decimal, z.literal("")])
+  .nullish()
+  .transform((amount) => amount || null);
+const positionAmounts = z.object({
+  symbol: z.string(),
+  quantity: decimal,
+  notional: optionalPositionAmount,
+  quantityUnit: z.string().optional(),
+});
+const assetMetadata = z.object({
+  instrumentId: z.string().nullish(),
+  market: z.string().nullish(),
+  quantityUnit: z.string().nullish(),
+  quoteCurrency: z.string().nullish(),
+  priceLocal: decimal.nullish(),
+  usdExchangeRate: decimal.nullish(),
+  fxSource: z.string().nullish(),
+  fxPricedAt: z.string().nullish(),
+});
 const staleWallet = z.object({
   accountId: z.uuid(),
   wallet,
@@ -21,7 +42,7 @@ const staleWallet = z.object({
   valueUsd: decimal.nullable(),
   reason: z.string().nullable(),
   items: z.array(
-    z.object({
+    assetMetadata.extend({
       asset: z.string(),
       assetClass,
       quantity: decimal,
@@ -29,16 +50,7 @@ const staleWallet = z.object({
       itemKey: z.string(),
     }),
   ),
-  positions: z
-    .array(
-      z.object({
-        symbol: z.string(),
-        quantity: decimal,
-        notional: decimal.nullable(),
-        mode: z.string().optional(),
-      }),
-    )
-    .default([]),
+  positions: z.array(positionAmounts).default([]),
 });
 const overviewSchema = z.object({
   batchId: z.uuid(),
@@ -48,15 +60,25 @@ const overviewSchema = z.object({
   pricedSubtotalUsd: decimal.nullable(),
   staleWallets: z.array(staleWallet).default([]),
   allocation: z.array(group.extend({ wallet })),
+  accountRows: z
+    .array(
+      z.object({
+        accountId: z.uuid(),
+        wallets: z.array(group.extend({ wallet })),
+      }),
+    )
+    .default([]),
   assetClassAllocation: z.array(group.extend({ assetClass })),
   coverage,
 });
-const holding = z.object({
+const holding = assetMetadata.extend({
   accountId: z.uuid(),
+  provider: z.string().optional(),
   wallet,
   itemKey: z.string(),
   asset: z.string(),
   assetClass,
+  underlyingSymbol: z.string().nullish(),
   quantity: decimal,
   valueUsd: decimal.nullable(),
   observedAt: z.string().optional(),
@@ -128,20 +150,54 @@ export async function latest(signal: AbortSignal, accountIds: string[] = []) {
   return { overview, items };
 }
 
-const accountSchema = z.object({
-  id: z.uuid(),
-  alias: z.string(),
-  exchange: z.string(),
-  enabledFrom: z.string(),
-  disabledAt: z.string().nullable(),
+const accountFeatures = z.object({ tradeReplay: z.boolean() });
+const provider = z.string().min(1);
+const credentialField = z.enum(["apiKey", "apiSecret", "passphrase", "region"]);
+export const okxRegions = ["global", "us", "eu"] as const;
+export type OkxRegion = (typeof okxRegions)[number];
+const accountProvider = z.object({
+  provider,
+  displayName: z.string(),
+  wallets: z.array(wallet),
+  credentialFields: z.array(credentialField),
+  features: accountFeatures,
 });
+export type AccountProvider = z.infer<typeof accountProvider>;
+
+const accountSchema = z
+  .object({
+    id: z.uuid(),
+    alias: z.string(),
+    exchange: provider.optional(),
+    provider: provider.optional(),
+    providerName: z.string().optional(),
+    wallets: z.array(wallet).optional(),
+    features: accountFeatures.optional(),
+    enabledFrom: z.string(),
+    disabledAt: z.string().nullable(),
+  })
+  .refine((account) => account.provider || account.exchange)
+  .transform((account) => {
+    const provider = account.provider ?? account.exchange!;
+    return {
+      ...account,
+      provider,
+      providerName:
+        account.providerName ?? (provider === "binance" ? "币安" : provider),
+      wallets: account.wallets ?? (provider === "binance" ? binanceScopes : []),
+      features: account.features ?? { tradeReplay: provider === "binance" },
+    };
+  });
 export type Account = z.infer<typeof accountSchema>;
 export interface Credentials {
   apiKey: string;
   apiSecret: string;
+  passphrase?: string;
+  region?: OkxRegion;
 }
 export interface BindAccount extends Credentials {
   alias: string;
+  provider?: string;
 }
 async function mutate<T>(
   path: string,
@@ -159,6 +215,9 @@ async function mutate<T>(
 }
 export function accounts(signal: AbortSignal) {
   return get("accounts", signal, z.array(accountSchema));
+}
+export function accountProviders(signal: AbortSignal) {
+  return get("accounts/providers", signal, z.array(accountProvider));
 }
 export function bindAccount(body: BindAccount) {
   return mutate("accounts", "POST", body, accountSchema);
@@ -192,6 +251,7 @@ const syncStatus = z.object({
   ]),
   lastSuccessAt: z.string().nullable(),
   reason: z.string().nullable(),
+  positionReason: z.string().optional(),
 });
 export type SyncStatus = z.infer<typeof syncStatus>;
 export type Wallet = z.infer<typeof wallet>;
@@ -206,18 +266,35 @@ export function refresh(accountIds: string[], wallets?: Wallet[]) {
 export function sync(batchId: string, signal: AbortSignal) {
   return get("sync/" + batchId, signal, z.array(syncStatus));
 }
-const position = z.object({
+const position = positionAmounts.extend({
   accountId: z.uuid(),
-  symbol: z.string(),
+  wallet: wallet.optional(),
+  provider: provider.optional(),
+  positionId: z.string().optional(),
+  marginMode: z.string().optional(),
   side: z.string(),
-  quantity: decimal,
   marginAsset: z.string(),
-  entryPrice: decimal.nullable(),
-  markPrice: decimal.nullable(),
-  unrealized: decimal.nullable(),
-  notional: decimal.nullable(),
+  entryPrice: optionalPositionAmount,
+  markPrice: optionalPositionAmount,
+  unrealized: optionalPositionAmount,
   observedAt: z.string(),
   mode: z.string().optional(),
+});
+export type Position = z.infer<typeof position>;
+const positionCoverage = z.array(
+  z.object({
+    accountId: z.uuid(),
+    provider: z.string(),
+    wallet,
+    quality: z.enum(["complete", "partial", "unavailable"]),
+    reason: z.string().nullable(),
+    observedAt: z.string().nullable(),
+  }),
+);
+const positionPage = z.object({
+  items: z.array(position),
+  nextCursor: z.string().nullable(),
+  positionCoverage: positionCoverage.optional(),
 });
 export async function positions(
   signal: AbortSignal,
@@ -226,18 +303,16 @@ export async function positions(
 ) {
   const q = selection(accountIds);
   q.set("batchId", batchId);
-  const items: z.infer<typeof position>[] = [];
+  const items: Position[] = [];
+  let coverage: z.infer<typeof positionCoverage> | undefined;
   do {
-    const page = await get(
-      "positions?" + q,
-      signal,
-      z.object({ items: z.array(position), nextCursor: z.string().nullable() }),
-    );
+    const page = await get("positions?" + q, signal, positionPage);
     items.push(...page.items);
+    coverage ??= page.positionCoverage;
     if (!page.nextCursor) break;
     q.set("cursor", page.nextCursor);
   } while (true);
-  return items;
+  return { items, coverage };
 }
 export function selection(accountIds: string[]) {
   const q = new URLSearchParams();

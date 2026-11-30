@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Alert, Button } from "antd";
 import { accounts, RequestError } from "../../api/snapshots";
@@ -10,8 +10,14 @@ import {
   latestOverview,
 } from "../../api/dashboard";
 import { Dashboard } from "./Dashboard";
-import { allAccounts, shanghaiDate } from "./model";
+import {
+  allAccounts,
+  matchesAccount,
+  selectedAccountIds,
+  shanghaiDate,
+} from "./model";
 import type { Calendar, Daily, DashboardSelection, Performance } from "./model";
+import { accountLabel } from "../../shared/accountScopes";
 
 type Load<T> =
   | { state: "ready"; data: T; key: string }
@@ -83,15 +89,17 @@ export function DashboardPage({
   const currentPerformance = current(performance, performanceKey);
   const currentCalendar = current(calendar, calendarKey);
   const accountList = data(currentAccounts);
+  const ids = useMemo(
+    () => selectedAccountIds(accountId, accountList),
+    [accountId, accountList],
+  );
   const batchId = data(currentOverview)?.batchId;
   const overviewSettled =
     currentOverview?.state === "ready" ||
     currentOverview?.state === "error" ||
     currentAccounts?.state === "error";
   const activeAccounts =
-    accountList?.filter(
-      (account) => account.id === accountId || accountId === allAccounts,
-    ) ?? [];
+    accountList?.filter((account) => matchesAccount(accountId, account)) ?? [];
   const minMonth = activeAccounts.reduce((earliest, account) => {
     const start = shanghaiDate(new Date(account.enabledFrom)).slice(0, 7);
     return start < earliest ? start : earliest;
@@ -144,14 +152,13 @@ export function DashboardPage({
   }, [revision]);
 
   useEffect(() => {
-    if (!accountList) return;
+    if (!accountList || !ids) return;
     const controller = new AbortController();
-    const ids = accountId === allAccounts ? [] : [accountId];
     const names = new Map(
-      accountList.map((account) => [account.id, account.alias]),
+      accountList.map((account) => [account.id, accountLabel(account)]),
     );
     let retry: number | undefined;
-    function readOverview() {
+    const readOverview = () => {
       observe(
         latestOverview(controller.signal, ids, names),
         controller.signal,
@@ -169,64 +176,49 @@ export function DashboardPage({
           return true;
         },
       );
-    }
+    };
     readOverview();
     return () => {
       controller.abort();
       window.clearTimeout(retry);
     };
-  }, [accountId, accountList, dayKey]);
+  }, [ids, accountList, dayKey]);
 
   useEffect(() => {
-    if (!overviewSettled) return;
+    if (!overviewSettled || !ids) return;
     const controller = new AbortController();
     observe(
-      historyDay(
-        controller.signal,
-        accountId === allAccounts ? [] : [accountId],
-        latestDate,
-        batchId,
-      ),
+      historyDay(controller.signal, ids, latestDate, batchId),
       controller.signal,
       dayKey,
       setToday,
     );
     return () => controller.abort();
-  }, [accountId, batchId, dayKey, latestDate, overviewSettled]);
+  }, [ids, batchId, dayKey, latestDate, overviewSettled]);
 
   useEffect(() => {
-    if (!overviewSettled) return;
+    if (!overviewSettled || !ids) return;
     const controller = new AbortController();
     observe(
-      historyWindow(
-        controller.signal,
-        accountId === allAccounts ? [] : [accountId],
-        range,
-        batchId,
-      ),
+      historyWindow(controller.signal, ids, range, batchId),
       controller.signal,
       performanceKey,
       setPerformance,
     );
     return () => controller.abort();
-  }, [accountId, batchId, range, performanceKey, overviewSettled]);
+  }, [ids, batchId, range, performanceKey, overviewSettled]);
 
   useEffect(() => {
-    if (!overviewSettled) return;
+    if (!overviewSettled || !ids) return;
     const controller = new AbortController();
     observe(
-      historyCalendar(
-        controller.signal,
-        accountId === allAccounts ? [] : [accountId],
-        month,
-        batchId,
-      ),
+      historyCalendar(controller.signal, ids, month, batchId),
       controller.signal,
       calendarKey,
       setCalendar,
     );
     return () => controller.abort();
-  }, [accountId, batchId, month, calendarKey, overviewSettled]);
+  }, [ids, batchId, month, calendarKey, overviewSettled]);
 
   const results = [
     currentAccounts,
@@ -282,7 +274,9 @@ export function DashboardPage({
       onSelect={setSelection}
       accounts={(accountList ?? []).map((account) => ({
         id: account.id,
-        name: account.alias + (account.disabledAt ? "（已停用）" : ""),
+        name: accountLabel(account),
+        provider: account.provider,
+        providerName: account.providerName,
       }))}
       overview={data(currentOverview)}
       overviewMissing={

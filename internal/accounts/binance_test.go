@@ -21,7 +21,7 @@ func TestVerifyRejectsWritePermission(t *testing.T) {
 		want  bool
 	}{{false, "12345", true}, {true, "12345", false}, {false, "", false}} {
 		t.Run(tc.uid, func(t *testing.T) {
-			c := Credentials{"synthetic-key", "synthetic-secret"}
+			c := Credentials{APIKey: "synthetic-key", APISecret: "synthetic-secret"}
 			client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 				var body string
 				switch r.URL.Path {

@@ -2,6 +2,7 @@ package current
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -26,6 +27,7 @@ type dayOverview struct {
 	CloseBatch string          `json:"batchId,omitempty"`
 	ObservedAt *time.Time      `json:"asOf"`
 	Quality    historyCoverage `json:"coverage"`
+	expected   scopePlan
 }
 
 type dailySummary struct {
@@ -48,6 +50,7 @@ type boundaryObservation struct {
 	reasons  []string
 	wallets  map[string]map[string]bool
 	items    map[string][]holdings.Item
+	expected scopePlan
 }
 
 type history struct {
@@ -73,13 +76,13 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 		to = h.stamp
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT b.day_close_at,b.id::text,r.account_id::text,r.wallet,r.observed_at,
-		       COALESCE(r.reason,''),r.quantity_complete,i.asset,i.asset_class,
+		SELECT b.day_close_at,b.id::text,b.expected_scopes,b.accounts,r.account_id::text,r.wallet,r.observed_at,
+		       COALESCE(r.reason,''),COALESCE(r.quantity_complete,false),i.asset,i.asset_class,
 		       i.quantity::text,i.price_usd::text
 		FROM bifrost.current_batches b
-		JOIN bifrost.current_runs r ON r.batch_id=b.id
+		LEFT JOIN bifrost.current_runs r ON r.batch_id=b.id AND r.account_id::text=ANY($3)
 		LEFT JOIN bifrost.current_items i ON (i.batch_id,i.account_id,i.wallet)=(r.batch_id,r.account_id,r.wallet)
-		WHERE b.day_close_at >= $1 AND b.day_close_at <= $2 AND r.account_id::text=ANY($3)
+		WHERE b.day_close_at >= $1 AND b.day_close_at <= $2 AND b.accounts ?| $3::text[]
 		ORDER BY b.day_close_at,r.account_id,r.wallet,i.item_key
 	`, from, to, h.selected)
 	if err != nil {
@@ -89,23 +92,41 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	for rows.Next() {
 		var boundary time.Time
 		var observedAt *time.Time
-		var id, account, wallet, reason string
+		var id, reason string
+		var accountPtr, walletPtr *string
+		var expected, accounts []byte
 		var asset, class, qty, usd *string
 		var complete bool
-		if err := rows.Scan(&boundary, &id, &account, &wallet, &observedAt, &reason, &complete, &asset, &class, &qty, &usd); err != nil {
+		if err := rows.Scan(&boundary, &id, &expected, &accounts, &accountPtr, &walletPtr, &observedAt, &reason, &complete, &asset, &class, &qty, &usd); err != nil {
 			return history{}, err
 		}
 		key := boundary.In(beijing).Format(dateLayout)
 		b := h.closes[key]
 		if b == nil {
 			b = &boundaryObservation{id: id, wallets: make(map[string]map[string]bool), items: make(map[string][]holdings.Item)}
+			if len(expected) > 0 {
+				if err := json.Unmarshal(expected, &b.expected); err != nil {
+					return history{}, err
+				}
+			} else {
+				var legacyAccounts []string
+				if err := json.Unmarshal(accounts, &legacyAccounts); err != nil {
+					return history{}, err
+				}
+				b.expected = legacyScopePlan(legacyAccounts)
+			}
 			h.closes[key] = b
 		}
+		if accountPtr == nil || walletPtr == nil {
+			continue
+		}
+		account, wallet := *accountPtr, *walletPtr
+		validTime := reason != outsideObservationWindow && observedAt != nil &&
+			!observedAt.Before(boundary) && observedAt.Before(boundary.Add(observationWindow))
 		if b.wallets[account] == nil {
 			b.wallets[account] = make(map[string]bool)
 		}
 		if _, seen := b.wallets[account][wallet]; !seen {
-			validTime := observedAt != nil && !observedAt.Before(boundary) && observedAt.Before(boundary.Add(observationWindow))
 			b.wallets[account][wallet] = validTime && complete
 			if reason != "" {
 				b.reasons = append(b.reasons, account+" "+wallet+" "+reason)
@@ -119,7 +140,8 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 				}
 			}
 		}
-		if qty != nil && b.wallets[account][wallet] {
+		// 旧批次只有数量完整的钱包进入日终小计。新批次可以保留范围内的部分估值。
+		if qty != nil && validTime && (complete || len(expected) > 0) {
 			quantity, err := decimal.NewFromString(*qty)
 			if err != nil {
 				return history{}, err
@@ -171,6 +193,7 @@ func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batch
 	}
 	today.Overview = overview.Overview
 	today.Quality = comparableCoverage(overview.Overview, overview.ObservedAt)
+	today.expected = batch.Expected
 	return today, nil
 }
 
@@ -188,15 +211,18 @@ func comparableCoverage(overview holdings.Overview, observedAt *time.Time) histo
 func (h history) overview(date time.Time) dayOverview {
 	boundary := date.AddDate(0, 0, 1)
 	b := h.closes[boundary.Format(dateLayout)]
+	var expected scopePlan
+	if b != nil {
+		expected = b.expected
+	}
 	snapshots := make([]holdings.Snapshot, 0, len(h.selected))
 	for _, id := range h.selected {
-		s := holdings.Snapshot{Account: id}
+		s := holdings.Snapshot{Account: id, ExpectedScopes: []string{}}
 		if b != nil {
-			s.At = b.latest
-			s.ID = b.id
+			s = expected.snapshot(id, b.id, b.latest)
 			s.Items = b.items[id]
 			if b.latest.Sub(b.earliest) <= observationWindow {
-				for _, wallet := range holdings.WalletNames {
+				for _, wallet := range s.Scopes() {
 					if b.wallets[id][wallet] {
 						s.Wallets = append(s.Wallets, wallet)
 					}
@@ -224,7 +250,7 @@ func (h history) overview(date time.Time) dayOverview {
 		}
 		overview.TotalUSD = nil
 	}
-	return dayOverview{Overview: overview, CloseDate: date.Format(dateLayout), CloseBatch: overview.Batch, ObservedAt: coverage.ObservedAt, Quality: coverage}
+	return dayOverview{Overview: overview, CloseDate: date.Format(dateLayout), CloseBatch: overview.Batch, ObservedAt: coverage.ObservedAt, Quality: coverage, expected: expected}
 }
 
 func (h history) day(date time.Time) dailySummary {
@@ -262,11 +288,31 @@ func (h history) day(date time.Time) dailySummary {
 		result.ReturnMissing = openingMissingReason
 		result.Coverage.Quality = "partial"
 		result.Coverage.Reasons = append(result.Coverage.Reasons, result.ReturnMissing)
+	} else if !sameScopes(open.expected, close.expected, h.selected) {
+		result.ReturnMissing = "日初和期末的采集范围不同"
+		result.Coverage.Quality = "partial"
+		result.Coverage.Accounts = []string{}
+		result.Coverage.Reasons = append(result.Coverage.Reasons, result.ReturnMissing)
 	} else {
 		diff := result.ClosingUSD.Sub(*result.OpeningUSD)
 		result.AssetChange = &diff
 	}
 	return result
+}
+
+func sameScopes(a, b scopePlan, accounts []string) bool {
+	for _, account := range accounts {
+		left, right := a.snapshot(account, "", time.Time{}), b.snapshot(account, "", time.Time{})
+		if left.Provider != right.Provider || len(left.Scopes()) != len(right.Scopes()) {
+			return false
+		}
+		for _, scope := range left.Scopes() {
+			if !slices.Contains(right.Scopes(), scope) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func intersectAccounts(a, b []string) []string {

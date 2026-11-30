@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,32 +17,44 @@ import (
 )
 
 var ErrInvalid = errors.New("invalid account request")
-var ErrConflict = errors.New("exchange identity conflict")
+var ErrConflict = errors.New("provider account identity conflict")
 var ErrDisabled = errors.New("account disabled")
 var ErrUnavailable = errors.New("account storage unavailable")
 
 type Credentials struct {
-	APIKey    string `json:"apiKey"`
-	APISecret string `json:"apiSecret"`
+	APIKey     string `json:"apiKey"`
+	APISecret  string `json:"apiSecret"`
+	Passphrase string `json:"passphrase,omitempty"`
+	Region     string `json:"region,omitempty"`
+	accountID  string
 }
 type Account struct {
-	ID          string     `json:"id"`
-	Alias       string     `json:"alias"`
-	Exchange    string     `json:"exchange"`
-	EnabledFrom time.Time  `json:"enabledFrom"`
-	DisabledAt  *time.Time `json:"disabledAt"`
+	PositionScopes []string   `json:"positionScopes"`
+	ID             string     `json:"id"`
+	Alias          string     `json:"alias"`
+	Provider       string     `json:"provider"`
+	ProviderName   string     `json:"providerName"`
+	Exchange       string     `json:"exchange"`
+	Wallets        []string   `json:"wallets"`
+	Features       Features   `json:"features"`
+	EnabledFrom    time.Time  `json:"enabledFrom"`
+	DisabledAt     *time.Time `json:"disabledAt"`
 }
 type Verifier interface {
 	Verify(context.Context, Credentials) (string, error)
 }
 type Service struct {
-	OnBound  func(accountID string)
-	pool     *pgxpool.Pool
-	aead     cipher.AEAD
-	verifier Verifier
+	OnBound   func(accountID string)
+	pool      *pgxpool.Pool
+	aead      cipher.AEAD
+	providers map[string]Provider
 }
 
-func New(pool *pgxpool.Pool, key []byte, verifier Verifier) (*Service, error) {
+func New(pool *pgxpool.Pool, key []byte, verifier Verifier, extraProviders ...Provider) (*Service, error) {
+	return NewWithProviders(pool, key, append([]Provider{BinanceProvider(verifier)}, extraProviders...)...)
+}
+
+func NewWithProviders(pool *pgxpool.Pool, key []byte, registrations ...Provider) (*Service, error) {
 	if len(key) != 32 {
 		return nil, errors.New("master key must contain 32 bytes")
 	}
@@ -53,7 +66,18 @@ func New(pool *pgxpool.Pool, key []byte, verifier Verifier) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{pool: pool, aead: aead, verifier: verifier}, nil
+	providers := make(map[string]Provider, len(registrations))
+	for _, provider := range registrations {
+		if provider.Provider == "" {
+			return nil, errors.New("invalid account provider registration")
+		}
+		if _, exists := providers[provider.Provider]; exists {
+			return nil, errors.New("duplicate account provider registration")
+		}
+		provider.ProviderSupport = provider.ProviderSupport.clone()
+		providers[provider.Provider] = provider
+	}
+	return &Service{pool: pool, aead: aead, providers: providers}, nil
 }
 func (s *Service) encrypt(id string, c Credentials) ([]byte, []byte, error) {
 	raw, err := json.Marshal(c)
@@ -80,14 +104,15 @@ func (s *Service) decrypt(id string, body, nonce []byte) (Credentials, error) {
 	}
 	return c, nil
 }
-func (s *Service) verify(ctx context.Context, c Credentials) (string, error) {
-	if strings.TrimSpace(c.APIKey) == "" || strings.TrimSpace(c.APISecret) == "" {
+func (s *Service) verify(ctx context.Context, provider string, c Credentials) (string, error) {
+	p, ok := s.providers[provider]
+	if !ok || !p.accepts(c) {
 		return "", ErrInvalid
 	}
-	if s.verifier == nil {
+	if p.Verifier == nil {
 		return "", ErrUnavailable
 	}
-	uid, err := s.verifier.Verify(ctx, c)
+	uid, err := p.Verifier.Verify(ctx, c)
 	if err != nil {
 		return "", err
 	}
@@ -106,13 +131,29 @@ func uuid() string {
 	b[8] = (b[8] & 63) | 128
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
-func scanAccount(row pgx.Row) (Account, error) {
+func (s *Service) scanAccount(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Alias, &a.Exchange, &a.EnabledFrom, &a.DisabledAt)
-	return a, err
+	if err := row.Scan(&a.ID, &a.Alias, &a.Provider, &a.EnabledFrom, &a.DisabledAt); err != nil {
+		return Account{}, err
+	}
+	a.Exchange = a.Provider
+	a.ProviderName = a.Provider
+	a.Wallets = []string{}
+	if p, ok := s.providers[a.Provider]; ok {
+		a.ProviderName = p.DisplayName
+		a.Wallets = append(a.Wallets, p.Wallets...)
+		a.Features = p.Features
+		a.PositionScopes = slices.Clone(p.PositionScopes)
+	}
+	return a, nil
 }
 
-const fields = "id::text,alias,exchange,enabled_from,disabled_at"
+const fields = "id::text,alias,provider,enabled_from,disabled_at"
+
+func (s *Service) Account(ctx context.Context, id string) (Account, error) {
+	a, err := s.scanAccount(s.pool.QueryRow(ctx, "SELECT "+fields+" FROM bifrost.accounts WHERE id=$1", id))
+	return a, sanitize(err)
+}
 
 func (s *Service) List(ctx context.Context) ([]Account, error) {
 	rows, err := s.pool.Query(ctx, "SELECT "+fields+" FROM bifrost.accounts ORDER BY enabled_from,id")
@@ -122,7 +163,7 @@ func (s *Service) List(ctx context.Context) ([]Account, error) {
 	defer rows.Close()
 	out := []Account{}
 	for rows.Next() {
-		a, err := scanAccount(rows)
+		a, err := s.scanAccount(rows)
 		if err != nil {
 			return nil, ErrUnavailable
 		}
@@ -134,42 +175,36 @@ func (s *Service) List(ctx context.Context) ([]Account, error) {
 	return out, nil
 }
 func (s *Service) Bind(ctx context.Context, alias string, c Credentials) (Account, error) {
+	return s.BindProvider(ctx, ProviderBinance, alias, c)
+}
+
+func (s *Service) BindProvider(ctx context.Context, provider, alias string, c Credentials) (Account, error) {
 	var out Account
 	if strings.TrimSpace(alias) == "" {
 		return out, ErrInvalid
 	}
-	uid, err := s.verify(ctx, c)
+	uid, err := s.verify(ctx, provider, c)
 	if err != nil {
 		return out, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// 相同 UID 的并发绑定串行化，轮换沿用既有主键。
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", uid); err != nil {
-			return ErrUnavailable
-		}
-		var id string
-		err := tx.QueryRow(ctx, "SELECT id::text FROM bifrost.accounts WHERE exchange_uid=$1 FOR UPDATE", uid).Scan(&id)
+		// 组合唯一键让同机构同 UID 的绑定共用行锁与账号主键。
+		bound, err := s.scanAccount(tx.QueryRow(ctx, `
+			INSERT INTO bifrost.accounts AS a (id,provider,external_account_id,alias,last_verified_at)
+			VALUES ($1,$2,$3,$4,now())
+			ON CONFLICT (provider,external_account_id) DO UPDATE SET alias=excluded.alias,last_verified_at=now()
+			WHERE a.disabled_at IS NULL RETURNING `+fields, uuid(), provider, uid, alias))
 		if errors.Is(err, pgx.ErrNoRows) {
-			id = uuid()
-			_, err = tx.Exec(ctx, "INSERT INTO bifrost.accounts(id,exchange_uid,alias,last_verified_at) VALUES($1,$2,$3,now())", id, uid, alias)
-		} else if err == nil {
-			var disabled *time.Time
-			if err = tx.QueryRow(ctx, "SELECT disabled_at FROM bifrost.accounts WHERE id=$1", id).Scan(&disabled); err != nil {
-				return ErrUnavailable
-			}
-			if disabled != nil {
-				return ErrDisabled
-			}
-			_, err = tx.Exec(ctx, "UPDATE bifrost.accounts SET alias=$2,last_verified_at=now() WHERE id=$1", id, alias)
+			return ErrDisabled
 		}
 		if err != nil {
 			return ErrUnavailable
 		}
-		if err = s.saveCredentials(ctx, tx, id, c); err != nil {
+		if err = s.saveCredentials(ctx, tx, bound.ID, c); err != nil {
 			return err
 		}
-		out, err = scanAccount(tx.QueryRow(ctx, "SELECT "+fields+" FROM bifrost.accounts WHERE id=$1", id))
-		return err
+		out = bound
+		return nil
 	})
 	if err != nil {
 		return Account{}, sanitize(err)
@@ -204,18 +239,33 @@ func sanitize(err error) error {
 	return ErrUnavailable
 }
 func (s *Service) Rotate(ctx context.Context, id string, c Credentials) (Account, error) {
-	uid, err := s.verify(ctx, c)
+	a, err := s.Account(ctx, id)
 	if err != nil {
 		return Account{}, err
 	}
-	var a Account
+	if a.DisabledAt != nil {
+		return Account{}, ErrDisabled
+	}
+	id = a.ID
+	c.accountID = id
+	if c.Region == "" && slices.Contains(s.providers[a.Provider].CredentialFields, "region") {
+		previous, err := s.Credentials(ctx, id)
+		if err != nil {
+			return Account{}, err
+		}
+		c.Region = previous.Region
+	}
+	uid, err := s.verify(ctx, a.Provider, c)
+	if err != nil {
+		return Account{}, err
+	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var existing string
+		var provider, existing string
 		var disabled *time.Time
-		if err := tx.QueryRow(ctx, "SELECT exchange_uid,disabled_at FROM bifrost.accounts WHERE id=$1 FOR UPDATE", id).Scan(&existing, &disabled); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT provider,external_account_id,disabled_at FROM bifrost.accounts WHERE id=$1 FOR UPDATE", id).Scan(&provider, &existing, &disabled); err != nil {
 			return err
 		}
-		if existing != uid {
+		if provider != a.Provider || existing != uid {
 			return ErrConflict
 		}
 		if disabled != nil {
@@ -224,30 +274,32 @@ func (s *Service) Rotate(ctx context.Context, id string, c Credentials) (Account
 		if err := s.saveCredentials(ctx, tx, id, c); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "UPDATE bifrost.accounts SET last_verified_at=now() WHERE id=$1", id); err != nil {
-			return err
-		}
-		a, err = scanAccount(tx.QueryRow(ctx, "SELECT "+fields+" FROM bifrost.accounts WHERE id=$1", id))
+		var err error
+		a, err = s.scanAccount(tx.QueryRow(ctx, "UPDATE bifrost.accounts SET last_verified_at=now() WHERE id=$1 RETURNING "+fields, id))
 		return err
 	})
-	return a, sanitize(err)
+	if err != nil {
+		return Account{}, sanitize(err)
+	}
+	return a, nil
 }
 func (s *Service) Update(ctx context.Context, id string, alias *string, enabled *bool) (Account, error) {
 	if (alias == nil && enabled == nil) || (enabled != nil && *enabled) || (alias != nil && strings.TrimSpace(*alias) == "") {
 		return Account{}, ErrInvalid
 	}
-	a, err := scanAccount(s.pool.QueryRow(ctx, "UPDATE bifrost.accounts SET alias=COALESCE($2,alias),disabled_at=CASE WHEN $3::boolean=false THEN COALESCE(disabled_at,now()) ELSE disabled_at END WHERE id=$1 RETURNING "+fields, id, alias, enabled))
+	a, err := s.scanAccount(s.pool.QueryRow(ctx, "UPDATE bifrost.accounts SET alias=COALESCE($2,alias),disabled_at=CASE WHEN $3::boolean=false THEN COALESCE(disabled_at,now()) ELSE disabled_at END WHERE id=$1 RETURNING "+fields, id, alias, enabled))
 	return a, sanitize(err)
 }
 func (s *Service) Credentials(ctx context.Context, id string) (Credentials, error) {
 	var body, nonce []byte
 	var disabled *time.Time
-	err := s.pool.QueryRow(ctx, "SELECT a.disabled_at,c.ciphertext,c.nonce FROM bifrost.accounts a JOIN bifrost.account_credentials c ON c.account_id=a.id AND c.active WHERE a.id=$1", id).Scan(&disabled, &body, &nonce)
+	var accountID string
+	err := s.pool.QueryRow(ctx, "SELECT a.id::text,a.disabled_at,c.ciphertext,c.nonce FROM bifrost.accounts a JOIN bifrost.account_credentials c ON c.account_id=a.id AND c.active WHERE a.id=$1", id).Scan(&accountID, &disabled, &body, &nonce)
 	if err != nil {
 		return Credentials{}, sanitize(err)
 	}
 	if disabled != nil {
 		return Credentials{}, ErrDisabled
 	}
-	return s.decrypt(id, body, nonce)
+	return s.decrypt(accountID, body, nonce)
 }

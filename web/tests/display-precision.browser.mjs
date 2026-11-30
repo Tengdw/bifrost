@@ -192,10 +192,15 @@ try {
   assert.equal(await other.getAttribute("aria-expanded"), "false");
   await preview.getByText("按钱包", { exact: true }).click();
   await legend.getByText("资金", { exact: true }).waitFor();
+  await legend.getByText("交易账户净权益", { exact: true }).waitFor();
   await preview.getByText("按标的", { exact: true }).click();
   await preview.getByRole("button", { name: /查看账号分布/ }).click();
   const table = preview.getByRole("dialog", { name: "账号资产分布 · USD" });
   await table.getByRole("row").filter({ hasText: "主账号" }).waitFor();
+  await table
+    .getByRole("columnheader", { name: "交易账户净权益" })
+    .first()
+    .waitFor();
   await table.getByRole("button", { name: "Close" }).click();
 
   const recentDay = preview.getByRole("button", {

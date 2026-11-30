@@ -3,11 +3,12 @@ package accounts
 import (
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Handler 接在主服务的会话鉴权与同源变更校验之后。
@@ -23,6 +24,10 @@ func (s *Service) Handler() http.Handler {
 			respond(w, items, e, 200)
 			return
 		}
+		if path == "/providers" && r.Method == http.MethodGet {
+			respond(w, s.Providers(), nil, 200)
+			return
+		}
 		var id string
 		if path != "" {
 			id = strings.Split(strings.TrimPrefix(path, "/"), "/")[0]
@@ -35,13 +40,17 @@ func (s *Service) Handler() http.Handler {
 		switch {
 		case path == "" && r.Method == http.MethodPost:
 			var input struct {
-				Alias string `json:"alias"`
+				Alias    string `json:"alias"`
+				Provider string `json:"provider"`
 				Credentials
 			}
 			if !decode(w, r, &input) {
 				return
 			}
-			a, err = s.Bind(r.Context(), input.Alias, input.Credentials)
+			if input.Provider == "" {
+				input.Provider = ProviderBinance
+			}
+			a, err = s.BindProvider(r.Context(), input.Provider, input.Alias, input.Credentials)
 			status = 201
 		case path == "/"+id && r.Method == http.MethodPatch:
 			var input struct {

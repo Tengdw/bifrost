@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgconn"
 	"time"
 
 	"bifrost/internal/holdings"
 	"bifrost/internal/postgres/snapshotdb"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -38,7 +38,7 @@ func (s Store) SeedExample(ctx context.Context, missing bool) error {
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		q := snapshotdb.New(tx)
-		if err := q.CreateAccount(ctx, snapshotdb.CreateAccountParams{ID: account, ExchangeUid: "synthetic-01", Alias: "合成账号"}); err != nil {
+		if err := q.CreateAccount(ctx, snapshotdb.CreateAccountParams{ID: account, Provider: "binance", ExternalAccountID: "synthetic-01", Alias: "合成账号"}); err != nil {
 			return err
 		}
 		n, err := q.CreateBatch(ctx, snapshotdb.CreateBatchParams{ID: batch, AccountID: account, ObservedAt: timestamp(snap.At)})

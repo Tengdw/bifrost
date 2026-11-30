@@ -1,14 +1,18 @@
 package accounts
 
 import (
-	"bifrost/db/migrations"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+
+	"bifrost/db/migrations"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type testVerifier struct{ uid string }
@@ -19,7 +23,8 @@ func (v testVerifier) Verify(_ context.Context, c Credentials) (string, error) {
 	}
 	return v.uid, nil
 }
-func TestBindRotateDisablePersisted(t *testing.T) {
+func integrationPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	url := os.Getenv("BIFROST_TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("isolated postgres required")
@@ -29,25 +34,31 @@ func TestBindRotateDisablePersisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	if err = migrations.Apply(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	return pool
+}
+
+func TestBindRotateDisablePersisted(t *testing.T) {
+	ctx := context.Background()
+	pool := integrationPool(t)
 	service, err := New(pool, bytes.Repeat([]byte{1}, 32), testVerifier{uid: "synthetic-" + uuid()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Credentials{"synthetic", "secret-1"}
+	c := Credentials{APIKey: "synthetic", APISecret: "fixture-one"}
 	a, err := service.Bind(ctx, "测试账号", c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.APISecret = "secret-2"
+	c.APISecret = "fixture-second"
 	same, err := service.Bind(ctx, "改名", c)
 	if err != nil || same.ID != a.ID {
 		t.Fatal(same, err)
 	}
-	if _, err = service.Rotate(ctx, a.ID, Credentials{"different", "secret-3"}); !errors.Is(err, ErrConflict) {
+	if _, err = service.Rotate(ctx, a.ID, Credentials{APIKey: "different", APISecret: "fixture-three"}); !errors.Is(err, ErrConflict) {
 		t.Fatal("accepted another UID", err)
 	}
 	got, err := service.Credentials(ctx, a.ID)
@@ -87,5 +98,83 @@ func TestBindRotateDisablePersisted(t *testing.T) {
 	}
 	if bytes.Contains(cipher, []byte(c.APISecret)) {
 		t.Fatal("plaintext persisted")
+	}
+}
+
+func TestProviderBindingAndRotation(t *testing.T) {
+	ctx := context.Background()
+	pool := integrationPool(t)
+	uid := "synthetic-shared-" + uuid()
+	s, err := New(pool, bytes.Repeat([]byte{1}, 32), testVerifier{uid}, OKXProvider(testVerifier{uid}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := s.Handler()
+	binance := httptest.NewRecorder()
+	handler.ServeHTTP(binance, httptest.NewRequest(http.MethodPost, "/api/v1/accounts", strings.NewReader(`{"alias":"Binance","apiKey":"fixture-binance","apiSecret":"fixture-binance-secret"}`)))
+	var a Account
+	if binance.Code != 201 || json.Unmarshal(binance.Body.Bytes(), &a) != nil || a.Provider != ProviderBinance {
+		t.Fatalf("legacy Binance request failed, status %d", binance.Code)
+	}
+	const concurrentBinds = 8
+	responses := make(chan *httptest.ResponseRecorder, concurrentBinds)
+	for range concurrentBinds {
+		go func() {
+			response := httptest.NewRecorder()
+			body := `{"alias":"OKX","provider":"okx","apiKey":"fixture-okx","apiSecret":"fixture-okx-secret","passphrase":"fixture-okx-passphrase","region":"us"}`
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/accounts", strings.NewReader(body)))
+			responses <- response
+		}()
+	}
+	var okxID string
+	for range concurrentBinds {
+		response := <-responses
+		var b Account
+		if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &b) != nil || b.Provider != ProviderOKX || b.Exchange != ProviderOKX || b.ID == a.ID {
+			t.Fatalf("expected provider-scoped OKX identity, status %d", response.Code)
+		}
+		if okxID != "" && b.ID != okxID {
+			t.Fatal("concurrent bindings produced different OKX accounts")
+		}
+		okxID = b.ID
+		if strings.Contains(response.Body.String(), "fixture-okx") || strings.Contains(response.Body.String(), `"region"`) {
+			t.Fatal("binding response disclosed credentials")
+		}
+	}
+	var total, active int
+	if err = pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE active) FROM bifrost.account_credentials WHERE account_id=$1`, okxID).Scan(&total, &active); err != nil || total != concurrentBinds || active != 1 {
+		t.Fatal("credential row count or active version differs", total, active, err)
+	}
+	if got, err := s.Credentials(ctx, okxID); err != nil || got.Region != "us" || got.Passphrase != "fixture-okx-passphrase" {
+		t.Fatal("bound OKX credentials unavailable", err)
+	}
+	path := "/api/v1/accounts/" + strings.ToUpper(okxID) + "/credentials"
+	rotated := httptest.NewRecorder()
+	handler.ServeHTTP(rotated, httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"apiKey":"fixture-next","apiSecret":"fixture-next-secret","passphrase":"fixture-next-passphrase","region":"eu"}`)))
+	var changed Account
+	if rotated.Code != 200 || json.Unmarshal(rotated.Body.Bytes(), &changed) != nil || changed.ID != okxID {
+		t.Fatalf("rotation changed the account identity, status %d", rotated.Code)
+	}
+	if got, err := s.Credentials(ctx, okxID); err != nil || got.Region != "eu" || got.Passphrase != "fixture-next-passphrase" {
+		t.Fatal("rotation did not persist OKX credentials", err)
+	}
+	previous, err := s.Credentials(ctx, okxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous.Region = ""
+	if _, err := s.Rotate(ctx, okxID, previous); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Credentials(ctx, okxID); err != nil || got.Region != "eu" {
+		t.Fatal("rotation lost the account region", err)
+	}
+	different := httptest.NewRecorder()
+	handler.ServeHTTP(different, httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"apiKey":"different","apiSecret":"fixture-next-secret","passphrase":"fixture-next-passphrase"}`)))
+	if different.Code != 409 {
+		t.Fatalf("rotation accepted another UID, status %d", different.Code)
+	}
+	if got, err := s.Account(ctx, okxID); err != nil || got.Provider != ProviderOKX || got.Features.TradeReplay {
+		t.Fatal("workspace lookup lost OKX provider capabilities", err)
 	}
 }

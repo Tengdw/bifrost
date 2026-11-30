@@ -2,19 +2,27 @@ import { displayTime } from "../../shared/displayTime";
 import { compareDecimal } from "../../shared/decimal";
 import { Positions } from "./Positions";
 import { useEffect, useState } from "react";
-import { Alert, Button, Segmented, Table } from "antd";
+import { Alert, Button, Segmented, Select, Table } from "antd";
 import { latest, RequestError } from "../../api/snapshots";
 import type { Account, Group } from "../../api/snapshots";
-import { useAmountFormatters } from "../../shared/AmountFormattersContext";
+import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
+import {
+  accountLabel,
+  orderedScopes,
+  scopeLabel,
+} from "../../shared/accountScopes";
+import { assetClassLabel, quantityUnitLabel } from "../../shared/assetLabels";
 
-const names: Record<string, string> = {
-  spot: "现货钱包",
-  funding: "资金钱包",
-  earn: "赚币钱包",
-  usdm: "U 本位合约",
-  us_equity: "美股",
-  other: "其他资产",
-};
+function holdingScopeLabel(scope: string) {
+  switch (scope) {
+    case "spot":
+    case "funding":
+    case "earn":
+      return scopeLabel(scope) + "钱包";
+    default:
+      return scopeLabel(scope);
+  }
+}
 const balanceComponents = new Set([
   "free",
   "locked",
@@ -23,6 +31,7 @@ const balanceComponents = new Set([
   "collateralAmount",
   "redeemingAmt",
 ]);
+const positionScopes = new Set(["usdm", "trading"]);
 function displayEquitySymbols(text: string) {
   return text
     .replace(/\bEQ_SKHYV\b/g, "SKHY")
@@ -37,10 +46,12 @@ function compareUsdDescending(left: string | null, right: string | null) {
 }
 function percentage(ratio: string | null) {
   if (ratio === null) return "—";
-  const [whole, digits = ""] = ratio.split(".");
+  const negative = ratio.startsWith("-");
+  const [whole, digits = ""] = (negative ? ratio.slice(1) : ratio).split(".");
   const fraction = digits.padEnd(2, "0");
   const rest = fraction.slice(2).replace(/0+$/, "");
   return (
+    (negative ? "-" : "") +
     (whole + fraction.slice(0, 2)).replace(/^0+(?=\d)/, "") +
     (rest ? "." + rest : "") +
     "%"
@@ -60,13 +71,15 @@ export function Latest({
   managed?: boolean;
   accountNames?: Account[];
 }) {
-  const { assetAmount, marketQuantity, marketQuoteAmount } =
-    useAmountFormatters();
+  const formats = useProviderAmountFormatters();
+  const { assetAmount } = formats();
   const usdAmount = (value: string | null | undefined) =>
     assetAmount(value, "USD");
   const [state, setState] = useState<State>({ kind: "loading" });
   const [attempt, retry] = useState(0);
   const [mode, setMode] = useState("按钱包");
+  const [holdingScope, setHoldingScope] = useState<string>();
+  const [holdingClass, setHoldingClass] = useState<string>();
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -128,14 +141,67 @@ export function Latest({
       </section>
     );
   const { overview: o, items } = state.data;
+  const unobservedPositionScopes = o.accountRows.flatMap(
+    ({ accountId, wallets }) =>
+      wallets.flatMap(({ wallet, coverage }) => {
+        if (!positionScopes.has(wallet)) return [];
+        const reason = coverage.reasons.find(
+          (entry) => entry === wallet + " 未观察",
+        );
+        return reason ? [{ accountId, wallet, reason }] : [];
+      }),
+  );
   const wallets = mode === "按钱包";
   const groups = wallets
     ? o.allocation.map((g) => ({ ...g, key: g.wallet }))
     : o.assetClassAllocation.map((g) => ({ ...g, key: g.assetClass }));
-  const aliases = new Map(accountNames.map(({ id, alias }) => [id, alias]));
-  const accountLabel = (id: string) => (
-    <span title={id}>{aliases.get(id) ?? id}</span>
+  const holdingScopes = orderedScopes([
+    ...o.allocation.map(({ wallet }) => wallet),
+    ...items.map(({ wallet }) => wallet),
+  ]);
+  const holdingClasses = new Set([
+    ...o.assetClassAllocation.map(({ assetClass }) => assetClass),
+    ...items.map(({ assetClass }) => assetClass),
+  ]);
+  const visibleScope =
+    holdingScope && holdingScopes.includes(holdingScope)
+      ? holdingScope
+      : undefined;
+  const visibleClass =
+    holdingClass && holdingClasses.has(holdingClass) ? holdingClass : undefined;
+  const visibleItems = items.filter(
+    ({ wallet, assetClass }) =>
+      (!visibleScope || wallet === visibleScope) &&
+      (!visibleClass || assetClass === visibleClass),
   );
+  const visibleCoverage = [
+    ...(visibleScope
+      ? [o.allocation.find(({ wallet }) => wallet === visibleScope)?.coverage]
+      : []),
+    ...(visibleClass
+      ? [
+          o.assetClassAllocation.find(
+            ({ assetClass }) => assetClass === visibleClass,
+          )?.coverage,
+        ]
+      : []),
+  ];
+  const confirmedEmpty = (
+    visibleCoverage.length ? visibleCoverage : [o.coverage]
+  ).every((coverage) => coverage?.quality === "complete");
+  const accounts = new Map(
+    accountNames.map((account) => [account.id, account]),
+  );
+  const renderAccount = (id: string) => {
+    const account = accounts.get(id);
+    return <span title={id}>{account ? accountLabel(account) : id}</span>;
+  };
+  const holdingFormats = (id: string, provider?: string, wallet?: string) =>
+    formats(
+      provider ||
+        accounts.get(id)?.provider ||
+        (wallet === "trading" ? "okx" : undefined),
+    );
   return (
     <>
       <section
@@ -196,7 +262,7 @@ export function Latest({
             {
               title: "分组",
               dataIndex: "key",
-              render: (k: string) => names[k],
+              render: wallets ? holdingScopeLabel : assetClassLabel,
             },
             {
               title: wallets ? "钱包总额（USD）" : "类别总额（USD）",
@@ -234,13 +300,43 @@ export function Latest({
             <h2 id="holdings-items-title">同批持仓明细</h2>
             <p>展开持仓查阅观察时间、价格证据和余额组成。</p>
           </div>
+          <div className="bf-actions">
+            {holdingScopes.length > 0 && (
+              <Select
+                aria-label="持仓钱包"
+                value={visibleScope ?? ""}
+                onChange={setHoldingScope}
+                options={[
+                  { value: "", label: "全部钱包" },
+                  ...holdingScopes.map((value) => ({
+                    value,
+                    label: holdingScopeLabel(value),
+                  })),
+                ]}
+              />
+            )}
+            {holdingClasses.size > 0 && (
+              <Select
+                aria-label="持仓类别"
+                value={visibleClass ?? ""}
+                onChange={setHoldingClass}
+                options={[
+                  { value: "", label: "全部类别" },
+                  ...Array.from(holdingClasses, (value) => ({
+                    value,
+                    label: assetClassLabel(value),
+                  })),
+                ]}
+              />
+            )}
+          </div>
         </div>
         <Table
           rowKey={(i) => [i.accountId, i.wallet, i.itemKey].join("/")}
           pagination={false}
           size="small"
           scroll={{ x: 520 }}
-          dataSource={[...items].sort((left, right) =>
+          dataSource={[...visibleItems].sort((left, right) =>
             compareUsdDescending(left.valueUsd, right.valueUsd),
           )}
           expandable={{
@@ -255,9 +351,41 @@ export function Latest({
                   <dd>{displayTime(row.observedAt)}</dd>
                 </div>
                 <div>
-                  <dt>合约模式</dt>
+                  <dt>账户模式</dt>
                   <dd>{row.mode || row.components?.mode || "—"}</dd>
                 </div>
+                {row.instrumentId && (
+                  <div>
+                    <dt>标的</dt>
+                    <dd>
+                      {[row.instrumentId, row.market]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </dd>
+                  </div>
+                )}
+                {row.priceLocal != null && row.quoteCurrency && (
+                  <div>
+                    <dt>本币价格</dt>
+                    <dd>
+                      {row.priceLocal} {row.quoteCurrency}
+                    </dd>
+                  </div>
+                )}
+                {row.usdExchangeRate != null && (
+                  <div>
+                    <dt>美元汇率</dt>
+                    <dd>
+                      {[
+                        row.usdExchangeRate,
+                        row.fxSource,
+                        row.fxPricedAt && displayTime(row.fxPricedAt),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt>价格证据</dt>
                   <dd>
@@ -290,7 +418,11 @@ export function Latest({
                           key +
                           ": " +
                           (balanceComponents.has(key)
-                            ? assetAmount(value || null, row.asset)
+                            ? holdingFormats(
+                                row.accountId,
+                                row.provider,
+                                row.wallet,
+                              ).assetAmount(value || null, row.asset)
                             : displayEquitySymbols(value ?? "")),
                       )
                       .join("；") || "—"}
@@ -300,25 +432,36 @@ export function Latest({
             ),
           }}
           locale={{
-            emptyText:
-              o.coverage.quality === "complete"
-                ? "已确认空仓"
-                : "本批持仓未观察或不完整，请查看缺失原因",
+            emptyText: confirmedEmpty
+              ? "已确认空仓"
+              : "本批持仓未观察或不完整，请查看缺失原因",
           }}
           columns={[
             {
               title: "资产",
               dataIndex: "asset",
-              render: (asset: string) => (
-                <strong>{displayEquitySymbols(asset)}</strong>
+              render: (_: unknown, row) => (
+                <strong>
+                  {displayEquitySymbols(row.underlyingSymbol || row.asset)}
+                  {row.market && " · " + row.market}
+                </strong>
               ),
             },
-            { title: "账号", dataIndex: "accountId", render: accountLabel },
+            { title: "账号", dataIndex: "accountId", render: renderAccount },
             {
               title: "数量",
               dataIndex: "quantity",
               align: "right",
-              render: (_, row) => assetAmount(row.quantity, row.asset),
+              render: (_, row) => {
+                const amount = holdingFormats(
+                  row.accountId,
+                  row.provider,
+                  row.wallet,
+                ).assetAmount(row.quantity, row.asset);
+                return [amount, quantityUnitLabel(row.quantityUnit)]
+                  .filter(Boolean)
+                  .join(" ");
+              },
             },
             {
               title: "估值（USD）",
@@ -330,7 +473,7 @@ export function Latest({
             {
               title: "钱包",
               dataIndex: "wallet",
-              render: (k: string) => names[k],
+              render: holdingScopeLabel,
             },
           ]}
         />
@@ -350,11 +493,11 @@ export function Latest({
             pagination={false}
             scroll={{ x: 700 }}
             columns={[
-              { title: "账号", dataIndex: "accountId", render: accountLabel },
+              { title: "账号", dataIndex: "accountId", render: renderAccount },
               {
                 title: "钱包",
                 dataIndex: "wallet",
-                render: (v: string) => names[v],
+                render: holdingScopeLabel,
               },
               {
                 title: "旧观察时间",
@@ -375,7 +518,11 @@ export function Latest({
                       (i) =>
                         displayEquitySymbols(i.asset) +
                         " " +
-                        assetAmount(i.quantity, i.asset) +
+                        holdingFormats(
+                          r.accountId,
+                          undefined,
+                          r.wallet,
+                        ).assetAmount(i.quantity, i.asset) +
                         " · " +
                         usdAmount(i.valueUsd) +
                         " USD",
@@ -386,14 +533,29 @@ export function Latest({
                 title: "仓位",
                 render: (_: unknown, r: (typeof o.staleWallets)[number]) =>
                   r.positions
-                    .map(
-                      (p) =>
-                        p.symbol +
-                        " " +
-                        marketQuantity(p.quantity, p.symbol, "usdm") +
-                        " · 名义价值 " +
-                        marketQuoteAmount(p.notional, p.symbol, "usdm"),
-                    )
+                    .map((position) => {
+                      const { symbol, quantity, notional, quantityUnit } =
+                        position;
+                      const trading = r.wallet === "trading";
+                      const format = holdingFormats(
+                        r.accountId,
+                        undefined,
+                        r.wallet,
+                      );
+                      const amount = trading
+                        ? format.positionQuantity(
+                            quantity,
+                            symbol,
+                            quantityUnit,
+                          )
+                        : format.marketQuantity(quantity, symbol, "usdm");
+                      const value = trading
+                        ? notional === null
+                          ? "—"
+                          : usdAmount(notional) + " USD"
+                        : format.marketQuoteAmount(notional, symbol, "usdm");
+                      return symbol + " " + amount + " · 名义价值 " + value;
+                    })
                     .join("；"),
               },
             ]}
@@ -403,8 +565,10 @@ export function Latest({
       {managed && (
         <Positions
           accountIds={accountIds}
+          accountNames={accountNames}
           batchId={o.batchId}
           complete={o.coverage.quality === "complete"}
+          unobservedScopes={unobservedPositionScopes}
         />
       )}
     </>

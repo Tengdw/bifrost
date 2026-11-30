@@ -107,3 +107,88 @@ test("stale wallet and quote evidence are preserved separately from totals", asy
   assert.equal(result.overview.totalUsd, null);
   assert.equal(result.overview.staleWallets[0].valueUsd, "1000");
 });
+
+test("accounts discover credential fields and use regional OKX rotation payloads", async (t) => {
+  const provider = {
+    provider: "okx",
+    displayName: "OKX",
+    wallets: ["funding", "trading", "earn"],
+    credentialFields: ["apiKey", "apiSecret", "passphrase", "region"],
+    features: { tradeReplay: false },
+  };
+  const credentials = {
+    apiKey: "synthetic-api-key",
+    apiSecret: "synthetic-api-secret",
+    passphrase: "synthetic-api-passphrase",
+    region: "eu",
+  };
+  const account = {
+    id,
+    alias: "示例 OKX",
+    provider: provider.provider,
+    providerName: provider.displayName,
+    exchange: provider.provider,
+    wallets: provider.wallets,
+    features: provider.features,
+    enabledFrom: overview.asOf,
+    disabledAt: null,
+  };
+  const fetch = t.mock.method(globalThis, "fetch", async (url) =>
+    Response.json(url.endsWith("/providers") ? [provider] : account),
+  );
+  assert.deepEqual(await api.accountProviders(new AbortController().signal), [
+    provider,
+  ]);
+  assert.deepEqual(await api.rotateAccount(id, credentials), account);
+  assert.equal(
+    fetch.mock.calls[1].arguments[0],
+    "/api/v1/accounts/" + id + "/credentials",
+  );
+  assert.equal(fetch.mock.calls[1].arguments[1].method, "PUT");
+  assert.deepEqual(
+    JSON.parse(fetch.mock.calls[1].arguments[1].body),
+    credentials,
+  );
+});
+
+test("OKX position metadata and coverage survive independently of nullable amounts", async (t) => {
+  const [first, second] = ["pos1", "pos2"].map((positionId) => ({
+    positionId,
+    accountId: id,
+    provider: "okx",
+    wallet: "trading",
+    symbol: "BTC-USDT-SWAP",
+    side: "long",
+    quantity: "0.25",
+    quantityUnit: "contracts",
+    marginMode: "isolated",
+    marginAsset: "USDT",
+    entryPrice: null,
+    markPrice: null,
+    unrealized: null,
+    notional: null,
+    observedAt: overview.asOf,
+  }));
+  const issue = {
+    accountId: id,
+    provider: "okx",
+    wallet: "trading",
+    quality: "partial",
+    reason: "部分仓位明细读取失败",
+    observedAt: overview.asOf,
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const query = new URL(url, "http://bifrost.test").searchParams;
+    assert.equal(query.get("batchId"), batch);
+    assert.equal(query.get("accountIds"), id);
+    const cursor = query.get("cursor");
+    return Response.json({
+      items: [cursor ? second : first],
+      nextCursor: cursor ? null : "page-2",
+      positionCoverage: [issue],
+    });
+  });
+  const result = await api.positions(new AbortController().signal, [id], batch);
+  assert.deepEqual(result.items, [first, second]);
+  assert.deepEqual(result.coverage, [issue]);
+});

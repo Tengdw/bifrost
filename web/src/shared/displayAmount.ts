@@ -1,4 +1,5 @@
-import type { DisplayPrecision, Market, MarketRule } from "./displayPrecision";
+import type { DisplayPrecision, MarketRule } from "./displayPrecision";
+import { quantityUnitLabel } from "./assetLabels";
 
 type Decimal = string | null | undefined;
 const formats = new Map<string, Intl.NumberFormat>();
@@ -34,7 +35,7 @@ export function createAmountFormatters({
     return index < 0 ? holdingQuotePreference.length : index;
   }
 
-  for (const rule of Object.values(markets.spot)) {
+  for (const rule of Object.values(markets.spot ?? {})) {
     const [base, quote] = rule;
     const previous = holdings.get(base);
     if (!previous || quoteRank(quote) < quoteRank(previous[1]))
@@ -55,38 +56,42 @@ export function createAmountFormatters({
     );
   }
 
-  function marketRule(symbol: Decimal, market: Market) {
+  function marketRule(symbol: Decimal, market: string) {
     const key = symbol?.toUpperCase() ?? "";
-    return Object.hasOwn(markets[market], key)
-      ? markets[market][key]
-      : undefined;
+    const rules = markets[market];
+    return rules && Object.hasOwn(rules, key) ? rules[key] : undefined;
   }
 
-  function marketQuantity(
-    value: Decimal,
-    symbol: Decimal,
-    market: Market = "spot",
-  ) {
+  function marketQuantity(value: Decimal, symbol: Decimal, market = "spot") {
     const rule = marketRule(symbol, market);
     const digits = rule && cashScale(rule[0]);
     return display(value, digits ?? rule?.[2], digits !== undefined);
   }
 
-  function marketPrice(
-    value: Decimal,
-    symbol: Decimal,
-    market: Market = "spot",
-  ) {
+  function marketPrice(value: Decimal, symbol: Decimal, market = "spot") {
     return display(value, marketRule(symbol, market)?.[3]);
   }
 
-  function marketQuoteAmount(
-    value: Decimal,
-    symbol: Decimal,
-    market: Market = "spot",
-  ) {
+  function marketQuoteAmount(value: Decimal, symbol: Decimal, market = "spot") {
     return assetAmount(value, marketRule(symbol, market)?.[1]);
   }
 
-  return { assetAmount, marketQuantity, marketPrice, marketQuoteAmount };
+  function positionQuantity(value: Decimal, symbol: string, unit?: string) {
+    const candidates =
+      unit === "contracts" ? ["swap", "futures", "option"] : ["margin", "spot"];
+    const rule = candidates
+      .map((market) => marketRule(symbol, market))
+      .find((entry) => entry);
+    return [display(value, rule?.[2]), quantityUnitLabel(unit)]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  return {
+    assetAmount,
+    marketQuantity,
+    marketPrice,
+    marketQuoteAmount,
+    positionQuantity,
+  };
 }

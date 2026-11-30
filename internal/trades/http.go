@@ -39,6 +39,8 @@ func (s *Service) Handler() http.Handler {
 		}
 		result, err := s.replay(r.Context(), p)
 		switch {
+		case errors.Is(err, errReplayUnsupported):
+			httpError(w, 422, "replay_unsupported", "该机构暂未接入订单成交重放。")
 		case errors.Is(err, errUnknownAccount):
 			httpError(w, 404, "account_not_found", "账号不存在。")
 		case errors.Is(err, errTooManyEvents):

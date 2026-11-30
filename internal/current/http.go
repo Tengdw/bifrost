@@ -1,7 +1,7 @@
 package current
 
 import (
-	"bifrost/internal/binance"
+	"bifrost/internal/collection"
 	"bifrost/internal/holdings"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +36,7 @@ func (s *Service) Handler() http.Handler {
 			var req struct {
 				Accounts []string `json:"accountIds"`
 				Wallets  []string `json:"wallets"`
+				Scopes   []string `json:"scopes"`
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 8192)
 			decoder := json.NewDecoder(r.Body)
@@ -61,22 +61,27 @@ func (s *Service) Handler() http.Handler {
 				}
 				seen[a] = true
 			}
-			if req.Wallets == nil {
-				req.Wallets = holdings.WalletNames
+			if req.Scopes != nil && req.Wallets != nil {
+				fail(w, 400, "invalid_scope")
+				return
 			}
-			seen = map[string]bool{}
-			for _, wallet := range req.Wallets {
-				if !slices.Contains(holdings.WalletNames, wallet) || seen[wallet] {
-					fail(w, 400, "invalid_wallet")
-					return
-				}
-				seen[wallet] = true
+			scopes := req.Wallets
+			if req.Scopes != nil {
+				scopes = req.Scopes
 			}
-			if len(req.Wallets) == 0 {
+			if scopes != nil && len(scopes) == 0 {
 				fail(w, 400, "wallets_required")
 				return
 			}
-			tasks, err := s.Refresh(r.Context(), req.Accounts, req.Wallets)
+			if !validScopes(scopes) {
+				fail(w, 400, "invalid_wallet")
+				return
+			}
+			tasks, err := s.Refresh(r.Context(), req.Accounts, scopes)
+			if errors.Is(err, ErrInvalidScope) {
+				fail(w, 400, "invalid_wallet")
+				return
+			}
 			if err != nil {
 				fail(w, 503, "refresh_failed")
 				return
@@ -125,7 +130,7 @@ func (s *Service) Handler() http.Handler {
 		if path == "/api/v1/overview" {
 			allowed["basis"] = true
 		} else {
-			for _, k := range []string{"batchId", "wallet", "assetClass", "cursor", "limit"} {
+			for _, k := range []string{"batchId", "wallet", "scope", "assetClass", "cursor", "limit"} {
 				allowed[k] = true
 			}
 		}
@@ -136,9 +141,12 @@ func (s *Service) Handler() http.Handler {
 			}
 		}
 		wallet, class := q.Get("wallet"), q.Get("assetClass")
-		if wallet != "" && !slices.Contains(holdings.WalletNames, wallet) || class != "" && class != "other" && class != "us_equity" {
+		if q.Has("scope") && q.Has("wallet") {
 			fail(w, 400, "invalid_filter")
 			return
+		}
+		if q.Has("scope") {
+			wallet = q.Get("scope")
 		}
 		limit := 50
 		if text := q.Get("limit"); text != "" {
@@ -202,12 +210,13 @@ func (s *Service) Handler() http.Handler {
 			if wallet != "" && wallet != run.Wallet {
 				continue
 			}
+			provider := b.accountMetadata(run.Account).Provider
 			if path == "/api/v1/positions" {
 				for _, p := range run.Result.Positions {
-					raw, _ := json.Marshal(p)
-					var row map[string]any
-					_ = json.Unmarshal(raw, &row)
+					row := positionRow(p)
 					row["accountId"] = run.Account
+					row["provider"] = provider
+					row["wallet"] = run.Wallet
 					row["observedAt"] = run.Result.ObservedAt
 					row["mode"] = run.Result.Mode
 					rows = append(rows, row)
@@ -229,6 +238,8 @@ func (s *Service) Handler() http.Handler {
 					reasons = append(reasons, run.Result.Reasons...)
 				}
 				row := map[string]any{"accountId": run.Account, "wallet": run.Wallet, "itemKey": item.Key, "asset": item.Asset, "assetClass": item.Class, "underlyingSymbol": item.Symbol, "quantity": item.Quantity, "valueUsd": item.Value(), "observedAt": run.Result.ObservedAt, "components": map[string]string{}, "coverage": holdings.Coverage{Quality: quality, Reasons: reasons, AsOf: run.Result.ObservedAt, Accounts: []string{run.Account}}}
+				row["provider"] = provider
+				addAssetMetadata(row, item)
 				row["mode"] = run.Result.Mode
 				if run.Wallet == "usdm" {
 					row["marginAsset"] = item.Asset
@@ -236,8 +247,8 @@ func (s *Service) Handler() http.Handler {
 				if c := run.Result.Components[item.Key]; c != nil {
 					row["components"] = c
 				}
-				if quote, ok := run.Result.Quotes[item.Key]; ok {
-					row["price"] = map[string]any{"priceUsd": quote.Price, "source": quote.Source, "pricedAt": quote.PricedAt, "path": quote.Path, "verifiedClose": quote.VerifiedClose, "tradingDay": quote.TradingDay, "bidPrice": quote.BidPrice, "askPrice": quote.AskPrice}
+				if quote, ok := run.Result.Quotes[item.Key]; ok && item.Price != nil {
+					row["price"] = map[string]any{"priceUsd": item.Price, "source": quote.Source, "pricedAt": quote.PricedAt, "path": quote.Path, "verifiedClose": quote.VerifiedClose, "tradingDay": quote.TradingDay, "bidPrice": quote.BidPrice, "askPrice": quote.AskPrice}
 				}
 				rows = append(rows, row)
 			}
@@ -252,8 +263,74 @@ func (s *Service) Handler() http.Handler {
 			v := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%d:%s", b.ID, end, queryKey(q))))
 			next = &v
 		}
-		reply(w, 200, map[string]any{"items": rows[start:end], "nextCursor": next, "staleWallets": b.staleWallets(wallet, class)})
+		response := map[string]any{"items": rows[start:end], "nextCursor": next, "staleWallets": b.staleWallets(wallet, class)}
+		if path == "/api/v1/positions" {
+			response["positionCoverage"] = b.positionCoverage(wallet)
+		}
+		reply(w, 200, response)
 	})
+}
+
+func positionRow(p collection.Position) map[string]any {
+	row := map[string]any{
+		"symbol": p.Symbol, "side": p.Side, "quantity": p.Quantity, "marginAsset": p.MarginAsset,
+		"entryPrice": optional(p.EntryPrice), "markPrice": optional(p.MarkPrice),
+		"unrealized": optional(p.Unrealized), "notional": optional(p.Notional),
+	}
+	for k, v := range map[string]string{"positionId": p.PositionID, "marginMode": p.MarginMode, "quantityUnit": p.QuantityUnit} {
+		if v != "" {
+			row[k] = v
+		}
+	}
+	return row
+}
+
+func (r Run) positionCoverage(provider string) map[string]any {
+	quality, reason := "complete", r.Result.PositionReason
+	var at *time.Time
+	if !r.Result.ObservedAt.IsZero() {
+		at = &r.Result.ObservedAt
+	}
+	if at == nil || r.State == "failed" || r.State == "interrupted" || r.Reason == outsideObservationWindow {
+		quality, reason = "unavailable", r.Reason
+	} else if reason != "" {
+		quality = "partial"
+	}
+	return map[string]any{"accountId": r.Account, "provider": provider, "wallet": r.Wallet, "quality": quality, "reason": optional(reason), "observedAt": at}
+}
+
+func (b Batch) positionCoverage(wallet string) []map[string]any {
+	coverage := []map[string]any{}
+	runs := make(map[[2]string]Run, len(b.Runs))
+	for _, run := range b.Runs {
+		runs[[2]string{run.Account, run.Wallet}] = run
+	}
+	for _, account := range b.Accounts {
+		metadata := b.accountMetadata(account)
+		for _, scope := range metadata.positionScopes() {
+			if wallet != "" && wallet != scope {
+				continue
+			}
+			run, ok := runs[[2]string{account, scope}]
+			if !ok {
+				run = Run{Account: account, Wallet: scope, Reason: "本批未采集此范围"}
+			}
+			coverage = append(coverage, run.positionCoverage(metadata.Provider))
+		}
+	}
+	return coverage
+}
+
+func addAssetMetadata(row map[string]any, item holdings.Item) {
+	row["assetKind"] = optional(item.AssetKind)
+	row["instrumentId"] = optional(item.InstrumentID)
+	row["market"] = optional(item.Market)
+	row["quantityUnit"] = optional(item.QuantityUnit)
+	row["quoteCurrency"] = optional(item.QuoteCurrency)
+	row["priceLocal"] = item.LocalPrice
+	row["usdExchangeRate"] = item.USDExchangeRate
+	row["fxSource"] = optional(item.FXSource)
+	row["fxPricedAt"] = item.FXPricedAt
 }
 func queryKey(q url.Values) string {
 	clone := url.Values{}
@@ -272,9 +349,9 @@ func (b Batch) staleWallets(wallet, class string) []map[string]any {
 			continue
 		}
 		old := r.Stale
-		positions := old.Result.Positions
-		if positions == nil {
-			positions = []binance.Position{}
+		positions := []map[string]any{}
+		for _, pos := range old.Result.Positions {
+			positions = append(positions, positionRow(pos))
 		}
 		items := []map[string]any{}
 		values := []*decimal.Decimal{}
@@ -283,7 +360,9 @@ func (b Batch) staleWallets(wallet, class string) []map[string]any {
 				continue
 			}
 			values = append(values, i.Value())
-			items = append(items, map[string]any{"asset": i.Asset, "assetClass": i.Class, "quantity": i.Quantity, "valueUsd": i.Value(), "itemKey": i.Key})
+			row := map[string]any{"asset": i.Asset, "assetClass": i.Class, "quantity": i.Quantity, "valueUsd": i.Value(), "itemKey": i.Key}
+			addAssetMetadata(row, i)
+			items = append(items, row)
 		}
 		out = append(out, map[string]any{"accountId": r.Account, "wallet": r.Wallet, "batchId": old.BatchID, "observedAt": old.Result.ObservedAt, "valueUsd": add(values), "items": items, "reason": r.Reason, "positions": positions})
 	}

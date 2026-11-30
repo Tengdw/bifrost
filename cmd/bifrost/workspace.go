@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	"bifrost/internal/accounts"
 	"bifrost/internal/binance"
+	"bifrost/internal/collection"
 	"bifrost/internal/current"
 	"bifrost/internal/exchange"
 	"bifrost/internal/httpapi"
@@ -53,14 +53,6 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			return nil, errors.New("MASTER_KEY_FILE must contain 32 bytes in base64")
 		}
 		client := exchange.Client()
-		var v accounts.Verifier = accounts.NewBinanceVerifier(client)
-		if mode == "synthetic" {
-			v = exchange.Synthetic{}
-		}
-		a, err := accounts.New(pool, key, v)
-		if err != nil {
-			return nil, err
-		}
 		// 合成与实盘绑定不能共享同一数据库，避免测试凭据被送到外网。
 		var stored string
 		if err = pool.QueryRow(ctx, "select mode from bifrost.workspace_config where singleton").Scan(&stored); err != nil || stored != mode {
@@ -82,24 +74,16 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 				equityCloses = longbridge.NewProvider(quotes)
 			}
 		}
-		srv := current.NewService(ctx, pool, func(ctx context.Context, id, wallet string, prices *binance.PriceBook) (binance.Result, error) {
-			c, err := a.Credentials(ctx, id)
-			if err != nil {
-				return binance.Result{}, err
-			}
-			collector := binance.Collector{
-				Client:        &exchange.Reader{Credentials: c, HTTP: client},
-				Prices:        prices,
-				IgnoredAssets: ignoredAssets,
-				EquityCloses:  equityCloses,
-				SnapshotAt:    current.BatchTime(ctx),
-			}
-			if mode == "synthetic" {
-				collector.Client = exchange.Synthetic{B: c.APIKey == "demo-b"}
-			}
-			return collector.Collect(ctx, wallet)
-		})
-		srv.LoadPrices = func(ctx context.Context) *binance.PriceBook {
+		institutions := []institution{
+			binanceInstitution(client, mode == "synthetic", ignoredAssets, equityCloses),
+			okxInstitution(client, mode == "synthetic"),
+		}
+		registry, a, err := registerInstitutions(pool, key, institutions)
+		if err != nil {
+			return nil, err
+		}
+		srv := registry.currentService(ctx, pool, a)
+		srv.LoadPrices = func(ctx context.Context) *collection.PriceBook {
 			if mode == "synthetic" {
 				return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
 			}
@@ -118,16 +102,24 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			}
 			return ids, nil
 		}
-		srv.Validate = func(ctx context.Context, id string) error { _, err := a.Credentials(ctx, id); return err }
 		if mode == "readonly" {
-			tradeService := trades.New(ctx, pool, func(ctx context.Context, id string) (binance.Requester, error) {
-				credentials, err := a.Credentials(ctx, id)
-				if err != nil {
-					return nil, err
+			replayReaders := make(map[string]func(string, string))
+			for provider, adapter := range registry {
+				if adapter.startReplay != nil {
+					replayReaders[provider] = adapter.startReplay(ctx, pool, a)
 				}
-				return &exchange.Reader{Credentials: credentials, HTTP: client}, nil
-			})
-			srv.OnWalletRecorded = tradeService.Trigger
+			}
+			tradeService := trades.New(ctx, pool, nil)
+			tradeService.SupportsReplay = func(provider string) bool { return replayReaders[provider] != nil }
+			srv.OnWalletRecorded = func(id, scope string) {
+				account, err := a.Account(ctx, id)
+				if err != nil {
+					return
+				}
+				if trigger := replayReaders[account.Provider]; trigger != nil {
+					trigger(id, scope)
+				}
+			}
 			mux.Handle("GET /api/v1/replay", tradeService.Handler())
 			automatic := os.Getenv("BIFROST_DISABLE_AUTO_SYNC") != "1"
 			if automatic {
@@ -137,9 +129,13 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 				return nil, err
 			}
 			if automatic {
-				go displayRules.Run(ctx, "binance", func(ctx context.Context, market string) (map[string]precision.Rule, error) {
-					return exchange.LoadDisplayPrecision(ctx, client, market)
-				})
+				for provider, adapter := range registry {
+					if load := adapter.precision; load != nil {
+						go displayRules.Run(ctx, provider, func(ctx context.Context, market string) (map[string]precision.Rule, error) {
+							return load(ctx, client, market)
+						})
+					}
+				}
 			}
 		} else if err := srv.Recover(ctx); err != nil {
 			return nil, err

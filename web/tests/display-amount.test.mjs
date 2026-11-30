@@ -62,3 +62,23 @@ test("configured markets use independent quantity and price scales", () => {
   assert.equal(f.marketQuantity("-1.234567800", "UNKNOWN"), "-1.2345678");
   assert.equal(fallbackAmounts.assetAmount("1.5", "USD"), "1.50");
 });
+
+test("OKX contract lots use product scale and show their original unit", () => {
+  const { positionQuantity } = createAmountFormatters({
+    cashDigits: { USDT: 2 },
+    holdingQuotePreference: ["USDT"],
+    markets: {
+      spot: { "BTC-USDT": ["BTC", "USDT", 5, 2] },
+      swap: { "BTC-USDT-SWAP": ["BTC", "USDT", 1, 2] },
+    },
+  });
+  assert.equal(
+    positionQuantity("1.234", "BTC-USDT-SWAP", "contracts"),
+    "1.2 张",
+  );
+  assert.equal(positionQuantity("1.234", "UNKNOWN", "contracts"), "1.234 张");
+  assert.equal(
+    positionQuantity("-0.123456", "BTC-USDT", "BTC"),
+    "-0.12346 BTC",
+  );
+});

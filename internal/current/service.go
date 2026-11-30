@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"bifrost/internal/applog"
-	"bifrost/internal/binance"
+	"bifrost/internal/collection"
 	"bifrost/internal/holdings"
 
 	"github.com/jackc/pgx/v5"
@@ -24,27 +24,51 @@ var errPersistRefresh = errors.New("persist refresh request failed")
 
 var ErrRunning = errors.New("batch is still running")
 var ErrInvalidSelection = errors.New("invalid account selection")
+var ErrInvalidScope = errors.New("requested scopes are unavailable")
 
-type CollectFunc func(context.Context, string, string, *binance.PriceBook) (binance.Result, error)
+type CollectFunc func(context.Context, string, string, *collection.PriceBook) (collection.Result, error)
 type Service struct {
 	pool             *pgxpool.Pool
 	collect          CollectFunc
-	LoadPrices       func(context.Context) *binance.PriceBook
+	LoadPrices       func(context.Context) *collection.PriceBook
 	ctx              context.Context
 	mu               sync.Mutex
 	running          map[string]string
 	Validate         func(context.Context, string) error
 	AllAccounts      func(context.Context) ([]string, error)
+	LookupAccount    func(context.Context, string) (AccountMetadata, error)
 	OnWalletRecorded func(accountID, wallet string)
 	slots            chan struct{}
 }
+
+// AccountMetadata describes the scopes expected from a bound account.
+type AccountMetadata struct {
+	Provider string   `json:"provider"`
+	Scopes   []string `json:"scopes"`
+	// nil 使用旧批次的兼容规则，空列表表示该账号没有仓位采集范围。
+	PositionScopes []string `json:"positionScopes"`
+}
+
+type scopePlan map[string]AccountMetadata
+
+var legacyAccountMetadata = AccountMetadata{Provider: "binance", Scopes: holdings.WalletNames}
+
+func legacyScopePlan(accounts []string) scopePlan {
+	plan := make(scopePlan, len(accounts))
+	for _, id := range accounts {
+		plan[id] = legacyAccountMetadata
+	}
+	return plan
+}
+
 type Task struct {
-	Batch   string     `json:"batchId"`
-	Account string     `json:"accountId"`
-	Wallet  string     `json:"wallet"`
-	State   string     `json:"state"`
-	Last    *time.Time `json:"lastSuccessAt"`
-	Reason  *string    `json:"reason"`
+	Batch          string     `json:"batchId"`
+	Account        string     `json:"accountId"`
+	Wallet         string     `json:"wallet"`
+	State          string     `json:"state"`
+	Last           *time.Time `json:"lastSuccessAt"`
+	Reason         *string    `json:"reason"`
+	PositionReason string     `json:"positionReason,omitempty"`
 }
 
 func NewService(ctx context.Context, pool *pgxpool.Pool, collect CollectFunc) *Service {
@@ -64,10 +88,11 @@ func (s *Service) Refresh(ctx context.Context, accounts, wallets []string) ([]Ta
 }
 
 const (
-	observationWindow = 2 * time.Minute
-	manualRefresh     = "manual"
-	scheduledRefresh  = "scheduler"
-	bindingRefresh    = "account_binding"
+	observationWindow        = 2 * time.Minute
+	outsideObservationWindow = "观察超出批次 2 分钟窗口"
+	manualRefresh            = "manual"
+	scheduledRefresh         = "scheduler"
+	bindingRefresh           = "account_binding"
 )
 
 func (s *Service) refresh(ctx context.Context, accounts, wallets []string, boundary time.Time, source string) ([]Task, error) {
@@ -81,6 +106,81 @@ func (s *Service) refresh(ctx context.Context, accounts, wallets []string, bound
 			}
 		}
 	}
+	expected, err := s.accountScopes(ctx, accounts)
+	if err != nil {
+		return nil, err
+	}
+	return s.startRefresh(ctx, accounts, wallets, expected, boundary, source)
+}
+
+func (s *Service) accountScopes(ctx context.Context, accounts []string) (scopePlan, error) {
+	expected := make(scopePlan, len(accounts))
+	for _, id := range accounts {
+		if _, exists := expected[id]; exists || !validID(id) {
+			return nil, ErrInvalidSelection
+		}
+		metadata := legacyAccountMetadata
+		if s.LookupAccount != nil {
+			var err error
+			metadata, err = s.LookupAccount(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("look up collection scopes: %w", err)
+			}
+		}
+		if !metadata.valid() {
+			return nil, fmt.Errorf("invalid collection scope metadata for account %s", id)
+		}
+		expected[id] = metadata
+	}
+	return expected, nil
+}
+
+func (m AccountMetadata) valid() bool {
+	if m.Provider == "" || len(m.Scopes) == 0 || !validScopes(m.Scopes) || !validScopes(m.PositionScopes) {
+		return false
+	}
+	for _, scope := range m.PositionScopes {
+		if !slices.Contains(m.Scopes, scope) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m AccountMetadata) positionScopes() []string {
+	if m.PositionScopes != nil {
+		return m.PositionScopes
+	}
+	var scope string
+	switch m.Provider {
+	case "binance":
+		scope = "usdm"
+	case "okx":
+		scope = "trading"
+	default:
+		return m.Scopes
+	}
+	if slices.Contains(m.Scopes, scope) {
+		return []string{scope}
+	}
+	return nil
+}
+
+func validScopes(scopes []string) bool {
+	seen := make(map[string]bool, len(scopes))
+	for _, scope := range scopes {
+		if scope == "" || strings.TrimSpace(scope) != scope || seen[scope] {
+			return false
+		}
+		seen[scope] = true
+	}
+	return true
+}
+
+func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, expected scopePlan, boundary time.Time, source string) ([]Task, error) {
+	if !validScopes(scopes) || (scopes != nil && len(scopes) == 0) {
+		return nil, ErrInvalidScope
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	started := time.Now().UTC()
@@ -90,8 +190,18 @@ func (s *Service) refresh(ctx context.Context, accounts, wallets []string, bound
 	id := uuid()
 	tasks := []Task{}
 	fresh := []Task{}
+	participants := []string{}
+	batchScopes := make(scopePlan)
 	for _, a := range accounts {
-		for _, w := range wallets {
+		metadata := expected[a]
+		for _, w := range metadata.Scopes {
+			if scopes != nil && !slices.Contains(scopes, w) {
+				continue
+			}
+			if _, included := batchScopes[a]; !included {
+				batchScopes[a] = metadata
+				participants = append(participants, a)
+			}
 			t := Task{Batch: id, Account: a, Wallet: w, State: "started"}
 			if old := s.running[a+"/"+w]; old != "" {
 				t.Batch = old
@@ -102,16 +212,18 @@ func (s *Service) refresh(ctx context.Context, accounts, wallets []string, bound
 			tasks = append(tasks, t)
 		}
 	}
+	if len(tasks) == 0 && len(accounts) > 0 {
+		return nil, ErrInvalidScope
+	}
 	if len(fresh) == 0 {
 		return tasks, nil
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		raw, _ := json.Marshal(accounts)
 		var closeAt *time.Time
 		if !boundary.IsZero() {
 			closeAt = &boundary
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO bifrost.current_batches(id,requested_at,accounts,day_close_at) VALUES($1,$2,$3,$4)", id, started, raw, closeAt); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO bifrost.current_batches(id,requested_at,accounts,day_close_at,expected_scopes) VALUES($1,$2,$3,$4,$5)", id, started, jsonList(participants), closeAt, batchScopes); err != nil {
 			return err
 		}
 		for _, t := range fresh {
@@ -138,7 +250,7 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 	}
 	ctx, cancel := context.WithDeadline(context.WithValue(s.ctx, batchTimeKey{}, started), deadline)
 	defer cancel()
-	var prices *binance.PriceBook
+	var prices *collection.PriceBook
 	if s.LoadPrices != nil {
 		prices = s.LoadPrices(ctx)
 	}
@@ -157,9 +269,9 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 		"succeeded", counts["succeeded"], "partial", counts["partial"], "failed", counts["failed"])
 }
 
-func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, prices *binance.PriceBook) string {
+func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, prices *collection.PriceBook) string {
 	defer func() { s.mu.Lock(); delete(s.running, t.Account+"/"+t.Wallet); s.mu.Unlock() }()
-	var r binance.Result
+	var r collection.Result
 	var err error
 	select {
 	case s.slots <- struct{}{}:
@@ -174,15 +286,16 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 	if err != nil {
 		state = "failed"
 		reason = "采集失败，请检查只读权限和网络"
-		r = binance.Result{}
+		r = collection.Result{}
 	} else {
+		prepareValues(&r)
 		if !r.Complete {
 			state = "partial"
 			reason = joinReasons(r.Reasons)
 		}
 		if ctx.Err() != nil || r.ObservedAt.Before(started) || !r.ObservedAt.Before(deadline) {
 			state = "partial"
-			reason = "观察超出批次 2 分钟窗口"
+			reason = outsideObservationWindow
 			r.Complete = false
 		}
 
@@ -204,9 +317,24 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 	return state
 }
 
-func usableQuantity(state, reason string, r binance.Result) bool {
+func prepareValues(r *collection.Result) {
+	complete := r.Complete
+	for i := range r.Items {
+		item := &r.Items[i]
+		item.Price = item.USDPrice()
+		if quote, ok := r.Quotes[item.Key]; ok && item.Price != nil {
+			quote.Price = *item.Price
+			r.Quotes[item.Key] = quote
+		}
+		if complete && item.Value() == nil {
+			r.MissingPrice(item.Asset)
+		}
+	}
+}
+
+func usableQuantity(state, reason string, r collection.Result) bool {
 	return (state == "succeeded" || state == "partial") &&
-		reason != "观察超出批次 2 分钟窗口" && !r.ObservedAt.IsZero() && observed(r)
+		reason != outsideObservationWindow && !r.ObservedAt.IsZero() && observed(r)
 }
 func joinReasons(reasons []string) string {
 	out := ""
@@ -219,7 +347,7 @@ func joinReasons(reasons []string) string {
 	return out
 }
 func (s *Service) Status(ctx context.Context, batch string) ([]Task, error) {
-	rows, err := s.pool.Query(ctx, "SELECT batch_id::text,account_id::text,wallet,state,(SELECT max(ok.observed_at) FROM bifrost.current_runs ok WHERE ok.account_id=current_runs.account_id AND ok.wallet=current_runs.wallet AND ok.state='succeeded'),reason FROM bifrost.current_runs WHERE batch_id=$1 ORDER BY account_id,wallet", batch)
+	rows, err := s.pool.Query(ctx, "SELECT batch_id::text,account_id::text,wallet,state,(SELECT max(ok.observed_at) FROM bifrost.current_runs ok WHERE ok.account_id=current_runs.account_id AND ok.wallet=current_runs.wallet AND ok.state='succeeded'),reason,COALESCE(payload->>'positionReason','') FROM bifrost.current_runs WHERE batch_id=$1 ORDER BY account_id,wallet", batch)
 	if err != nil {
 		return nil, fmt.Errorf("read sync status failed")
 	}
@@ -227,7 +355,7 @@ func (s *Service) Status(ctx context.Context, batch string) ([]Task, error) {
 	result := []Task{}
 	for rows.Next() {
 		var t Task
-		if err := rows.Scan(&t.Batch, &t.Account, &t.Wallet, &t.State, &t.Last, &t.Reason); err != nil {
+		if err := rows.Scan(&t.Batch, &t.Account, &t.Wallet, &t.State, &t.Last, &t.Reason, &t.PositionReason); err != nil {
 			return nil, err
 		}
 		result = append(result, t)
@@ -240,10 +368,14 @@ type Batch struct {
 	At       time.Time
 	Accounts []string
 	Runs     []Run
+	Expected scopePlan
+
+	// 当前能力只用来展示未入批账号的缺口，批次的预期范围仍取自持久化记录。
+	absentCapabilities scopePlan
 }
 type Run struct {
 	Account, Wallet, State, Reason string
-	Result                         binance.Result
+	Result                         collection.Result
 	Stale                          *Run
 	BatchID                        string
 }
@@ -285,17 +417,24 @@ func (s *Service) loadBatch(ctx context.Context, batch string, selected []string
 			return b, pgx.ErrNoRows
 		}
 	}
-	var raw []byte
+	var raw, expected []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text,requested_at,accounts FROM bifrost.current_batches
+		SELECT id::text,requested_at,accounts,expected_scopes FROM bifrost.current_batches
 		WHERE ($1::uuid IS NULL OR id=$1)
 		  AND ($2::jsonb='[]'::jsonb OR accounts ?| ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))
-		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected)).Scan(&b.ID, &b.At, &raw)
+		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected)).Scan(&b.ID, &b.At, &raw, &expected)
 	if err != nil {
 		return b, err
 	}
 	if err = json.Unmarshal(raw, &b.Accounts); err != nil {
 		return b, err
+	}
+	if len(expected) > 0 {
+		if err = json.Unmarshal(expected, &b.Expected); err != nil {
+			return b, err
+		}
+	} else {
+		b.Expected = legacyScopePlan(b.Accounts)
 	}
 	var running bool
 	if err = s.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM bifrost.current_runs WHERE batch_id=$1 AND state='running')", b.ID).Scan(&running); err != nil {
@@ -338,6 +477,24 @@ func (s *Service) loadBatch(ctx context.Context, batch string, selected []string
 			return b, err
 		}
 	}
+	if s.LookupAccount != nil {
+		b.absentCapabilities = make(scopePlan)
+		for _, account := range b.Accounts {
+			if _, included := b.Expected[account]; included {
+				continue
+			}
+			metadata, err := s.LookupAccount(ctx, account)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return b, fmt.Errorf("look up collection scopes for absent account: %w", err)
+			}
+			if metadata.valid() {
+				b.absentCapabilities[account] = metadata
+			}
+		}
+	}
 	return b, nil
 }
 func optional(v string) any {
@@ -372,7 +529,7 @@ func (b Batch) Overview() holdings.LatestOverview {
 	}
 	withinWindow := latest.Sub(earliest) <= observationWindow
 	for _, a := range b.Accounts {
-		snap := holdings.Snapshot{ID: b.ID, Account: a, At: b.At}
+		snap := b.accountMetadata(a).snapshot(a, b.ID, b.At)
 		for _, r := range b.Runs {
 			if r.Account != a {
 				continue
@@ -399,6 +556,31 @@ func (b Batch) Overview() holdings.LatestOverview {
 	return result
 }
 
+func (b Batch) accountMetadata(account string) AccountMetadata {
+	if metadata, ok := b.absentCapabilities[account]; ok {
+		return metadata
+	}
+	return b.Expected.accountMetadata(account)
+}
+
+func (expected scopePlan) accountMetadata(account string) AccountMetadata {
+	if expected == nil {
+		return legacyAccountMetadata
+	}
+	return expected[account]
+}
+
+func (expected scopePlan) snapshot(account, batch string, at time.Time) holdings.Snapshot {
+	return expected.accountMetadata(account).snapshot(account, batch, at)
+}
+
+func (m AccountMetadata) snapshot(account, batch string, at time.Time) holdings.Snapshot {
+	return holdings.Snapshot{
+		ID: batch, Account: account, At: at, Provider: m.Provider,
+		ExpectedScopes: append([]string{}, m.Scopes...),
+	}
+}
+
 type batchTimeKey struct{}
 
 func BatchTime(ctx context.Context) time.Time {
@@ -408,7 +590,11 @@ func BatchTime(ctx context.Context) time.Time {
 	return time.Now().UTC()
 }
 
-func observed(r binance.Result) bool {
+func observed(r collection.Result) bool {
+	if r.QuantityComplete != nil {
+		return *r.QuantityComplete
+	}
+	// Legacy batches recorded price-only coverage as a reason string.
 	if r.Complete {
 		return true
 	}

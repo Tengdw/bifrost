@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"bifrost/internal/collection"
 	"bifrost/internal/holdings"
 
 	"github.com/shopspring/decimal"
@@ -32,26 +33,12 @@ type Collector struct {
 	BStocks       map[string]bool
 	MarketOpen    func(context.Context, string, time.Time) (bool, error)
 }
-type Result struct {
-	Items      []holdings.Item
-	ObservedAt time.Time
-	Complete   bool
-	Reasons    []string
-	Positions  []Position
-	Quotes     map[string]Quote
-	Components map[string]map[string]string
-	blocked    map[string]bool
-	Mode       string
-}
-type Position struct {
-	Symbol      string `json:"symbol"`
-	Side        string `json:"side"`
-	Quantity    string `json:"quantity"`
-	MarginAsset string `json:"marginAsset"`
-	EntryPrice  string `json:"entryPrice"`
-	MarkPrice   string `json:"markPrice"`
-	Unrealized  string `json:"unrealized"`
-	Notional    string `json:"notional"`
+type Result = collection.Result
+type Position = collection.Position
+
+type observation struct {
+	Result
+	blocked map[string]bool
 }
 
 func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
@@ -59,7 +46,7 @@ func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
 	if c.Now != nil {
 		now = c.Now()
 	}
-	r := Result{ObservedAt: now, Complete: true, Reasons: []string{}, Items: []holdings.Item{}, Positions: []Position{}, Quotes: map[string]Quote{}, Components: map[string]map[string]string{}, blocked: map[string]bool{}}
+	r := observation{Result: Result{ObservedAt: now, Complete: true, Reasons: []string{}, Items: []holdings.Item{}, Positions: []Position{}, Quotes: map[string]Quote{}, Components: map[string]map[string]string{}}, blocked: map[string]bool{}}
 	var err error
 	switch wallet {
 	case "spot":
@@ -75,7 +62,7 @@ func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
 	}
 	if err != nil {
 		r.Complete = false
-		return r, err
+		return r.Result, err
 	}
 	for j := range r.Items {
 		i := &r.Items[j]
@@ -90,13 +77,13 @@ func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
 			i.Price = &quote.Price
 			r.Quotes[i.Key] = quote
 		} else {
-			r.incomplete(i.Asset + " 缺少合格 USD 报价")
+			r.MissingPrice(i.Asset)
 		}
 	}
-	return r, nil
+	return r.Result, nil
 }
-func (r *Result) incomplete(reason string) { r.Complete = false; r.Reasons = append(r.Reasons, reason) }
-func (r *Result) item(wallet, key, asset, class, qty string) error {
+
+func (r *observation) item(wallet, key, asset, class, qty string) error {
 	if key == "" || asset == "" {
 		return fmt.Errorf("missing holding identity")
 	}
@@ -110,9 +97,9 @@ func (r *Result) item(wallet, key, asset, class, qty string) error {
 	r.Items = append(r.Items, holdings.Item{Wallet: wallet, Key: key, Asset: asset, Class: class, Quantity: n})
 	return nil
 }
-func (r *Result) block(key, reason string) {
+func (r *observation) block(key, reason string) {
 	r.blocked[key] = true
-	r.incomplete(reason)
+	r.MarkIncomplete(reason)
 	if r.Components[key] == nil {
 		r.Components[key] = map[string]string{}
 	}
@@ -132,7 +119,7 @@ func add(a, b string) (string, error) {
 	y, e := decimal.NewFromString(b)
 	return x.Add(y).String(), e
 }
-func (c Collector) spot(ctx context.Context, r *Result) error {
+func (c Collector) spot(ctx context.Context, r *observation) error {
 	var body struct {
 		Balances *[]struct{ Asset, Free, Locked string }
 	}
@@ -201,7 +188,7 @@ func normalizeFundingEquity(rows []fundingRow) error {
 	return nil
 }
 
-func (c Collector) funding(ctx context.Context, r *Result) error {
+func (c Collector) funding(ctx context.Context, r *observation) error {
 	var rows []fundingRow
 	if e := c.Client.Do(ctx, "POST", "/sapi/v1/asset/get-funding-asset", nil, &rows); e != nil {
 		return e
@@ -221,7 +208,7 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 			}
 		}
 	} else {
-		r.incomplete("bStocks目录不可用，资产映射待核对")
+		r.MarkIncomplete("bStocks目录不可用，资产映射待核对")
 	}
 	var wallets []struct {
 		WalletName    string
@@ -232,7 +219,7 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 	}
 	var directory struct{ Symbols []struct{ Symbol string } }
 	if e := c.Client.Do(ctx, "GET", "/sapi/v1/equity/market/exchangeInfo", nil, &directory); e != nil {
-		r.incomplete("股票目录读取失败")
+		r.MarkIncomplete("股票目录读取失败")
 	}
 	known := map[string]bool{}
 	for _, s := range directory.Symbols {
@@ -281,7 +268,7 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 		}
 	}
 	if !found {
-		r.incomplete("资金钱包未返回股票明细")
+		r.MarkIncomplete("资金钱包未返回股票明细")
 	}
 	for _, b := range rows {
 		if slices.Contains(c.IgnoredAssets, b.Asset) {
@@ -325,7 +312,7 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 			continue
 		}
 		if tokens[b.Asset] {
-			r.incomplete(b.Asset + " bStocks 待验证")
+			r.MarkIncomplete(b.Asset + " bStocks 待验证")
 		}
 		if strings.HasPrefix(b.Asset, "EQ_") {
 			r.block(b.Asset, b.Asset+" 股票钱包归属待核对")
@@ -351,7 +338,7 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 	}
 	return nil
 }
-func (c Collector) earn(ctx context.Context, r *Result) error {
+func (c Collector) earn(ctx context.Context, r *observation) error {
 	for _, kind := range []string{"flexible", "locked"} {
 		expectedTotal := -1
 		count := 0
@@ -431,7 +418,7 @@ func (c Collector) earn(ctx context.Context, r *Result) error {
 	}
 	return nil
 }
-func (c Collector) futures(ctx context.Context, r *Result) error {
+func (c Collector) futures(ctx context.Context, r *observation) error {
 	var config struct {
 		MultiAssetsMargin *bool
 		PortfolioMargin   bool
@@ -479,7 +466,7 @@ func (c Collector) futures(ctx context.Context, r *Result) error {
 		return e
 	}
 	for _, p := range positions {
-		r.Positions = append(r.Positions, Position{p.Symbol, p.PositionSide, p.PositionAmt, p.MarginAsset, p.EntryPrice, p.MarkPrice, p.UnRealizedProfit, p.Notional})
+		r.Positions = append(r.Positions, Position{Symbol: p.Symbol, Side: p.PositionSide, Quantity: p.PositionAmt, MarginAsset: p.MarginAsset, EntryPrice: p.EntryPrice, MarkPrice: p.MarkPrice, Unrealized: p.UnRealizedProfit, Notional: p.Notional})
 	}
 	return nil
 }

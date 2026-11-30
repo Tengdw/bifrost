@@ -24,7 +24,7 @@ func (c Collector) spotEarnCandidate(asset string, at time.Time) string {
 	return underlying
 }
 
-func (c Collector) reconcileSpotEarn(ctx context.Context, r *Result) {
+func (c Collector) reconcileSpotEarn(ctx context.Context, r *observation) {
 	candidates := map[string]string{}
 	for _, item := range r.Items {
 		if slices.Contains(c.IgnoredAssets, item.Asset) {
@@ -41,11 +41,11 @@ func (c Collector) reconcileSpotEarn(ctx context.Context, r *Result) {
 
 	spot, earn, err := c.spotEarnWalletDetails(ctx)
 	if err != nil {
-		r.incomplete("钱包明细不可用，现货赚币归属待核对")
+		r.MarkIncomplete("钱包明细不可用，现货赚币归属待核对")
 		return
 	}
 	if !c.spotWalletMatches(r, spot) {
-		r.incomplete("现货钱包普通币明细未对齐，现货赚币归属待核对")
+		r.MarkIncomplete("现货钱包普通币明细未对齐，现货赚币归属待核对")
 		return
 	}
 
@@ -59,7 +59,7 @@ func (c Collector) reconcileSpotEarn(ctx context.Context, r *Result) {
 	}
 	flexible, err := c.spotEarnFlexibleAssets(ctx)
 	if err != nil {
-		r.incomplete("活期赚币持仓不可用，现货赚币归属待核对")
+		r.MarkIncomplete("活期赚币持仓不可用，现货赚币归属待核对")
 		return
 	}
 
@@ -110,7 +110,7 @@ func (c Collector) spotEarnWalletDetails(ctx context.Context) (spot, earn map[st
 	return details["Spot"], details["Earn"], nil
 }
 
-func (c Collector) spotWalletMatches(r *Result, spot map[string]decimal.Decimal) bool {
+func (c Collector) spotWalletMatches(r *observation, spot map[string]decimal.Decimal) bool {
 	ordinary := map[string]decimal.Decimal{}
 	for _, item := range r.Items {
 		if c.spotEarnCandidate(item.Asset, r.ObservedAt) != "" {

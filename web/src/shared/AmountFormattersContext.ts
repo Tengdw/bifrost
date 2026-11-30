@@ -9,7 +9,17 @@ export const fallbackAmounts = createAmountFormatters({
 });
 
 export const AmountFormattersContext = createContext(fallbackAmounts);
+export const OkxAmountFormattersContext = createContext(fallbackAmounts);
 
 export function useAmountFormatters() {
   return useContext(AmountFormattersContext);
+}
+
+export function useProviderAmountFormatters() {
+  const binance = useAmountFormatters();
+  const okx = useContext(OkxAmountFormattersContext);
+  return (provider?: string) => {
+    if (!provider || provider === "binance") return binance;
+    return provider === "okx" ? okx : fallbackAmounts;
+  };
 }

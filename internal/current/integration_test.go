@@ -32,7 +32,7 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 	}
 	a, b := uuid(), uuid()
 	for _, id := range []string{a, b} {
-		if _, err = p.Exec(ctx, "INSERT INTO bifrost.accounts(id,exchange_uid,alias,enabled_from) VALUES($1,$2,'synthetic',now()-interval '1 minute')", id, "synthetic-"+id); err != nil {
+		if _, err = p.Exec(ctx, "INSERT INTO bifrost.accounts(id,external_account_id,alias,enabled_from) VALUES($1,$2,'synthetic',now()-interval '1 minute')", id, "synthetic-"+id); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"bifrost/internal/binance"
+	"bifrost/internal/collection"
 	"github.com/shopspring/decimal"
 )
 
@@ -28,7 +28,7 @@ type bookTicker struct {
 }
 
 // LoadPrices 为一次采集并行读取公开行情，保留各源可用的报价供估值。
-func LoadPrices(ctx context.Context, client *http.Client) *binance.PriceBook {
+func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook {
 	if client == nil {
 		client = Client()
 	}
@@ -87,9 +87,9 @@ func loadOrderBook(ctx context.Context, client *http.Client, tickers *[]bookTick
 	return observed, nil
 }
 
-func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed time.Time) *binance.PriceBook {
-	usdt, usdc := map[string]binance.Quote{}, map[string]binance.Quote{}
-	var usdtUSD, usdcUSD *binance.Quote
+func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed time.Time) *collection.PriceBook {
+	usdt, usdc := map[string]collection.Quote{}, map[string]collection.Quote{}
+	var usdtUSD, usdcUSD *collection.Quote
 	active := make(map[string]spotSymbol)
 	for _, symbol := range symbols {
 		if symbol.Status != "TRADING" || !symbol.IsSpotTradingAllowed || symbol.BaseAsset == "" {
@@ -119,7 +119,7 @@ func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed time.
 		if bidErr != nil || askErr != nil || !bid.IsPositive() || !ask.IsPositive() || bid.GreaterThan(ask) {
 			continue
 		}
-		quote := binance.Quote{
+		quote := collection.Quote{
 			Price:    bid.Add(ask).Mul(decimal.New(5, -1)),
 			Source:   "Binance.com Spot book midpoint",
 			Path:     symbol.BaseAsset + "/" + symbol.QuoteAsset,
@@ -138,7 +138,7 @@ func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed time.
 			}
 		}
 	}
-	return binance.FreezeStablePrices(usdt, usdc, usdtUSD, usdcUSD)
+	return collection.FreezeStablePrices(usdt, usdc, usdtUSD, usdcUSD)
 }
 
 func positiveQuantity(raw string) bool {

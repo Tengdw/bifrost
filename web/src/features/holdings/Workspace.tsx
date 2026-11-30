@@ -2,13 +2,21 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Select, Table } from "antd";
 import { accounts, refresh, sync, RequestError } from "../../api/snapshots";
 import type { Account, SyncStatus, Wallet } from "../../api/snapshots";
+import {
+  accountLabel,
+  orderedScopes,
+  scopeLabel,
+} from "../../shared/accountScopes";
 import { Latest } from "./Latest";
-const walletOptions = [
-  { value: "spot", label: "现货" },
-  { value: "funding", label: "资金" },
-  { value: "earn", label: "赚币" },
-  { value: "usdm", label: "U 本位合约" },
-];
+
+function enabledSelection(accounts: Account[], selected: string[]) {
+  return accounts.filter(
+    (account) =>
+      !account.disabledAt &&
+      (!selected.length || selected.includes(account.id)),
+  );
+}
+
 export function Workspace() {
   const [items, setItems] = useState<Account[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -18,10 +26,31 @@ export function Workspace() {
   const [statuses, setStatuses] = useState<SyncStatus[]>([]);
   const [tasks, setTasks] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const refreshAccounts = enabledSelection(items, selected);
+  const refreshScopes = orderedScopes(
+    refreshAccounts.flatMap((account) => account.wallets),
+  );
+  const selectedScopes = wallets.filter((wallet) =>
+    refreshScopes.includes(wallet),
+  );
+  const accountLabels = new Map(
+    items.map((account) => [account.id, accountLabel(account)]),
+  );
+
+  function selectAccounts(ids: string[]) {
+    setSelected(ids);
+    const scopes = new Set(
+      enabledSelection(items, ids).flatMap((account) => account.wallets),
+    );
+    setWallets((current) => current.filter((wallet) => scopes.has(wallet)));
+  }
+
   useEffect(() => {
     const c = new AbortController();
     accounts(c.signal)
-      .then(setItems)
+      .then((next) => {
+        if (!c.signal.aborted) setItems(next);
+      })
       .catch((e: unknown) => {
         if (!c.signal.aborted)
           setError(
@@ -66,16 +95,18 @@ export function Workspace() {
     setError("");
     setSending(true);
     try {
-      const ids = selected.length
-        ? selected
-        : items.filter((a) => !a.disabledAt).map((a) => a.id);
+      const ids = refreshAccounts.map(({ id }) => id);
       if (!ids.length) {
         setError("请先绑定或选择已启用账号。");
         return;
       }
-      const result = await refresh(ids, wallets.length ? wallets : undefined);
+      const result = await refresh(
+        ids,
+        selectedScopes.length ? selectedScopes : undefined,
+      );
       setTasks([...new Set(result.map((r) => r.batchId))]);
-      if (result.some((r) => r.state === "already_running"))
+      if (!result.length) setError("本次选择没有可采集的钱包。");
+      else if (result.some((r) => r.state === "already_running"))
         setError("正在复用已有刷新任务。");
     } catch {
       setError("无法开始刷新，请确认账号已启用并重试。");
@@ -99,12 +130,12 @@ export function Workspace() {
               mode="multiple"
               allowClear
               aria-label="账号范围"
-              placeholder="全部启用账号"
+              placeholder="全部账号"
               value={selected}
-              onChange={setSelected}
+              onChange={selectAccounts}
               options={items.map((a) => ({
                 value: a.id,
-                label: a.alias + (a.disabledAt ? "（已停用）" : ""),
+                label: accountLabel(a),
               }))}
             />
           </label>
@@ -114,16 +145,21 @@ export function Workspace() {
               mode="multiple"
               allowClear
               aria-label="刷新钱包"
-              placeholder="四个钱包"
-              value={wallets}
+              placeholder="所选启用账号的全部钱包"
+              disabled={refreshScopes.length === 0}
+              value={selectedScopes}
               onChange={setWallets}
-              options={walletOptions}
+              options={refreshScopes.map((value) => ({
+                value,
+                label: scopeLabel(value),
+              }))}
             />
           </label>
           <div className="bf-actions">
             <Button
               type="primary"
               loading={sending}
+              disabled={refreshScopes.length === 0}
               onClick={() => void request()}
             >
               立即采集
@@ -149,15 +185,12 @@ export function Workspace() {
               {
                 title: "账号",
                 dataIndex: "accountId",
-                render: (id: string) =>
-                  items.find((a) => a.id === id)?.alias || id,
+                render: (id: string) => accountLabels.get(id) ?? id,
               },
               {
                 title: "钱包",
                 dataIndex: "wallet",
-                render: (wallet: Wallet) =>
-                  walletOptions.find((option) => option.value === wallet)
-                    ?.label ?? wallet,
+                render: scopeLabel,
               },
               {
                 title: "状态",
@@ -171,7 +204,9 @@ export function Workspace() {
               {
                 title: "说明",
                 dataIndex: "reason",
-                render: (reason) => reason ?? "—",
+                render: (_, row) =>
+                  [row.reason, row.positionReason].filter(Boolean).join("；") ||
+                  "—",
               },
             ]}
           />

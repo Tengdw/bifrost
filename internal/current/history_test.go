@@ -41,7 +41,7 @@ func TestDayCloseHasFixedBoundaryAndNoCashFlowInferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	account := uuid()
-	if _, err := pool.Exec(ctx, "INSERT INTO bifrost.accounts(id,exchange_uid,alias,enabled_from) VALUES($1,$2,'synthetic','2023-05-01')", account, "history-test-"+account); err != nil {
+	if _, err := pool.Exec(ctx, "INSERT INTO bifrost.accounts(id,external_account_id,alias,enabled_from) VALUES($1,$2,'synthetic','2023-05-01')", account, "history-test-"+account); err != nil {
 		t.Fatal(err)
 	}
 	insert := func(at time.Time, boundary *time.Time, usd int, lateWallet string) {
@@ -101,6 +101,23 @@ func TestDayCloseHasFixedBoundaryAndNoCashFlowInferences(t *testing.T) {
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-11"+selection), `"openingUsd":"125"`, `"closingUsd":null`, `"assetChangeUsd":null`)
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-09"+selection), `"openingUsd":null`, `"closingUsd":"100"`)
 	assertHistoryJSON(t, get("/api/v1/calendar"+selection+"&month=2023-05"), `"recordedChangeSumUsd":"25"`, `"changeDays":1`, `"pnlDays":0`)
+
+	// 旧币安采集可能在请求前记录时间，实际完成时已经超过窗口。
+	if _, err := pool.Exec(ctx, `UPDATE bifrost.current_runs
+		SET state='partial', quantity_complete=false, reason=$1
+		WHERE account_id=$2 AND wallet='spot' AND batch_id=(
+			SELECT id FROM bifrost.current_batches WHERE day_close_at=$3
+		)`, outsideObservationWindow, account, close); err != nil {
+		t.Fatal(err)
+	}
+	history, err := svc.loadHistory(ctx, start, close, close.Add(time.Hour), []string{account})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overview := history.overview(start)
+	if overview.TotalUSD != nil || overview.Subtotal != nil {
+		t.Fatalf("late spot value counted in legacy day-close subtotal: %+v", overview)
+	}
 }
 
 func TestLatestHistoryUsesPinnedCurrentBatch(t *testing.T) {

@@ -66,7 +66,7 @@ func TestSpotDiscoveryAndReplayInPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	var account string
-	err = pool.QueryRow(ctx, `INSERT INTO bifrost.accounts(id,exchange_uid,alias)
+	err = pool.QueryRow(ctx, `INSERT INTO bifrost.accounts(id,external_account_id,alias)
  VALUES (gen_random_uuid(),gen_random_uuid()::text,'trade fixture') RETURNING id::text`).Scan(&account)
 	if err != nil {
 		t.Fatal(err)

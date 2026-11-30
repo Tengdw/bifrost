@@ -1,9 +1,13 @@
 import {
-  allAccounts,
+  matchesAccount,
   shiftDate,
   symbolGroups,
-  wallets,
 } from "../../web/src/features/dashboard/model";
+import {
+  binanceScopes,
+  orderedScopes,
+  scopeLabel,
+} from "../../web/src/shared/accountScopes";
 import type {
   AllocationGroup,
   Calendar,
@@ -32,6 +36,9 @@ const fixtures = [
   {
     id: "0",
     name: "主账号",
+    provider: "binance",
+    providerName: "币安",
+    scopes: binanceScopes,
     initialBalance: 7_500_000,
     weights: { spot: 0.47, funding: 0.095, earn: 0.31 },
     equityCents: stockValueCents,
@@ -39,13 +46,23 @@ const fixtures = [
   {
     id: "1",
     name: "策略账号",
+    provider: "okx",
+    providerName: "OKX",
+    scopes: ["funding", "earn", "trading"],
     initialBalance: 2_850_000,
     weights: { spot: 0.32, funding: 0.08, earn: 0.13 },
     equityCents: 0,
   },
 ];
 
-export const accounts = fixtures.map(({ id, name }) => ({ id, name }));
+export const accounts = fixtures.map(
+  ({ id, name, provider, providerName }) => ({
+    id,
+    name: name + " · " + providerName,
+    provider,
+    providerName,
+  }),
+);
 
 // 金额用整数美分。合成外部资金流在日初发生，当日盈亏在其后计入。
 const histories = fixtures.map((account, index) => {
@@ -73,7 +90,7 @@ const histories = fixtures.map((account, index) => {
 });
 
 interface Position {
-  wallet: keyof typeof wallets;
+  wallet: string;
   symbol: string;
   cents: number | null;
 }
@@ -84,6 +101,12 @@ function positions(index: number, scenario: PreviewScenario): Position[] {
   const spot = Math.round(closing * weights.spot);
   const funding = Math.round(closing * weights.funding);
   const earn = Math.round(closing * weights.earn);
+  if (fixtures[index].provider === "okx")
+    return [
+      { wallet: "funding", symbol: "USDT", cents: funding },
+      { wallet: "earn", symbol: "ETH", cents: earn },
+      { wallet: "trading", symbol: "BTC", cents: closing - funding - earn },
+    ];
   const bnb = Math.round(closing * 0.004);
   return [
     { wallet: "spot", symbol: "BTC", cents: spot - bnb },
@@ -151,6 +174,12 @@ function allocation(
 }
 
 function overviewFor(indices: number[], scenario: PreviewScenario): Overview {
+  function walletNames(scopes: string[]) {
+    return Object.fromEntries(
+      orderedScopes(scopes).map((scope) => [scope, scopeLabel(scope)]),
+    );
+  }
+
   const byAccount = indices.map((index) => {
     const items = positions(index, scenario);
     const total = completeSum(items.map(({ cents }) => cents));
@@ -159,7 +188,12 @@ function overviewFor(indices: number[], scenario: PreviewScenario): Overview {
       row: {
         ...accounts[index],
         totalUsd: amount(total),
-        wallets: allocation(wallets, items, "wallet", total),
+        wallets: allocation(
+          walletNames(fixtures[index].scopes),
+          items,
+          "wallet",
+          total,
+        ),
       },
     };
   });
@@ -171,7 +205,12 @@ function overviewFor(indices: number[], scenario: PreviewScenario): Overview {
     totalUsd: amount(total),
     pricedSubtotalUsd: amount(sum(values.filter((value) => value !== null))),
     coverage: priceCoverage(total),
-    wallets: allocation(wallets, items, "wallet", total),
+    wallets: allocation(
+      walletNames(indices.flatMap((index) => fixtures[index].scopes)),
+      items,
+      "wallet",
+      total,
+    ),
     symbols: symbolGroups(
       allocation(
         Object.fromEntries(items.map(({ symbol }) => [symbol, symbol])),
@@ -289,8 +328,8 @@ export function previewData(
   { account, range, month }: DashboardSelection,
   scenario: PreviewScenario,
 ) {
-  const indices = accounts.flatMap(({ id }, index) =>
-    account === allAccounts || account === id ? [index] : [],
+  const indices = accounts.flatMap((option, index) =>
+    matchesAccount(account, option) ? [index] : [],
   );
   const rows = historyFor(indices, scenario);
   return {

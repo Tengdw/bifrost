@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Bifrost 资产统计看板
-  version: 0.2.0
+  version: 0.3.0
   description: 首版实施契约，尚未部署。USD；Asia/Shanghai 日界线；缺失值为 null，不能用 0 替代。浏览器仅通过受保护的同源入口访问。
 servers:
 - url: "/api/v1"
@@ -140,7 +140,6 @@ paths:
                     items: {type: string}
                   markets:
                     type: object
-                    required: [spot, usdm]
                     additionalProperties:
                       type: object
                       additionalProperties:
@@ -172,6 +171,27 @@ paths:
                 required: [mode]
                 properties:
                   mode: {type: string, enum: [snapshot, synthetic, readonly]}
+  "/accounts/providers":
+    get:
+      operationId: listProviders
+      summary: 列出可绑定的机构及支持功能
+      responses:
+        '200':
+          description: 机构列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [provider, displayName, wallets, credentialFields, features]
+                  properties:
+                    provider: {type: string}
+                    displayName: {type: string}
+                    wallets: {type: array, items: {type: string}}
+                    positionScopes: {type: [array, "null"], items: {type: string}}
+                    credentialFields: {type: array, items: {type: string}}
+                    features: {$ref: '#/components/schemas/ProviderFeatures'}
   "/accounts":
     get:
       operationId: listAccounts
@@ -194,7 +214,7 @@ paths:
                 "$ref": "#/components/schemas/Problem"
     post:
       operationId: addAccount
-      summary: 验证币安身份并接入只读账号
+      summary: 验证机构内的稳定身份并绑定只读账号
       parameters: []
       responses:
         '201':
@@ -220,12 +240,15 @@ paths:
               - apiKey
               - apiSecret
               properties:
+                provider: {type: string, default: binance}
                 alias:
                   type: string
                 apiKey:
                   type: string
                   writeOnly: true
                   minLength: 1
+                region: {type: string, enum: [global, us, eu], description: OKX 注册地区}
+                passphrase: {type: string, writeOnly: true, description: OKX 必填}
                 apiSecret:
                   type: string
                   writeOnly: true
@@ -307,6 +330,8 @@ paths:
                   type: string
                   writeOnly: true
                   minLength: 1
+                region: {type: string, enum: [global, us, eu], description: OKX 注册地区，换钥时省略则沿用该账号当前地区}
+                passphrase: {type: string, writeOnly: true, description: OKX 必填}
                 apiSecret:
                   type: string
                   writeOnly: true
@@ -501,6 +526,10 @@ paths:
             format: uuid
         style: form
         explode: true
+      - name: scope
+        in: query
+        description: 账号内的采集范围，与兼容参数 wallet 只可选一。
+        schema: {type: string}
       - name: wallet
         in: query
         required: false
@@ -554,7 +583,7 @@ paths:
   "/positions":
     get:
       operationId: listPositions
-      summary: 查看普通 U 本位合约仓位，不计入持仓总额
+      summary: 查询独立记录的仓位明细与覆盖状态
       parameters:
       - name: accountIds
         in: query
@@ -569,6 +598,13 @@ paths:
             format: uuid
         style: form
         explode: true
+      - name: scope
+        in: query
+        description: 账号内的采集范围，与兼容参数 wallet 只可选一。
+        schema: {type: string}
+      - name: wallet
+        in: query
+        schema: {type: string}
       - name: batchId
         in: query
         description: 最近持仓总览的批次 ID，确保仓位来自同次观察。
@@ -707,7 +743,7 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Problem"
-      description: 省略 wallets 表示四类钱包。每个账号/钱包分别返回 batchId 和状态。
+      description: 省略 wallets 表示每个账号的全部采集范围。每个账号/钱包分别返回 batchId 和状态。
       requestBody:
         required: true
         content:
@@ -724,6 +760,12 @@ paths:
                     format: uuid
                   minItems: 1
                   uniqueItems: true
+                scopes:
+                  type: array
+                  description: 与 wallets 互斥，选择所列账号支持的范围交集。
+                  minItems: 1
+                  uniqueItems: true
+                  items: {type: string}
                 wallets:
                   type: array
                   items:
@@ -902,11 +944,7 @@ components:
       - type: 'null'
     Wallet:
       type: string
-      enum:
-      - spot
-      - funding
-      - earn
-      - usdm
+      description: 账号支持的采集范围，例如 spot、funding、earn、usdm、trading。
     Quality:
       type: string
       enum:
@@ -941,6 +979,11 @@ components:
           items:
             type: string
             format: uuid
+    ProviderFeatures:
+      type: object
+      required: [tradeReplay]
+      properties:
+        tradeReplay: {type: boolean}
     Account:
       type: object
       required:
@@ -955,10 +998,12 @@ components:
           format: uuid
         alias:
           type: string
-        exchange:
-          type: string
-          enum:
-          - binance
+        exchange: {type: string, description: provider 的兼容字段}
+        provider: {type: string}
+        providerName: {type: string}
+        positionScopes: {type: [array, "null"], items: {type: string}}
+        wallets: {type: array, items: {type: string}}
+        features: {$ref: '#/components/schemas/ProviderFeatures'}
         enabledFrom:
           type: string
           format: date-time
@@ -969,8 +1014,7 @@ components:
           - type: 'null'
     AssetClass:
       type: string
-      enum: [us_equity, other]
-      description: us_equity 仅表示已核验的 Funding 直接美股。other 为其余资产；bStocks 待验证，不单列、不折算为美股。
+      description: 机构适配器返回的资产类别。us_equity 表示经核验的直接美股，other 表示其他资产。
     AssetClassValue:
       type: object
       required: [assetClass, valueUsd, pricedSubtotalUsd, share, coverage]
@@ -1067,6 +1111,9 @@ components:
             required: [symbol, assetClass, valueUsd, share, coverage]
             properties:
               symbol: {type: string}
+              identity: {type: string, description: 用于分组的标的身份}
+              market: {type: string}
+              instrumentId: {type: string}
               assetClass: {"$ref": "#/components/schemas/AssetClass"}
               valueUsd: {"$ref": "#/components/schemas/NullableDecimal"}
               share: {"$ref": "#/components/schemas/NullableDecimal"}
@@ -1222,6 +1269,16 @@ components:
           format: uuid
         wallet:
           "$ref": "#/components/schemas/Wallet"
+        provider: {type: string}
+        assetKind: {type: [string, 'null']}
+        instrumentId: {type: [string, 'null']}
+        market: {type: [string, 'null']}
+        quantityUnit: {type: [string, 'null']}
+        quoteCurrency: {type: [string, 'null']}
+        priceLocal: {$ref: '#/components/schemas/NullableDecimal'}
+        usdExchangeRate: {$ref: '#/components/schemas/NullableDecimal'}
+        fxSource: {type: [string, 'null']}
+        fxPricedAt: {type: [string, 'null'], format: date-time}
         itemKey:
           type: string
         asset:
@@ -1279,6 +1336,11 @@ components:
         observedAt:
           type: string
           format: date-time
+        provider: {type: string}
+        wallet: {$ref: '#/components/schemas/Wallet'}
+        positionId: {type: [string, 'null']}
+        marginMode: {type: [string, 'null']}
+        quantityUnit: {type: [string, 'null']}
         mode: {type: string, description: 本次采集确认的保证金模式}
         symbol:
           type: string
@@ -1289,13 +1351,13 @@ components:
         marginAsset:
           type: string
         entryPrice:
-          "$ref": "#/components/schemas/Decimal"
+          "$ref": "#/components/schemas/NullableDecimal"
         markPrice:
-          "$ref": "#/components/schemas/Decimal"
+          "$ref": "#/components/schemas/NullableDecimal"
         unrealized:
-          "$ref": "#/components/schemas/Decimal"
+          "$ref": "#/components/schemas/NullableDecimal"
         notional:
-          "$ref": "#/components/schemas/Decimal"
+          "$ref": "#/components/schemas/NullableDecimal"
     Event:
       type: object
       required:
@@ -1395,6 +1457,7 @@ components:
       - lastSuccessAt
       - reason
       properties:
+        positionReason: {type: string, description: 独立仓位明细存在覆盖缺口时返回}
         batchId:
           type: string
           format: uuid
@@ -1471,6 +1534,17 @@ components:
       - items
       - nextCursor
       properties:
+        positionCoverage:
+          type: array
+          items:
+            type: object
+            properties:
+              accountId: {type: string, format: uuid}
+              provider: {type: string}
+              wallet: {type: string}
+              quality: {type: string}
+              reason: {type: [string, 'null']}
+              observedAt: {type: [string, 'null'], format: date-time}
         staleWallets:
           type: array
           items: {"$ref": "#/components/schemas/StaleWallet"}

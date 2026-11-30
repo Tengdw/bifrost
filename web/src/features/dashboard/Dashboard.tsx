@@ -8,7 +8,8 @@ import { symbolAllocation } from "./allocation";
 import { Chart } from "./Chart";
 import type { ChartOption } from "./Chart";
 import { numberClass, percent, useDashboardAmounts } from "./format";
-import { allAccounts, shiftDate, shiftMonth, wallets } from "./model";
+import { accountOptions, shiftDate, shiftMonth } from "./model";
+import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
 import type {
   AccountOption,
   Amount,
@@ -245,6 +246,10 @@ export function Dashboard({
   const symbols = symbolAllocation(overview?.symbols ?? []);
   const groups =
     allocationMode === "按钱包" ? (overview?.wallets ?? []) : symbols.groups;
+  const accountScopes = orderedScopes(
+    overview?.accounts.flatMap((row) => row.wallets.map(({ key }) => key)) ??
+      [],
+  );
   const hasNegativeShare = groups.some(
     ({ share }) => numberClass(share) === "negative",
   );
@@ -287,6 +292,7 @@ export function Dashboard({
           borderRadius: 4,
         },
         data: groups.map((group, index) => ({
+          id: group.key,
           name: group.name,
           value: group.share === null ? undefined : Number(group.share),
           itemStyle: { color: tones[index % tones.length] },
@@ -347,13 +353,7 @@ export function Dashboard({
                   setOtherExpanded(false);
                   onSelect({ ...selection, account: value });
                 }}
-                options={[
-                  { value: allAccounts, label: "全部账号" },
-                  ...accounts.map(({ id, name }) => ({
-                    value: id,
-                    label: name,
-                  })),
-                ]}
+                options={accountOptions(accounts)}
               />
             </label>
             <span>
@@ -692,8 +692,9 @@ export function Dashboard({
           locale={{ emptyText: "暂无采集数据" }}
           columns={[
             { title: "账号", dataIndex: "name" },
-            ...Object.entries(wallets).map(([key, title]) => ({
-              title,
+            ...accountScopes.map((key) => ({
+              title: scopeLabel(key),
+              key,
               align: "right" as const,
               render: (_: unknown, row: Overview["accounts"][number]) =>
                 usdAmount(

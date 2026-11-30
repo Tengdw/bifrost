@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"bifrost/internal/accounts"
-	"bifrost/internal/binance"
+	"bifrost/internal/collection"
 
 	"github.com/shopspring/decimal"
 )
@@ -29,11 +29,11 @@ func (Synthetic) Verify(_ context.Context, c accounts.Credentials) (string, erro
 	}
 	return "", errors.New("unknown synthetic account")
 }
-func (Synthetic) Prices(at time.Time) *binance.PriceBook {
-	usdtUSD := binance.Quote{Price: decimal.RequireFromString("0.998"), Path: "USDT/USD", Source: "synthetic", PricedAt: at}
-	usdcUSD := binance.Quote{Price: decimal.RequireFromString("0.96"), Path: "USDC/USD", Source: "synthetic", PricedAt: at}
-	btcUSDC := binance.Quote{Price: decimal.NewFromInt(62500), Path: "BTC/USDC", Source: "synthetic", PricedAt: at}
-	return binance.FreezeStablePrices(nil, map[string]binance.Quote{"BTC": btcUSDC}, &usdtUSD, &usdcUSD)
+func (Synthetic) Prices(at time.Time) *collection.PriceBook {
+	usdtUSD := collection.Quote{Price: decimal.RequireFromString("0.998"), Path: "USDT/USD", Source: "synthetic", PricedAt: at}
+	usdcUSD := collection.Quote{Price: decimal.RequireFromString("0.96"), Path: "USDC/USD", Source: "synthetic", PricedAt: at}
+	btcUSDC := collection.Quote{Price: decimal.NewFromInt(62500), Path: "BTC/USDC", Source: "synthetic", PricedAt: at}
+	return collection.FreezeStablePrices(nil, map[string]collection.Quote{"BTC": btcUSDC}, &usdtUSD, &usdcUSD)
 }
 func (s Synthetic) Do(_ context.Context, method, path string, q url.Values, out any) error {
 	if endpoints[path] != method || method == "" {

@@ -1,19 +1,20 @@
 import { z } from "zod";
 import {
   coverage,
+  assetClass,
   decimal,
   get,
   group,
   RequestError,
   selection,
+  wallet,
 } from "./snapshots";
 import type { AllocationGroup, Overview } from "../features/dashboard/model";
-import { symbolGroups, wallets } from "../features/dashboard/model";
+import { symbolGroups } from "../features/dashboard/model";
+import { orderedScopes, scopeLabel } from "../shared/accountScopes";
 
 const amount = decimal.nullable();
-const walletValues = z.array(
-  group.extend({ wallet: z.enum(["spot", "funding", "earn", "usdm"]) }),
-);
+const walletValues = z.array(group.extend({ wallet }));
 const observedAt = z.iso.datetime({ offset: true }).nullable();
 const overviewSchema = z.object({
   batchId: z.uuid(),
@@ -32,7 +33,10 @@ const overviewSchema = z.object({
   symbols: z.array(
     z.object({
       symbol: z.string().min(1),
-      assetClass: z.enum(["us_equity", "other"]),
+      assetClass,
+      identity: z.string().min(1).optional(),
+      market: z.string().optional(),
+      instrumentId: z.string().optional(),
       valueUsd: amount,
       share: amount,
       coverage,
@@ -73,14 +77,15 @@ const calendar = z.object({
 function walletGroups(
   entries: z.infer<typeof walletValues>,
 ): AllocationGroup[] {
-  return Object.entries(wallets).map(([key, name]) => {
-    const entry = entries.find(({ wallet }) => wallet === key);
+  const byScope = new Map(entries.map((entry) => [entry.wallet, entry]));
+  return orderedScopes(byScope.keys()).map((key) => {
+    const entry = byScope.get(key)!;
     return {
       key,
-      name,
-      valueUsd: entry?.valueUsd ?? null,
-      share: entry?.share ?? null,
-      coverage: entry?.coverage ?? { quality: "missing", reasons: [] },
+      name: scopeLabel(key),
+      valueUsd: entry.valueUsd,
+      share: entry.share,
+      coverage: entry.coverage,
     };
   });
 }

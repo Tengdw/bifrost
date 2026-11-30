@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"bifrost/internal/applog"
-	"bifrost/internal/holdings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -95,10 +94,15 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 	if err != nil {
 		return err
 	}
+	expected, err := s.accountScopes(ctx, ids)
+	if err != nil {
+		return err
+	}
 	if boundary.IsZero() {
 		missing := make([]string, 0, len(ids))
 		for _, id := range ids {
 			var observed bool
+			scopes := expected[id].Scopes
 			// 存在完整的数量观测即可跳过；缺 USD 价格无法靠短时间重启修复。
 			err := s.pool.QueryRow(ctx, `SELECT EXISTS(
 				SELECT 1 FROM bifrost.current_batches b
@@ -107,7 +111,7 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 					AND r.account_id=$3 AND r.wallet=ANY($4) AND r.quantity_complete
 				GROUP BY b.id
 				HAVING count(*)=$5 AND max(r.observed_at)-min(r.observed_at)<=interval '2 minutes'
-			)`, slot, slot.Add(collectionInterval), id, holdings.WalletNames, len(holdings.WalletNames)).Scan(&observed)
+			)`, slot, slot.Add(collectionInterval), id, scopes, len(scopes)).Scan(&observed)
 			if err != nil {
 				return err
 			}
@@ -118,7 +122,7 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 		ids = missing
 	}
 	// 如果刚列出的账号被停用或其凭据失效，允许其它账号和钱包继续采集。
-	_, err = s.refresh(ctx, ids, holdings.WalletNames, boundary, scheduledRefresh)
+	_, err = s.startRefresh(ctx, ids, nil, expected, boundary, scheduledRefresh)
 	return err
 }
 
@@ -126,7 +130,7 @@ func (s *Service) CollectBound(id string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
 		defer cancel()
-		if _, err := s.refresh(ctx, []string{id}, holdings.WalletNames, time.Time{}, bindingRefresh); err != nil && err != errPersistRefresh && s.ctx.Err() == nil {
+		if _, err := s.refresh(ctx, []string{id}, nil, time.Time{}, bindingRefresh); err != nil && err != errPersistRefresh && s.ctx.Err() == nil {
 			slog.ErrorContext(ctx, "schedule collection after account binding failed", "account_id", id, "reason", applog.FailureReason(err))
 		}
 	}()

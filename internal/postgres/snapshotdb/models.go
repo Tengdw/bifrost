@@ -9,9 +9,13 @@ import (
 )
 
 type BifrostAccount struct {
-	ID          pgtype.UUID
-	ExchangeUid string
-	Alias       string
+	ID                pgtype.UUID
+	ExternalAccountID string
+	Alias             string
+	Provider          string
+	EnabledFrom       pgtype.Timestamptz
+	DisabledAt        pgtype.Timestamptz
+	LastVerifiedAt    pgtype.Timestamptz
 }
 
 type BifrostBatch struct {

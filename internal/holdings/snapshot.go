@@ -9,16 +9,27 @@ import (
 
 // Snapshot 仅包含同一账号、同一批次的已观察钱包。
 type Snapshot struct {
-	ID, Account string
-	At          time.Time
-	Wallets     []string
-	Items       []Item
+	ID, Account, Provider string
+	At                    time.Time
+	Wallets               []string
+	// nil 表示旧版的固定币安钱包范围，空列表表示该账号在批次中的范围未知。
+	ExpectedScopes []string
+	Items          []Item
 }
 type Item struct {
 	Wallet, Key, Asset, Class string
 	Symbol                    *string
 	Quantity                  decimal.Decimal
 	Price                     *decimal.Decimal
+	AssetKind                 string
+	InstrumentID              string
+	Market                    string
+	QuantityUnit              string
+	QuoteCurrency             string
+	LocalPrice                *decimal.Decimal
+	USDExchangeRate           *decimal.Decimal
+	FXSource                  string
+	FXPricedAt                *time.Time
 }
 
 const ExampleAccount = "00000000-0000-4000-8000-000000000001"
@@ -54,9 +65,10 @@ type Group struct {
 	Coverage Coverage         `json:"coverage"`
 }
 type AccountRow struct {
-	Account string           `json:"accountId"`
-	Total   *decimal.Decimal `json:"totalUsd"`
-	Wallets []Group          `json:"wallets"`
+	Account  string           `json:"accountId"`
+	Total    *decimal.Decimal `json:"totalUsd"`
+	Wallets  []Group          `json:"wallets"`
+	Provider string           `json:"provider,omitempty"`
 }
 type Overview struct {
 	Batch    string           `json:"batchId"`
@@ -90,9 +102,34 @@ func (i Item) Value() *decimal.Decimal {
 	v := i.Quantity.Mul(*i.Price)
 	return &v
 }
+
+func (i Item) USDPrice() *decimal.Decimal {
+	if i.LocalPrice == nil {
+		return i.Price
+	}
+	if i.QuoteCurrency == "USD" {
+		return i.LocalPrice
+	}
+	if i.QuoteCurrency == "" || i.USDExchangeRate == nil || !i.USDExchangeRate.IsPositive() {
+		return nil
+	}
+	price := i.LocalPrice.Mul(*i.USDExchangeRate)
+	return &price
+}
+
+func (s Snapshot) Scopes() []string {
+	if s.ExpectedScopes == nil {
+		return WalletNames
+	}
+	return s.ExpectedScopes
+}
+
 func (s Snapshot) missingWallets(wallet string) []string {
 	var reasons []string
-	for _, w := range WalletNames {
+	if len(s.Scopes()) == 0 {
+		return []string{"该批次未覆盖此账号"}
+	}
+	for _, w := range s.Scopes() {
 		if (wallet == "" || wallet == w) && !slices.Contains(s.Wallets, w) {
 			reasons = append(reasons, w+" 未观察")
 		}
@@ -128,13 +165,30 @@ func (s Snapshot) group(wallet, class string) Group {
 	}
 	return g
 }
+func AssetClasses(snapshots []Snapshot) []string {
+	classes := []string{"us_equity", "other"}
+	for _, snapshot := range snapshots {
+		for _, item := range snapshot.Items {
+			if !slices.Contains(classes, item.Class) {
+				classes = append(classes, item.Class)
+			}
+		}
+	}
+	return classes
+}
+
 func Summarize(s Snapshot) Overview {
+	return SummarizeClasses(s, AssetClasses([]Snapshot{s}))
+}
+
+func SummarizeClasses(s Snapshot, classes []string) Overview {
 	all := s.group("", "")
-	result := Overview{Batch: s.ID, Currency: "USD", At: s.At, TotalUSD: all.ValueUSD, Subtotal: all.Subtotal, Coverage: all.Coverage}
-	for _, w := range WalletNames {
+	result := Overview{Batch: s.ID, Currency: "USD", At: s.At, TotalUSD: all.ValueUSD, Subtotal: all.Subtotal, Coverage: all.Coverage,
+		Wallets: make([]Group, 0, len(s.Scopes())), Classes: make([]Group, 0, len(classes))}
+	for _, w := range s.Scopes() {
 		result.Wallets = append(result.Wallets, s.group(w, ""))
 	}
-	for _, c := range []string{"us_equity", "other"} {
+	for _, c := range classes {
 		result.Classes = append(result.Classes, s.group("", c))
 	}
 	for _, groups := range [][]Group{result.Wallets, result.Classes} {
@@ -145,13 +199,13 @@ func Summarize(s Snapshot) Overview {
 			}
 		}
 	}
-	result.Accounts = []AccountRow{{s.Account, result.TotalUSD, result.Wallets}}
+	result.Accounts = []AccountRow{{Account: s.Account, Total: result.TotalUSD, Wallets: result.Wallets, Provider: s.Provider}}
 	return result
 }
 
 func (i Item) MissingReason() string {
 	unit := " 单位"
-	if i.Class == "us_equity" {
+	if i.Class == "us_equity" || i.QuantityUnit == "share" || i.QuantityUnit == "shares" {
 		unit = " 股"
 	}
 	return i.Asset + " " + i.Quantity.String() + unit + "缺价"

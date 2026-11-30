@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { binanceDisplayPrecision } from "../../api/displayPrecision";
+import { displayPrecision } from "../../api/displayPrecision";
 import { RequestError } from "../../api/snapshots";
 import {
   AmountFormattersContext,
   fallbackAmounts,
+  OkxAmountFormattersContext,
 } from "../../shared/AmountFormattersContext";
 import { createAmountFormatters } from "../../shared/displayAmount";
 
@@ -12,13 +13,10 @@ const refreshInterval = 24 * 60 * 60_000;
 const retryInterval = 60_000;
 const requestTimeout = 10_000;
 
-export function WorkspaceAmountFormats({
-  children,
-  onUnauthorized,
-}: {
-  children: ReactNode;
-  onUnauthorized: () => void;
-}) {
+function useDisplayFormats(
+  provider: "binance" | "okx",
+  onUnauthorized: () => void,
+) {
   const [formats, setFormats] = useState(fallbackAmounts);
 
   useEffect(() => {
@@ -47,7 +45,7 @@ export function WorkspaceAmountFormats({
         AbortSignal.timeout(requestTimeout),
       ]);
       try {
-        const precision = await binanceDisplayPrecision(signal);
+        const precision = await displayPrecision(provider, signal);
         if (!signal.aborted) {
           setFormats(createAmountFormatters(precision));
           hasRules = true;
@@ -80,11 +78,24 @@ export function WorkspaceAmountFormats({
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [onUnauthorized]);
+  }, [provider, onUnauthorized]);
+  return formats;
+}
 
+export function WorkspaceAmountFormats({
+  children,
+  onUnauthorized,
+}: {
+  children: ReactNode;
+  onUnauthorized: () => void;
+}) {
+  const binanceFormats = useDisplayFormats("binance", onUnauthorized);
+  const okxFormats = useDisplayFormats("okx", onUnauthorized);
   return (
-    <AmountFormattersContext.Provider value={formats}>
-      {children}
+    <AmountFormattersContext.Provider value={binanceFormats}>
+      <OkxAmountFormattersContext.Provider value={okxFormats}>
+        {children}
+      </OkxAmountFormattersContext.Provider>
     </AmountFormattersContext.Provider>
   );
 }

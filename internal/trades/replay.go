@@ -75,6 +75,7 @@ type selection struct {
 	from, to                     time.Time
 }
 
+var errReplayUnsupported = errors.New("provider does not support trade replay")
 var errUnknownAccount = errors.New("account not found")
 var errTooManyEvents = errors.New("selected interval contains too many records")
 
@@ -83,12 +84,15 @@ const eventLimit = 5000
 func (s *Service) replay(ctx context.Context, p selection) (replay, error) {
 	r := replay{Assets: []assetOption{}, Orders: []order{}, Fills: []fill{}}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bifrost.accounts WHERE id=$1)`, p.account).Scan(&exists); err != nil {
+		var provider string
+		if err := tx.QueryRow(ctx, `SELECT provider FROM bifrost.accounts WHERE id=$1`, p.account).Scan(&provider); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errUnknownAccount
+			}
 			return err
 		}
-		if !exists {
-			return errUnknownAccount
+		if s.SupportsReplay != nil && !s.SupportsReplay(provider) {
+			return errReplayUnsupported
 		}
 		var reason *string
 		err := tx.QueryRow(ctx, `SELECT started_at,through_at,reason FROM bifrost.trade_coverage WHERE account_id=$1 AND wallet=$2`, p.account, p.wallet).

@@ -1,5 +1,3 @@
-export type Market = "spot" | "usdm";
-
 export type MarketRule = [
   base: string,
   quote: string,
@@ -10,5 +8,5 @@ export type MarketRule = [
 export interface DisplayPrecision {
   cashDigits: Record<string, number>;
   holdingQuotePreference: string[];
-  markets: Record<Market, Record<string, MarketRule>>;
+  markets: Record<string, Record<string, MarketRule>>;
 }

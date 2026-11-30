@@ -71,6 +71,25 @@ func TestSeededConfig(t *testing.T) {
 	}
 }
 
+func TestSeededOKXConfig(t *testing.T) {
+	store := testStore(t)
+	config, err := store.Config(t.Context(), "okx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (map[string]int{"USD": 2, "USDT": 2, "USDC": 2}); !reflect.DeepEqual(config.CashDigits, want) {
+		t.Fatalf("OKX cash digits = %v, want %v", config.CashDigits, want)
+	}
+	if want := []string{"USDT", "USDC", "USD", "BTC", "ETH"}; !reflect.DeepEqual(config.HoldingQuotePreference, want) {
+		t.Fatalf("OKX quote preference = %v, want %v", config.HoldingQuotePreference, want)
+	}
+	for _, market := range []string{"spot", "margin", "swap", "futures", "option"} {
+		if config.Markets[market] == nil {
+			t.Errorf("OKX market %s is missing a rules object", market)
+		}
+	}
+}
+
 func testStore(t *testing.T) Store {
 	t.Helper()
 	dsn := os.Getenv("BIFROST_TEST_DATABASE_URL")

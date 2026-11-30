@@ -9,7 +9,7 @@ const result = await build({
   format: "esm",
   write: false,
 });
-const { binanceDisplayPrecision } = await import(
+const { displayPrecision } = await import(
   "data:text/javascript;base64," +
     Buffer.from(result.outputFiles[0].text).toString("base64")
 );
@@ -33,7 +33,7 @@ test("precision fetch uses the authenticated same-origin session and bypasses th
     });
     return Response.json(precision);
   });
-  assert.deepEqual(await binanceDisplayPrecision(signal), precision);
+  assert.deepEqual(await displayPrecision("binance", signal), precision);
 });
 
 test("precision API rejects malformed cash, quote preferences and market tuples", async (t) => {
@@ -56,6 +56,27 @@ test("precision API rejects malformed cash, quote preferences and market tuples"
   t.mock.method(globalThis, "fetch", async () => Response.json(payload));
   for (const value of invalid) {
     payload = value;
-    await assert.rejects(binanceDisplayPrecision(signal), { name: "ZodError" });
+    await assert.rejects(displayPrecision("binance", signal), {
+      name: "ZodError",
+    });
   }
+});
+
+test("OKX precision accepts published product markets", async (t) => {
+  const signal = new AbortController().signal;
+  const okx = {
+    ...precision,
+    markets: {
+      spot: {},
+      swap: { "BTC-USDT-SWAP": ["BTC", "USDT", 1, 2] },
+      futures: {},
+      option: {},
+      margin: {},
+    },
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "/api/v1/display-precision?exchange=okx");
+    return Response.json(okx);
+  });
+  assert.deepEqual(await displayPrecision("okx", signal), okx);
 });
