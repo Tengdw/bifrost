@@ -142,10 +142,13 @@ func (c Collector) spot(ctx context.Context, r *Result) error {
 	if body.Balances == nil {
 		return fmt.Errorf("spot balances missing")
 	}
+	// 普通现货余额先参与双向核对，再从返回的持仓中排除忽略币。
+	defer func() {
+		r.Items = slices.DeleteFunc(r.Items, func(item holdings.Item) bool {
+			return slices.Contains(c.IgnoredAssets, item.Asset)
+		})
+	}()
 	for _, b := range *body.Balances {
-		if slices.Contains(c.IgnoredAssets, b.Asset) {
-			continue
-		}
 		q, e := add(b.Free, b.Locked)
 		if e != nil {
 			return e
@@ -153,7 +156,9 @@ func (c Collector) spot(ctx context.Context, r *Result) error {
 		if e = r.item("spot", b.Asset, b.Asset, "other", q); e != nil {
 			return e
 		}
-		r.Components[b.Asset] = map[string]string{"free": b.Free, "locked": b.Locked}
+		if !slices.Contains(c.IgnoredAssets, b.Asset) {
+			r.Components[b.Asset] = map[string]string{"free": b.Free, "locked": b.Locked}
+		}
 	}
 	c.reconcileSpotEarn(ctx, r)
 	return nil
@@ -180,10 +185,29 @@ func (p *positionID) UnmarshalJSON(raw []byte) error {
 
 type fundingRow struct{ Asset, Free, Locked, Freeze, Withdrawing string }
 
+// SKHYV 是 SK 海力士 ADR 发行时的临时代码，2026-07-13 起交易代码为 SKHY。
+func normalizeFundingEquity(rows []fundingRow) error {
+	seen := false
+	for i, row := range rows {
+		switch row.Asset {
+		case "EQ_SKHYV", "EQ_SKHY":
+			if seen {
+				return fmt.Errorf("ambiguous SKHY funding balance")
+			}
+			rows[i].Asset = "EQ_SKHY"
+			seen = true
+		}
+	}
+	return nil
+}
+
 func (c Collector) funding(ctx context.Context, r *Result) error {
 	var rows []fundingRow
 	if e := c.Client.Do(ctx, "POST", "/sapi/v1/asset/get-funding-asset", nil, &rows); e != nil {
 		return e
+	}
+	if err := normalizeFundingEquity(rows); err != nil {
+		return err
 	}
 	tokens := map[string]bool{}
 	for code, yes := range c.BStocks {
@@ -212,7 +236,11 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 	}
 	known := map[string]bool{}
 	for _, s := range directory.Symbols {
-		known[s.Symbol] = true
+		symbol := s.Symbol
+		if symbol == "SKHYV" {
+			symbol = "SKHY"
+		}
+		known[symbol] = true
 	}
 	stocks := map[string]string{}
 	found := false
@@ -224,6 +252,9 @@ func (c Collector) funding(ctx context.Context, r *Result) error {
 			break
 		}
 		found = true
+		if err := normalizeFundingEquity(*w.AssetBalances); err != nil {
+			return err
+		}
 		for _, a := range *w.AssetBalances {
 			if slices.Contains(c.IgnoredAssets, a.Asset) {
 				continue

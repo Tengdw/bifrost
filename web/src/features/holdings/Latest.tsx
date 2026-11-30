@@ -23,7 +23,9 @@ const balanceComponents = new Set([
   "redeemingAmt",
 ]);
 function displayEquitySymbols(text: string) {
-  return text.replace(/\bEQ_(?=[A-Z0-9])/g, "");
+  return text
+    .replace(/\bEQ_SKHYV\b/g, "SKHY")
+    .replace(/\bEQ_(?=[A-Z0-9])/g, "");
 }
 function compareUsdDescending(left: string | null, right: string | null) {
   if (left === right) return 0;

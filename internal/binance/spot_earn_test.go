@@ -150,3 +150,35 @@ func TestSpotSkipsEarnEvidenceForZeroLDQuantity(t *testing.T) {
 		t.Fatalf("spot = %+v, err = %v, calls = %v", r, err, f.calls)
 	}
 }
+
+func TestSpotReconcilesEarnUsingOnlyIgnoredOrdinaryBalance(t *testing.T) {
+	const ignored = `{"asset":"IGNORED","free":"2","locked":"1"}`
+	for _, tc := range []struct {
+		name          string
+		walletBalance string
+		match         bool
+	}{
+		{"matching", ignored, true},
+		{"mismatched", `{"asset":"IGNORED","free":"2","locked":"0"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Collector{IgnoredAssets: []string{"IGNORED"}, Client: fixture{
+				spotAccountPath:        `{"balances":[` + ignored + `,` + spotLDUSDT + `]}`,
+				walletDetailPath:       `[{"walletName":"Spot","assetBalances":[` + tc.walletBalance + `]},` + earnWallet + `]`,
+				flexPositionPath + "1": `{"rows":[` + flexUSDT + `],"total":1}`,
+			}}
+			r, err := c.Collect(context.Background(), "spot")
+			if err != nil || r.Complete != tc.match || r.Components["IGNORED"] != nil {
+				t.Fatalf("spot = %+v, err = %v", r, err)
+			}
+			shadow := r.Components["LDUSDT"]["earnShadowAsset"]
+			if tc.match {
+				if shadow != "USDT" || len(r.Items) != 0 || len(r.Reasons) != 0 {
+					t.Fatalf("confirmed shadow = %+v", r)
+				}
+			} else if shadow != "" || len(r.Items) != 1 || r.Items[0].Asset != "LDUSDT" || r.Items[0].Price != nil {
+				t.Fatalf("unconfirmed shadow = %+v", r)
+			}
+		})
+	}
+}

@@ -209,3 +209,25 @@ func TestFundingCloseUsesSnapshotTimeAcrossMarketClose(t *testing.T) {
 		t.Fatalf("closed batch: %+v, %v", r, err)
 	}
 }
+
+func TestFundingHynixFormerTicker(t *testing.T) {
+	at := time.Unix(1000, 0)
+	for _, ticker := range []string{"SKHY", "SKHYV"} {
+		t.Run(ticker, func(t *testing.T) {
+			c := Collector{Client: fixture{
+				"/sapi/v1/equity/market/tokenized-assets": `[]`,
+				"/sapi/v1/asset/get-funding-asset":        `[{"asset":"EQ_SKHY","free":"3","locked":"0","freeze":"0","withdrawing":"0"}]`,
+				"/sapi/v1/asset/wallet/balance":           `[{"walletName":"Funding","assetBalances":[{"asset":"EQ_SKHYV","free":"3","locked":"0","freeze":"0","withdrawing":"0"}]}]`,
+				"/sapi/v1/equity/market/exchangeInfo":     `{"symbols":[{"symbol":"` + ticker + `"}]}`,
+			}, Prices: FreezePrices(map[string]Quote{"us_equity:SKHY": {Price: d("10"), Source: "synthetic", PricedAt: at, MarketOpen: true}}, nil, nil), Now: func() time.Time { return at }}
+			r, err := c.Collect(context.Background(), "funding")
+			if err != nil || !r.Complete || len(r.Items) != 1 {
+				t.Fatalf("result = %+v, err = %v", r, err)
+			}
+			i := r.Items[0]
+			if i.Asset != "EQ_SKHY" || i.Symbol == nil || *i.Symbol != "SKHY" || i.Class != "us_equity" || i.Value() == nil || i.Value().String() != "30" {
+				t.Fatalf("holding = %+v", i)
+			}
+		})
+	}
+}
