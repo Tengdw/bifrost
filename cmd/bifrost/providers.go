@@ -25,7 +25,7 @@ type institution struct {
 	startReplay func(context.Context, *pgxpool.Pool, *accounts.Service) func(string, string)
 }
 
-func binanceInstitution(client *http.Client, synthetic bool, ignored []string, closes binance.EquityCloseSource) institution {
+func binanceInstitution(client *http.Client, synthetic bool, ignored []string, equityQuotes binance.EquityQuoteSource) institution {
 	var verifier accounts.Verifier = accounts.NewBinanceVerifier(client)
 	if synthetic {
 		verifier = exchange.Synthetic{}
@@ -38,7 +38,7 @@ func binanceInstitution(client *http.Client, synthetic bool, ignored []string, c
 			if synthetic {
 				reader = exchange.Synthetic{B: c.APIKey == "demo-b"}
 			}
-			collector := binance.Collector{Client: reader, Prices: prices, IgnoredAssets: ignored, EquityCloses: closes, SnapshotAt: current.BatchTime(ctx)}
+			collector := binance.Collector{Client: reader, Prices: prices, IgnoredAssets: ignored, EquityQuotes: equityQuotes, SnapshotAt: current.BatchTime(ctx)}
 			return collector.Collect(ctx, scope)
 		},
 		startReplay: func(ctx context.Context, pool *pgxpool.Pool, service *accounts.Service) func(string, string) {

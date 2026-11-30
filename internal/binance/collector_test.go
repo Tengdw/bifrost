@@ -210,6 +210,43 @@ func TestFundingCloseUsesSnapshotTimeAcrossMarketClose(t *testing.T) {
 	}
 }
 
+type equityQuoteFunc func(context.Context, string, time.Time) (Quote, bool)
+
+func (f equityQuoteFunc) Quote(ctx context.Context, symbol string, at time.Time) (Quote, bool) {
+	return f(ctx, symbol, at)
+}
+
+func TestFundingMarketDataUsesBatchTime(t *testing.T) {
+	snapshot := time.Date(2026, 11, 27, 17, 59, 0, 0, time.UTC)
+	observed := snapshot.Add(61 * time.Second)
+	c := Collector{Client: fixture{
+		"/sapi/v1/equity/market/tokenized-assets": "[]",
+		"/sapi/v1/asset/get-funding-asset":        `[{"asset":"USD","free":"800","locked":"0","freeze":"0","withdrawing":"0"}]`,
+		"/sapi/v1/asset/wallet/balance":           `[{"walletName":"Funding","assetBalances":[{"asset":"EQ_MU","free":"2","locked":"0","freeze":"0","withdrawing":"0"}]}]`,
+		"/sapi/v1/equity/market/exchangeInfo":     `{"symbols":[{"symbol":"MU"}]}`,
+	}, Now: func() time.Time { return observed }, SnapshotAt: snapshot}
+	c.EquityQuotes = equityQuoteFunc(func(_ context.Context, symbol string, at time.Time) (Quote, bool) {
+		if symbol != "MU" || !at.Equal(snapshot) {
+			t.Fatalf("unexpected quote lookup %s at %s", symbol, at)
+		}
+		return Quote{Price: d("101.25"), PricedAt: snapshot, Source: "longbridge-intraday-minute-close",
+			Path: "MU/USD", MarketOpen: true, TradingDay: "2026-11-27"}, true
+	})
+	r, err := c.Collect(t.Context(), "funding")
+	q := r.Quotes["EQ_MU"]
+	if err != nil || !r.Complete || !r.ObservedAt.Equal(observed) || len(r.Items) != 2 ||
+		q.Source != "longbridge-intraday-minute-close" || q.VerifiedClose || !q.PricedAt.Equal(snapshot) {
+		t.Fatalf("intraday batch: %+v, %v", r, err)
+	}
+	for _, item := range r.Items {
+		if item.Key == "EQ_MU" {
+			if value := item.Value(); value == nil || value.String() != "202.5" {
+				t.Fatalf("unexpected holding value: %+v", item)
+			}
+		}
+	}
+}
+
 func TestFundingHynixFormerTicker(t *testing.T) {
 	at := time.Unix(1000, 0)
 	for _, ticker := range []string{"SKHY", "SKHYV"} {

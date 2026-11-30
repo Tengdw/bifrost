@@ -10,10 +10,16 @@ const brokerId = "00000000-0000-4000-8000-000000000002";
 const otherBrokerId = "00000000-0000-4000-8000-000000000003";
 const batchA = "00000000-0000-4000-8000-000000000010";
 const batchB = "00000000-0000-4000-8000-000000000011";
+const batchMissingPrice = "00000000-0000-4000-8000-000000000012";
 const coverage = { quality: "complete", reasons: [] };
+const priceGap = {
+  quality: "partial",
+  reasons: ["MU 缺价", "第二券商账号未观察"],
+};
 const prices = {
   [batchA]: { total: "1000", observedAt: today + "T05:30:00Z" },
   [batchB]: { total: "1100", observedAt: today + "T05:45:00Z" },
+  [batchMissingPrice]: { total: null, observedAt: today + "T06:00:00Z" },
 };
 const brokerSymbols = [
   {
@@ -94,17 +100,22 @@ try {
         return route.fulfill({ status: 404, json: { code: "no_snapshot" } });
       const { total, observedAt } = prices[latest];
       const missing = { quality: "partial", reasons: ["usdm 未观察"] };
+      const missingPrice = latest === batchMissingPrice;
+      const subtotal = missingPrice ? "955" : total;
+      const brokerageAllocation = missingPrice
+        ? { ...brokerage, share: null }
+        : brokerage;
       return route.fulfill({
         json: {
           batchId: latest,
           asOf: today + "T05:00:00Z",
           observedAt,
           totalUsd: omitPositionScope ? null : total,
-          pricedSubtotalUsd: total,
-          allocation: [{ ...brokerage, wallet: "brokerage" }],
+          pricedSubtotalUsd: subtotal,
+          allocation: [{ ...brokerageAllocation, wallet: "brokerage" }],
           assetClassAllocation: [
-            { ...brokerage, assetClass: "equity" },
-            { ...brokerage, assetClass: "other" },
+            { ...brokerageAllocation, assetClass: "equity" },
+            { ...brokerageAllocation, assetClass: "other" },
           ],
           accountRows: [
             {
@@ -131,7 +142,7 @@ try {
             {
               symbol: "USDT",
               assetClass: "other",
-              valueUsd: "870",
+              valueUsd: missingPrice ? "870" : String(Number(total) - 185),
               share: "0.87",
               coverage,
             },
@@ -164,8 +175,29 @@ try {
               coverage,
             },
             ...brokerSymbols,
-          ],
-          coverage: omitPositionScope ? missing : coverage,
+          ].map((symbol) => {
+            const pricedSubtotalUsd =
+              missingPrice && symbol.assetClass === "us_equity"
+                ? null
+                : symbol.valueUsd;
+            const pricedShare =
+              pricedSubtotalUsd === null
+                ? null
+                : String(Number(pricedSubtotalUsd) / Number(subtotal));
+            return {
+              ...symbol,
+              valueUsd: missingPrice ? null : pricedSubtotalUsd,
+              share: missingPrice ? null : pricedShare,
+              pricedSubtotalUsd,
+              pricedShare,
+              coverage: missingPrice ? priceGap : coverage,
+            };
+          }),
+          coverage: omitPositionScope
+            ? missing
+            : missingPrice
+              ? priceGap
+              : coverage,
         },
       });
     }
@@ -182,6 +214,8 @@ try {
         current?.total ?? null,
         current?.observedAt ?? null,
       );
+      if (current?.total != null)
+        point.assetChangeUsd = String(Number(current.total) - 900);
       const days = [day(yesterday, "900"), point];
       if (history[1] === "performance")
         return route.fulfill({
@@ -334,6 +368,13 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await focusedHistory;
   await equity.getByText("$1,000.00", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "每日资产变化", exact: true }).click();
+  const changeChart = page.getByRole("group", {
+    name: "每日资产变化，最近 30 天",
+  });
+  await changeChart.press("End");
+  assert.match(await changeChart.getByRole("status").innerText(), /100\.00/);
+  await page.getByRole("button", { name: "资产走势", exact: true }).click();
   const legend = page.getByRole("list", { name: "分组金额与占比" });
   await legend.getByText("MU（美股）", { exact: true }).waitFor();
   await legend.getByText("MU（其他资产）", { exact: true }).waitFor();
@@ -347,6 +388,7 @@ try {
   );
   await other.click();
   await legend.getByText("BNB", { exact: true }).waitFor();
+  await other.click();
 
   const accountScope = page.getByRole("combobox", { name: "账户范围" });
   const brokerHistory = waitForHistory(batchA, [brokerId, otherBrokerId]);
@@ -376,6 +418,49 @@ try {
   await current.getByText("2026-11-16 13:45:00", { exact: true }).waitFor();
   await current.getByText("$1,100.00", { exact: true }).waitFor();
   await current.getByRole("button", { name: "Close" }).click();
+
+  latest = batchMissingPrice;
+  const missingPriceHistory = waitForHistory(batchMissingPrice);
+  await page.clock.fastForward(15 * 60_000);
+  await missingPriceHistory;
+  await equity.getByRole("heading", { name: "已估值持仓合计" }).waitFor();
+  await equity.getByText("$955.00", { exact: true }).waitFor();
+  await page
+    .getByText("按已估值范围 · 本批小计 $955.00", { exact: true })
+    .waitFor();
+  const pricedChart = page.getByRole("img", { name: "按标的的已估值范围占比" });
+  await pricedChart.locator("svg path").first().waitFor();
+  const legendRow = (name) =>
+    legend.getByRole("listitem").filter({
+      has: page.getByText(name, { exact: true }),
+    });
+  assert.deepEqual(await legendRow("USDT").locator("b, em").allTextContents(), [
+    "$870.00",
+    "91.10%",
+  ]);
+  assert.deepEqual(
+    await legendRow("MU（美股）").locator("b, em").allTextContents(),
+    ["—", "—"],
+  );
+  const otherRow = other.locator("..");
+  assert.equal(await other.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(
+    await otherRow.locator(":scope > b, :scope > em").allTextContents(),
+    ["$9.00", "0.94%"],
+  );
+  await other.press("Enter");
+  const smallGroup = otherRow.getByRole("list");
+  await smallGroup.getByText("BNB", { exact: true }).waitFor();
+  assert.deepEqual(await smallGroup.locator("b, em").allTextContents(), [
+    "$9.00",
+    "0.94%",
+  ]);
+  await page.getByText("按钱包", { exact: true }).click();
+  assert.equal(await other.count(), 0);
+  assert.equal(await pricedChart.count(), 0);
+  await page.getByText("占比待完整估值", { exact: true }).waitFor();
+  await legend.getByText("$55.00", { exact: true }).waitFor();
+  await legend.getByText("—", { exact: true }).waitFor();
 
   latest = "running";
   await page.clock.runFor(1100);
@@ -426,7 +511,7 @@ try {
     .getByText("本批未确认合约仓位，请核对钱包状态", { exact: true })
     .waitFor();
   console.log(
-    "Dashboard polling, institution history, broker identities, holding categories and position coverage passed.",
+    "Dashboard polling, institution history, allocation with missing prices, broker identities, holding categories and position coverage passed.",
   );
 } finally {
   await browser.close();

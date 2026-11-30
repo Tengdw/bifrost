@@ -48,6 +48,11 @@ export interface AllocationGroup {
   coverage: Coverage;
 }
 
+export interface SymbolGroup extends AllocationGroup {
+  pricedSubtotalUsd: Amount;
+  pricedShare: Amount;
+}
+
 export interface SymbolAllocation {
   symbol: string;
   assetClass: string;
@@ -56,10 +61,12 @@ export interface SymbolAllocation {
   instrumentId?: string;
   valueUsd: Amount;
   share: Amount;
+  pricedSubtotalUsd: Amount;
+  pricedShare: Amount;
   coverage: Coverage;
 }
 
-export function symbolGroups(entries: SymbolAllocation[]): AllocationGroup[] {
+export function symbolGroups(entries: SymbolAllocation[]): SymbolGroup[] {
   const symbols = new Map<string, SymbolAllocation[]>();
   for (const entry of entries) {
     const group = symbols.get(entry.symbol);
@@ -76,6 +83,8 @@ export function symbolGroups(entries: SymbolAllocation[]): AllocationGroup[] {
       instrumentId,
       valueUsd,
       share,
+      pricedSubtotalUsd,
+      pricedShare,
       coverage,
     } = entry;
     const group = symbols.get(symbol) ?? [];
@@ -99,6 +108,8 @@ export function symbolGroups(entries: SymbolAllocation[]): AllocationGroup[] {
       name: group.length > 1 ? symbol + "（" + detail + "）" : symbol,
       valueUsd,
       share,
+      pricedSubtotalUsd,
+      pricedShare,
       coverage,
     };
   });
@@ -117,7 +128,7 @@ export interface Overview {
   pricedSubtotalUsd: Amount;
   coverage: Coverage;
   wallets: AllocationGroup[];
-  symbols: AllocationGroup[];
+  symbols: SymbolGroup[];
   accounts: AllocationAccount[];
 }
 

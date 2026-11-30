@@ -138,8 +138,17 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if latestBatch.ID == tasks[0].Batch || latestBatch.Overview().TotalUSD != nil {
+	latest := latestBatch.Overview()
+	if latestBatch.ID == tasks[0].Batch || latest.TotalUSD != nil {
 		t.Fatal("latest combined query fell back to old coverage")
+	}
+	if len(latest.Symbols) != 1 {
+		t.Fatalf("unexpected symbols in partial account selection: %+v", latest.Symbols)
+	}
+	usd := latest.Symbols[0]
+	if usd.ValueUSD != nil || usd.Share != nil || usd.PricedSubtotalUSD == nil || usd.PricedSubtotalUSD.String() != "100" ||
+		usd.PricedShare == nil || usd.PricedShare.String() != "1" {
+		t.Fatalf("partial account selection lost known USD or included old USD: %+v", usd)
 	}
 
 	// 模拟翻页后失败时，先前读到的行必须丢弃；旧成功观察另列，金额不混入。

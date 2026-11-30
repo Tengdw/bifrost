@@ -63,8 +63,14 @@ func TestPersistedOverview(t *testing.T) {
 	}
 	cash, stock := symbols[0].(map[string]any), symbols[1].(map[string]any)
 	if cash["symbol"] != "USD" || cash["valueUsd"] != "800" || cash["share"] != nil ||
+		cash["pricedSubtotalUsd"] != "800" || cash["pricedShare"] != "1" ||
 		stock["symbol"] != "MU" || stock["assetClass"] != "us_equity" || stock["valueUsd"] != nil {
 		t.Fatal(symbols)
+	}
+	for _, key := range []string{"pricedSubtotalUsd", "pricedShare"} {
+		if value, exists := stock[key]; !exists || value != nil {
+			t.Fatalf("missing price should yield null %s: %v", key, stock)
+		}
 	}
 	for _, tc := range []struct {
 		batch string

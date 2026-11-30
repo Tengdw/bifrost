@@ -20,20 +20,24 @@ var newYorkLocation = sync.OnceValues(func() (*time.Location, error) {
 	return time.LoadLocation("America/New_York")
 })
 
-// Client 使用长桥 OpenAPI 查询美股交易日历和常规时段日 K。
+// Client 使用长桥 OpenAPI 查询美股交易日历和行情。
 type Client struct {
 	mu     sync.Mutex
 	config *config.Config
-	quotes *quote.QuoteContext
+	quotes *quoteAPI
+}
+
+type quoteAPI struct {
+	*quote.QuoteContext
+	http *lbhttp.Client
 }
 
 // NewClient 保存显式提供的凭据，首次查询时初始化 SDK。
 func NewClient(appKey, appSecret, accessToken string) *Client {
 	return &Client{config: &config.Config{
-		AppKey:         appKey,
-		AppSecret:      appSecret,
-		AccessToken:    accessToken,
-		QuoteTransport: string(quote.TransportHTTP),
+		AppKey:      appKey,
+		AppSecret:   appSecret,
+		AccessToken: accessToken,
 	}}
 }
 
@@ -51,7 +55,7 @@ func (c *Client) Close() {
 	c.config = nil
 }
 
-func (c *Client) quoteContext(ctx context.Context) (*quote.QuoteContext, error) {
+func (c *Client) quoteContext(ctx context.Context) (*quoteAPI, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -76,12 +80,16 @@ func (c *Client) quoteContext(ctx context.Context) (*quote.QuoteContext, error) 
 			},
 		}
 	}
-	quotes, err := quote.NewFromCfg(c.config)
+	httpClient, err := lbhttp.NewFromCfg(c.config)
+	if err != nil {
+		return nil, errors.New("initialize longbridge HTTP client")
+	}
+	quotes, err := quote.New(quote.WithHttpClient(httpClient), quote.WithTransport(quote.TransportHTTP))
 	if err != nil {
 		return nil, errors.New("initialize longbridge quote SDK")
 	}
-	c.quotes = quotes
-	return quotes, nil
+	c.quotes = &quoteAPI{QuoteContext: quotes, http: httpClient}
+	return c.quotes, nil
 }
 
 // TradingDays 查询 start 到 end（含）在纽约时区的美股交易日，值表示是否半日市。

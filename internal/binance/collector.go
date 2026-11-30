@@ -23,8 +23,13 @@ type EquityCloseSource interface {
 	CloseQuote(context.Context, string, time.Time) (Quote, bool)
 }
 
+type EquityQuoteSource interface {
+	Quote(context.Context, string, time.Time) (Quote, bool)
+}
+
 type Collector struct {
 	EquityCloses  EquityCloseSource
+	EquityQuotes  EquityQuoteSource
 	SnapshotAt    time.Time
 	IgnoredAssets []string
 	Client        Requester
@@ -473,6 +478,14 @@ func (c Collector) futures(ctx context.Context, r *observation) error {
 
 // equityQuote 要求已验证的市场日历；目录 tradability 不代表现在正在交易。
 func (c Collector) equityQuote(ctx context.Context, symbol string, at time.Time) (Quote, bool) {
+	if c.EquityQuotes != nil && c.MarketOpen == nil {
+		// 钱包请求可能排队跨过开盘或收盘，整批按快照时点选择长桥行情。
+		snapshotAt := at
+		if !c.SnapshotAt.IsZero() && c.SnapshotAt.Before(snapshotAt) {
+			snapshotAt = c.SnapshotAt
+		}
+		return c.EquityQuotes.Quote(ctx, symbol, snapshotAt)
+	}
 	open := false
 	if c.MarketOpen != nil {
 		var err error

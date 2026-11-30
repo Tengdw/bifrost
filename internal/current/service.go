@@ -549,7 +549,7 @@ func (b Batch) Overview() holdings.LatestOverview {
 			o.Coverage.Reasons = append(o.Coverage.Reasons, r.Account+" "+r.Wallet+" "+r.Reason)
 		}
 	}
-	result := holdings.LatestOverview{Overview: o, Symbols: holdings.Symbols(snapshots, o.TotalUSD, b.At)}
+	result := holdings.LatestOverview{Overview: o, Symbols: holdings.Symbols(snapshots, o.TotalUSD, o.Subtotal, b.At)}
 	if !latestUsable.IsZero() {
 		result.ObservedAt = &latestUsable
 	}

@@ -139,6 +139,17 @@ function completeSum(values: (number | null)[]) {
   return known.length === values.length ? sum(known) : null;
 }
 
+function pricedSum(values: (number | null)[]) {
+  const known = values.filter((value) => value !== null);
+  return known.length ? sum(known) : null;
+}
+
+function share(value: number | null, total: number | null) {
+  return value !== null && total !== null && total > 0
+    ? String(value / total)
+    : null;
+}
+
 function coverage(reasons: string[]): Coverage {
   return {
     quality: reasons.length === 0 ? "complete" : "partial",
@@ -153,21 +164,17 @@ function priceCoverage(cents: number | null) {
 function allocation(
   names: Record<string, string>,
   items: Position[],
-  dimension: "wallet" | "symbol",
   total: number | null,
 ): AllocationGroup[] {
   return Object.entries(names).map(([key, name]) => {
     const value = completeSum(
-      items.filter((item) => item[dimension] === key).map(({ cents }) => cents),
+      items.filter((item) => item.wallet === key).map(({ cents }) => cents),
     );
     return {
       key,
       name,
       valueUsd: amount(value),
-      share:
-        total !== null && total > 0 && value !== null
-          ? String(value / total)
-          : null,
+      share: share(value, total),
       coverage: priceCoverage(value),
     };
   });
@@ -188,47 +195,50 @@ function overviewFor(indices: number[], scenario: PreviewScenario): Overview {
       row: {
         ...accounts[index],
         totalUsd: amount(total),
-        wallets: allocation(
-          walletNames(fixtures[index].scopes),
-          items,
-          "wallet",
-          total,
-        ),
+        wallets: allocation(walletNames(fixtures[index].scopes), items, total),
       },
     };
   });
   const items = byAccount.flatMap((account) => account.items);
   const values = items.map(({ cents }) => cents);
   const total = completeSum(values);
+  const subtotal = total ?? pricedSum(values);
+  const bySymbol = new Map<string, (number | null)[]>();
+  for (const { symbol, cents } of items) {
+    const values = bySymbol.get(symbol);
+    if (values) values.push(cents);
+    else bySymbol.set(symbol, [cents]);
+  }
   return {
     observedAt,
     totalUsd: amount(total),
-    pricedSubtotalUsd: amount(sum(values.filter((value) => value !== null))),
+    pricedSubtotalUsd: amount(subtotal),
     coverage: priceCoverage(total),
     wallets: allocation(
       walletNames(indices.flatMap((index) => fixtures[index].scopes)),
       items,
-      "wallet",
       total,
     ),
     symbols: symbolGroups(
-      allocation(
-        Object.fromEntries(items.map(({ symbol }) => [symbol, symbol])),
-        items,
-        "symbol",
-        total,
-      )
+      [...bySymbol]
+        .map(([symbol, values]) => ({
+          symbol,
+          value: completeSum(values),
+          priced: pricedSum(values),
+        }))
         .sort((left, right) => {
-          if (left.valueUsd === null) return right.valueUsd === null ? 0 : 1;
-          if (right.valueUsd === null) return -1;
-          return Number(right.valueUsd) - Number(left.valueUsd);
+          if (left.priced === null) return right.priced === null ? 0 : 1;
+          if (right.priced === null) return -1;
+          return right.priced - left.priced;
         })
-        .map(({ key, valueUsd, share, coverage }) => ({
-          symbol: key,
-          assetClass: key === "MU" ? "us_equity" : "other",
-          valueUsd,
-          share,
-          coverage,
+        .map(({ symbol, value, priced }) => ({
+          symbol,
+          assetClass: symbol === "MU" ? "us_equity" : "other",
+          valueUsd: amount(value),
+          share: share(value, total),
+          pricedSubtotalUsd: amount(priced),
+          pricedShare: share(priced, subtotal),
+          coverage: priceCoverage(value),
         })),
     ),
     accounts: byAccount.map(({ row }) => row),

@@ -72,7 +72,7 @@ func serveOverview(w http.ResponseWriter, r *http.Request, store postgres.Store)
 		write(w, 200, holdings.LatestOverview{
 			Overview:   overview,
 			ObservedAt: &snap.At,
-			Symbols:    holdings.Symbols([]holdings.Snapshot{snap}, overview.TotalUSD, snap.At),
+			Symbols:    holdings.Symbols([]holdings.Snapshot{snap}, overview.TotalUSD, overview.Subtotal, snap.At),
 		})
 	}
 }

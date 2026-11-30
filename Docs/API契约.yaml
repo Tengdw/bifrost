@@ -384,6 +384,7 @@ paths:
         资金钱包 valueUsd=null、pricedSubtotalUsd="800"；其他钱包 valueUsd="0"。
         按类别看，other 的 valueUsd="800"，us_equity 的 valueUsd=null，持仓明细仍保留 2 股。
         此时组合 totalUsd=null、pricedSubtotalUsd="800"，两种分组均不显示占比。
+        basis=latest 的 symbols 另提供同批已估值范围份额。此例中 USD 的 pricedSubtotalUsd="800"、pricedShare="1"，缺价美股两项均为 null。
   "/performance":
     get:
       operationId: getPerformance
@@ -1105,18 +1106,28 @@ components:
           - {type: 'null'}
         symbols:
           type: array
-          description: 最新批次按标的聚合的 USD 估值，份额以组合完整权益为分母。
+          description: 最新批次按标的身份跨账号及钱包聚合的 USD 估值。缺失账号、钱包和价格保留为覆盖缺口，已估值部分仍返回金额及对应份额。
           items:
             type: object
-            required: [symbol, assetClass, valueUsd, share, coverage]
+            required: [symbol, assetClass, valueUsd, share, pricedSubtotalUsd, pricedShare, coverage]
             properties:
               symbol: {type: string}
               identity: {type: string, description: 用于分组的标的身份}
               market: {type: string}
               instrumentId: {type: string}
               assetClass: {"$ref": "#/components/schemas/AssetClass"}
-              valueUsd: {"$ref": "#/components/schemas/NullableDecimal"}
-              share: {"$ref": "#/components/schemas/NullableDecimal"}
+              valueUsd:
+                "$ref": "#/components/schemas/NullableDecimal"
+                description: 标的完整金额。存在同标的缺价、或所选账号和钱包未全部观察时为 null。
+              share:
+                "$ref": "#/components/schemas/NullableDecimal"
+                description: 以完整组合权益 totalUsd 为分母的份额，完整组合权益未知时为 null。
+              pricedSubtotalUsd:
+                "$ref": "#/components/schemas/NullableDecimal"
+                description: 同批本标的已估值持仓的 USD 小计。即使 valueUsd 为 null 也可返回；没有可估值持仓时为 null。
+              pricedShare:
+                "$ref": "#/components/schemas/NullableDecimal"
+                description: 标的 pricedSubtotalUsd 除以同一响应的组合 pricedSubtotalUsd。标的无小计、分母为空或非正、或估值包含负持仓金额时为 null。
               coverage: {"$ref": "#/components/schemas/Coverage"}
         staleWallets:
           type: array

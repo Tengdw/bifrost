@@ -62,7 +62,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		if err := pool.QueryRow(ctx, "SELECT ignored_assets FROM bifrost.precision_configs WHERE exchange='binance'").Scan(&ignoredAssets); err != nil {
 			return nil, fmt.Errorf("load ignored Binance assets: %w", err)
 		}
-		var equityCloses binance.EquityCloseSource
+		var equityQuotes binance.EquityQuoteSource
 		if mode == "readonly" {
 			credentials, err := longbridgeCredentials()
 			if err != nil {
@@ -71,11 +71,11 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			if credentials.AppKey != "" {
 				quotes := longbridge.NewClient(credentials.AppKey, credentials.AppSecret, credentials.AccessToken)
 				context.AfterFunc(ctx, quotes.Close)
-				equityCloses = longbridge.NewProvider(quotes)
+				equityQuotes = longbridge.NewProvider(quotes)
 			}
 		}
 		institutions := []institution{
-			binanceInstitution(client, mode == "synthetic", ignoredAssets, equityCloses),
+			binanceInstitution(client, mode == "synthetic", ignoredAssets, equityQuotes),
 			okxInstitution(client, mode == "synthetic"),
 		}
 		registry, a, err := registerInstitutions(pool, key, institutions)

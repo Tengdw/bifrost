@@ -1,18 +1,41 @@
-import type { AllocationGroup } from "./model";
-import { compareDecimal, sumDecimals } from "../../shared/decimal";
+import type { AllocationGroup, Overview } from "./model";
+import {
+  compareDecimal,
+  multiplyDecimals,
+  sumDecimals,
+} from "../../shared/decimal";
 
-export function symbolAllocation(symbols: AllocationGroup[]) {
+const smallShareLimit = "0.01";
+
+export function symbolAllocation(
+  overview: Pick<Overview, "symbols" | "totalUsd" | "pricedSubtotalUsd"> | null,
+) {
+  const pricedOnly = overview?.totalUsd === null;
+  const basisUsd = pricedOnly ? overview.pricedSubtotalUsd : overview?.totalUsd;
+  // 份额经 Go 除法舍入，折叠阈值直接比较同一估值范围的十进制金额。
+  const smallValueLimit =
+    basisUsd != null && compareDecimal(basisUsd, "0") > 0
+      ? multiplyDecimals(basisUsd, smallShareLimit)
+      : null;
   const groups: AllocationGroup[] = [];
   const small: AllocationGroup[] = [];
   const shares: string[] = [];
   const values: string[] = [];
-  for (const group of symbols) {
+  for (const symbol of overview?.symbols ?? []) {
+    const group = pricedOnly
+      ? {
+          ...symbol,
+          valueUsd: symbol.pricedSubtotalUsd,
+          share: symbol.pricedShare,
+        }
+      : symbol;
     const { share, valueUsd } = group;
     if (
-      share !== null &&
       valueUsd !== null &&
-      compareDecimal(share, "0") >= 0 &&
-      compareDecimal(share, "0.01") < 0
+      share !== null &&
+      smallValueLimit !== null &&
+      compareDecimal(valueUsd, "0") >= 0 &&
+      compareDecimal(valueUsd, smallValueLimit) < 0
     ) {
       small.push(group);
       shares.push(share);
@@ -27,8 +50,20 @@ export function symbolAllocation(symbols: AllocationGroup[]) {
         name: "其他",
         valueUsd: sumDecimals(values),
         share: sumDecimals(shares),
-        coverage: { quality: "complete", reasons: [] },
+        coverage: {
+          quality: small.some(({ coverage }) => coverage.quality !== "complete")
+            ? "partial"
+            : "complete",
+          reasons: [
+            ...new Set(small.flatMap(({ coverage }) => coverage.reasons)),
+          ],
+        },
       }
     : null;
-  return { groups: other ? [...groups, other] : groups, other, small };
+  return {
+    groups: other ? [...groups, other] : groups,
+    other,
+    small,
+    pricedOnly,
+  };
 }

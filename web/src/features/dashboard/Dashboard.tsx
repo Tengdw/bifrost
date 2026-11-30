@@ -103,10 +103,14 @@ export function Dashboard({
   const { usdAmount, usd, signedAmount, signedUsd } = useDashboardAmounts();
   const metrics = [
     { label: "资产走势", key: "closingUsd", format: usd },
+    { label: "每日资产变化", key: "assetChangeUsd", format: signedAmount },
     { label: "每日收益额", key: "pnlUsd", format: signedAmount },
     { label: "每日收益率", key: "returnRate", format: percent },
   ] as const;
   const { account, range, month } = selection;
+  const partialEquity =
+    overview?.totalUsd === null && overview.pricedSubtotalUsd !== null;
+  const missingPeriodFlows = performance?.netFlowUsd === null;
   const maxMonth = latestDate.slice(0, 7);
   const [metric, setMetric] = useState(0);
   const [calendarMode, setCalendarMode] = useState<"每日盈亏" | "资产变化">(
@@ -160,11 +164,15 @@ export function Dashboard({
     const detail =
       value !== null
         ? view.format(value)
-        : metric === 0
+        : view.key === "closingUsd"
           ? inProgress
             ? "暂无今日权益"
             : "暂无日终权益"
-          : (missingDailyReturn(row, inProgress) ?? "暂无可靠收益数据");
+          : view.key === "assetChangeUsd"
+            ? (missingEquity(row, inProgress) ??
+              row.returnMissingReason ??
+              "缺少可比权益")
+            : (missingDailyReturn(row, inProgress) ?? "暂无可靠收益数据");
     const status = inProgress
       ? " · 进行中" +
         (row.observedAt ? " · " + displayTime(row.observedAt) : "")
@@ -209,7 +217,7 @@ export function Dashboard({
         color: ledgerColors.muted,
         fontSize: 10,
         formatter: (value: number) =>
-          metric === 2
+          view.key === "returnRate"
             ? percent(String(value), 1, false)
             : usdAmount(String(value)),
       },
@@ -221,6 +229,7 @@ export function Dashboard({
         connectNulls: false,
         data: values.map((value) => (value === null ? null : Number(value))),
         symbolSize: 5,
+        showAllSymbol: true,
         showSymbol:
           values.length === 1 || values.some((value) => value === null),
         lineStyle: { width: 2.8 },
@@ -243,23 +252,30 @@ export function Dashboard({
     ],
   };
 
-  const symbols = symbolAllocation(overview?.symbols ?? []);
-  const groups =
-    allocationMode === "按钱包" ? (overview?.wallets ?? []) : symbols.groups;
+  const symbols = symbolAllocation(overview);
+  const bySymbol = allocationMode === "按标的";
+  const groups = bySymbol ? symbols.groups : (overview?.wallets ?? []);
+  const pricedDistribution = bySymbol && symbols.pricedOnly;
   const accountScopes = orderedScopes(
     overview?.accounts.flatMap((row) => row.wallets.map(({ key }) => key)) ??
       [],
   );
-  const hasNegativeShare = groups.some(
-    ({ share }) => numberClass(share) === "negative",
+  const hasNegativeGroup = groups.some(
+    ({ share, valueUsd }) =>
+      numberClass(share) === "negative" || numberClass(valueUsd) === "negative",
+  );
+  const chartGroups = groups.flatMap((group, index) =>
+    group.share === null
+      ? []
+      : [{ group, share: group.share, color: tones[index % tones.length] }],
   );
   const hasDistribution =
-    groups.every(({ share }) => share !== null) &&
-    !hasNegativeShare &&
-    groups.some(({ share }) => numberClass(share) === "positive");
-  const allocationEmpty = hasNegativeShare
+    (pricedDistribution || chartGroups.length === groups.length) &&
+    !hasNegativeGroup &&
+    chartGroups.some(({ share }) => numberClass(share) === "positive");
+  const allocationEmpty = hasNegativeGroup
     ? "含负值，见分组明细"
-    : overview?.totalUsd === null
+    : !pricedDistribution && overview?.totalUsd === null
       ? "占比待完整估值"
       : "暂无可绘制占比";
   const donut: ChartOption = {
@@ -269,15 +285,15 @@ export function Dashboard({
       confine: true,
       formatter: (params) => {
         const entry =
-          groups[
+          chartGroups[
             Array.isArray(params) ? params[0].dataIndex : params.dataIndex
           ];
         return entry
-          ? entry.name +
+          ? entry.group.name +
               "\n" +
-              usd(entry.valueUsd) +
+              usd(entry.group.valueUsd) +
               " · " +
-              percent(entry.share, 1, false)
+              percent(entry.share, 2, false)
           : "";
       },
     },
@@ -291,11 +307,11 @@ export function Dashboard({
           borderColor: ledgerColors.surface,
           borderRadius: 4,
         },
-        data: groups.map((group, index) => ({
+        data: chartGroups.map(({ group, share, color }) => ({
           id: group.key,
           name: group.name,
-          value: group.share === null ? undefined : Number(group.share),
-          itemStyle: { color: tones[index % tones.length] },
+          value: Number(share),
+          itemStyle: { color },
         })),
       },
     ],
@@ -364,7 +380,7 @@ export function Dashboard({
         {notices}
         <section className="hero" aria-label="最新采集摘要">
           <div className="hero-equity">
-            <h2>最新权益</h2>
+            <h2>{partialEquity ? "已估值持仓合计" : "最新权益"}</h2>
             {overview?.observedAt && (
               <p className="stamp">
                 观察时间{" "}
@@ -373,18 +389,16 @@ export function Dashboard({
                 </time>
               </p>
             )}
-            <strong className="worth">{usd(overview?.totalUsd ?? null)}</strong>
+            <strong className="worth">
+              {usd(overview?.totalUsd ?? overview?.pricedSubtotalUsd ?? null)}
+            </strong>
             {overview?.totalUsd === null && (
-              <>
-                {overview.pricedSubtotalUsd !== null && (
-                  <p className="hero-subtotal">
-                    已估值小计 {usd(overview.pricedSubtotalUsd)}
-                  </p>
-                )}
-                <p className="hero-reason">
-                  {overview.observedAt ? "暂无完整估值" : "暂无成功观察"}
-                </p>
-              </>
+              <p className="hero-reason">
+                {overview.observedAt
+                  ? [...new Set(overview.coverage.reasons)].join("；") ||
+                    "暂无完整估值"
+                  : "暂无成功观察"}
+              </p>
             )}
             {overviewMissing && <p className="hero-reason">暂无采集快照</p>}
           </div>
@@ -397,7 +411,9 @@ export function Dashboard({
                 format={signedUsd}
                 missing={
                   today
-                    ? (missingEquity(today, true) ?? "暂无当日资产变化")
+                    ? (missingEquity(today, true) ??
+                      today.returnMissingReason ??
+                      "暂无当日资产变化")
                     : null
                 }
               />
@@ -405,7 +421,7 @@ export function Dashboard({
                 label="净流入"
                 value={today?.netFlowUsd ?? null}
                 format={signedUsd}
-                missing={today ? "暂无完整当日净流入" : null}
+                missing={today ? "外部资金流水不完整" : null}
               />
               <SummaryItem
                 label="盈亏"
@@ -439,21 +455,32 @@ export function Dashboard({
                 label={`近 ${range} 天收益额`}
                 value={performance?.pnlUsd ?? null}
                 format={signedUsd}
-                missing={performance && "暂无完整区间盈亏"}
+                missing={
+                  performance && !missingPeriodFlows ? "暂无完整区间盈亏" : null
+                }
               />
               <SummaryItem
                 label="区间收益率"
                 value={performance?.returnRate ?? null}
                 format={percent}
-                missing={performance && "暂无可靠区间收益率"}
+                missing={
+                  performance && !missingPeriodFlows
+                    ? "暂无可靠区间收益率"
+                    : null
+                }
               />
               <SummaryItem
                 label="区间净流入"
                 value={performance?.netFlowUsd ?? null}
                 format={signedUsd}
-                missing={performance && "暂无完整区间净流入"}
+                missing={null}
               />
             </dl>
+            {missingPeriodFlows && (
+              <p className="metric-reason">
+                区间外部资金流水不完整，暂无法核算净流入和收益。
+              </p>
+            )}
             <div className="metricTabs" role="group" aria-label="走势指标">
               {metrics.map(({ label }, index) => (
                 <button
@@ -465,7 +492,7 @@ export function Dashboard({
                   {label}
                 </button>
               ))}
-              <span>{metric === 2 ? "%" : "USD"}</span>
+              <span>{view.key === "returnRate" ? "%" : "USD"}</span>
             </div>
             <div className="line">
               {values.every((value) => value === null) ? (
@@ -473,7 +500,9 @@ export function Dashboard({
                   {performance
                     ? metric === 0
                       ? "暂无权益数据"
-                      : "暂无可靠收益数据"
+                      : view.key === "assetChangeUsd"
+                        ? "暂无可比的期初和期末权益"
+                        : "暂无可靠收益数据"
                     : "—"}
                 </div>
               ) : (
@@ -504,11 +533,22 @@ export function Dashboard({
                 options={["按标的", "按钱包"]}
               />
             </div>
+            {pricedDistribution && (
+              <p className="allocation-basis">
+                按已估值范围
+                {overview?.pricedSubtotalUsd != null &&
+                  ` · 本批小计 ${usd(overview.pricedSubtotalUsd)}`}
+              </p>
+            )}
             <div className="ring">
               {hasDistribution ? (
                 <Chart
                   option={donut}
-                  label={allocationMode + "的美元估值占比"}
+                  label={
+                    pricedDistribution
+                      ? "按标的的已估值范围占比"
+                      : allocationMode + "的美元估值占比"
+                  }
                 />
               ) : (
                 <div className="ring-empty">

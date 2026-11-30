@@ -168,11 +168,6 @@
   line-height: 1.15;
   overflow-wrap: anywhere;
 }
-.hero-subtotal {
-  margin-top: 8px;
-  color: var(--bf-ink);
-  font-size: 13px;
-}
 .hero-periods,
 .trend-periods {
   display: grid;
@@ -311,6 +306,11 @@
 .ring {
   height: 152px;
   margin-block: 12px 6px;
+}
+.allocation-basis {
+  margin: 6px 0 0;
+  color: var(--bf-muted);
+  font-size: 12px;
 }
 .ring-empty {
   display: grid;

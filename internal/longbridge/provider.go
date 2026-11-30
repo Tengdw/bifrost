@@ -19,34 +19,58 @@ type MarketData interface {
 	DailyClose(ctx context.Context, symbol string, day time.Time) (decimal.Decimal, error)
 }
 
+type intradayMarketData interface {
+	Currency(ctx context.Context, symbol string) (string, error)
+	Intraday(ctx context.Context, symbol string) ([]pricePoint, error)
+	LatestPrice(ctx context.Context, symbol string) (pricePoint, error)
+}
+
 type Provider struct {
-	client  MarketData
-	newYork *time.Location
-	days    providerCache[string, sessions]
-	closes  providerCache[closeKey, decimal.Decimal]
+	client     MarketData
+	newYork    *time.Location
+	days       providerCache[string, sessions]
+	closes     providerCache[securityDay, decimal.Decimal]
+	currencies providerCache[securityDay, string]
+	intraday   providerCache[snapshotKey, collection.Quote]
 }
 
 type sessions struct {
 	open, close, previousClose time.Time
 }
 
-type closeKey struct {
+type securityDay struct {
 	symbol, day string
+}
+
+type snapshotKey struct {
+	symbol string
+	at     time.Time
 }
 
 func NewProvider(client MarketData) *Provider {
 	newYork, _ := newYorkLocation()
 	return &Provider{
-		client:  client,
-		newYork: newYork,
-		days:    newProviderCache[string, sessions](32),
-		closes:  newProviderCache[closeKey, decimal.Decimal](1024),
+		client:     client,
+		newYork:    newYork,
+		days:       newProviderCache[string, sessions](32),
+		closes:     newProviderCache[securityDay, decimal.Decimal](1024),
+		currencies: newProviderCache[securityDay, string](1024),
+		intraday:   newProviderCache[snapshotKey, collection.Quote](1024),
 	}
 }
 
-// CloseQuote 在常规时段以外返回截至 at 最近一个交易日的已核验收盘价。
+// Quote 按快照时点返回常规盘中行情或最近已核验收盘价。
 // symbol 是已与币安目录核验的交易代码，例如 MU。
+func (p *Provider) Quote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
+	return p.quote(ctx, symbol, at, true)
+}
+
+// CloseQuote 在常规时段以外返回截至 at 最近一个交易日的已核验收盘价。
 func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
+	return p.quote(ctx, symbol, at, false)
+}
+
+func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allowIntraday bool) (collection.Quote, bool) {
 	if p == nil || p.client == nil || p.newYork == nil || symbol == "" || at.IsZero() {
 		return collection.Quote{}, false
 	}
@@ -61,15 +85,26 @@ func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) 
 	closedAt := day.previousClose
 	if !day.open.IsZero() && !at.Before(day.open) {
 		if at.Before(day.close) {
-			return collection.Quote{}, false
+			client, ok := p.client.(intradayMarketData)
+			if !allowIntraday || !ok {
+				return collection.Quote{}, false
+			}
+			key := snapshotKey{symbol: symbol, at: at.UTC()}
+			return p.intraday.get(ctx, key, func() (collection.Quote, bool) {
+				return p.intradayQuote(ctx, client, symbol, day.open, at)
+			})
 		}
 		closedAt = day.close
 	}
+	return p.closeQuote(ctx, symbol, closedAt)
+}
+
+func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.Time) (collection.Quote, bool) {
 	if closedAt.IsZero() {
 		return collection.Quote{}, false
 	}
 
-	key := closeKey{symbol: symbol + ".US", day: closedAt.Format(time.DateOnly)}
+	key := securityDay{symbol: symbol + ".US", day: closedAt.Format(time.DateOnly)}
 	price, ok := p.closes.get(ctx, key, func() (decimal.Decimal, bool) {
 		price, err := p.client.DailyClose(ctx, key.symbol, midnight(closedAt))
 		if err != nil {
@@ -89,6 +124,61 @@ func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) 
 		TradingDay:    key.day,
 		VerifiedClose: true,
 	}, true
+}
+
+func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, openedAt, at time.Time) (collection.Quote, bool) {
+	key := securityDay{symbol: symbol + ".US", day: openedAt.Format(time.DateOnly)}
+	currency, ok := p.currencies.get(ctx, key, func() (string, bool) {
+		currency, err := client.Currency(ctx, key.symbol)
+		if err != nil {
+			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "static_info", "reason", applog.FailureReason(err))
+			return "", false
+		}
+		return currency, currency != ""
+	})
+	if !ok || currency != "USD" {
+		return collection.Quote{}, false
+	}
+
+	source := "longbridge-intraday-minute-close"
+	var best pricePoint
+	lines, err := client.Intraday(ctx, key.symbol)
+	if err != nil {
+		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "intraday", "reason", applog.FailureReason(err))
+		lines = nil
+	}
+	for _, line := range lines {
+		// 分时记录标的是分钟起点。只有完整结束的分钟才可使用其收盘价。
+		end := line.at.Add(time.Minute)
+		if !line.at.Before(openedAt) && validIntradayPrice(line.price, end, openedAt, at) && end.After(best.at) {
+			best = pricePoint{price: line.price, at: end}
+		}
+	}
+	if best.at.IsZero() {
+		source = "longbridge-regular-quote"
+		best, err = client.LatestPrice(ctx, key.symbol)
+		if err != nil {
+			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))
+			return collection.Quote{}, false
+		}
+		// 报价只精确到秒，同秒内无法确认成交先于快照。
+		if best.at.Add(time.Second).After(at) || !validIntradayPrice(best.price, best.at, openedAt, at) {
+			return collection.Quote{}, false
+		}
+	}
+	return collection.Quote{
+		Price:      best.price,
+		Source:     source,
+		Path:       symbol + "/USD",
+		PricedAt:   best.at,
+		TradingDay: key.day,
+		MarketOpen: true,
+	}, true
+}
+
+func validIntradayPrice(price decimal.Decimal, pricedAt, openedAt, snapshotAt time.Time) bool {
+	return price.IsPositive() && !pricedAt.Before(openedAt) && !pricedAt.After(snapshotAt) &&
+		snapshotAt.Sub(pricedAt) <= 5*time.Minute
 }
 
 func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessions, bool) {

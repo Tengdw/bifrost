@@ -39,6 +39,8 @@ const overviewSchema = z.object({
       instrumentId: z.string().optional(),
       valueUsd: amount,
       share: amount,
+      pricedSubtotalUsd: amount,
+      pricedShare: amount,
       coverage,
     }),
   ),

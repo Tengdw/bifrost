@@ -11,14 +11,16 @@ import (
 )
 
 type SymbolValue struct {
-	Symbol       string           `json:"symbol"`
-	Class        string           `json:"assetClass"`
-	Identity     string           `json:"identity"`
-	Market       string           `json:"market,omitempty"`
-	InstrumentID string           `json:"instrumentId,omitempty"`
-	ValueUSD     *decimal.Decimal `json:"valueUsd"`
-	Share        *decimal.Decimal `json:"share"`
-	Coverage     Coverage         `json:"coverage"`
+	Symbol            string           `json:"symbol"`
+	Class             string           `json:"assetClass"`
+	Identity          string           `json:"identity"`
+	Market            string           `json:"market,omitempty"`
+	InstrumentID      string           `json:"instrumentId,omitempty"`
+	ValueUSD          *decimal.Decimal `json:"valueUsd"`
+	Share             *decimal.Decimal `json:"share"`
+	PricedSubtotalUSD *decimal.Decimal `json:"pricedSubtotalUsd"`
+	PricedShare       *decimal.Decimal `json:"pricedShare"`
+	Coverage          Coverage         `json:"coverage"`
 }
 
 func (i Item) displaySymbol() string {
@@ -47,16 +49,17 @@ func (i Item) identity(provider string) string {
 	}
 }
 
-// Symbols 按标的汇总同一批持仓。未观察的钱包可能还有该标的，故完整金额未知。
-func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []SymbolValue {
+// Symbols 按标的汇总同一批持仓，分别保留完整金额与已估值小计。
+func Symbols(snapshots []Snapshot, total, pricedSubtotal *decimal.Decimal, asOf time.Time) []SymbolValue {
 	type symbolTotal struct {
 		value   decimal.Decimal
+		priced  bool
 		missing map[string][]string
 		row     SymbolValue
 	}
 	totals := make(map[string]*symbolTotal)
 	missingWallets := make(map[string][]string)
-	canShare := total != nil && total.IsPositive()
+	nonnegative := true
 	for _, snapshot := range snapshots {
 		missingWallets[snapshot.Account] = snapshot.missingWallets("")
 		for _, item := range snapshot.Items {
@@ -73,12 +76,15 @@ func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []Sym
 			}
 			if value := item.Value(); value != nil {
 				sum.value = sum.value.Add(*value)
-				canShare = canShare && !value.IsNegative()
+				sum.priced = true
+				nonnegative = nonnegative && !value.IsNegative()
 			} else {
 				sum.missing[snapshot.Account] = append(sum.missing[snapshot.Account], item.MissingReason())
 			}
 		}
 	}
+	canShare := nonnegative && total != nil && total.IsPositive()
+	canPriceShare := nonnegative && pricedSubtotal != nil && pricedSubtotal.IsPositive()
 	result := make([]SymbolValue, 0, len(totals))
 	for _, sum := range totals {
 		coverage := Coverage{Quality: "complete", AsOf: asOf, Reasons: []string{}, Accounts: []string{}}
@@ -94,6 +100,13 @@ func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []Sym
 		}
 		row := sum.row
 		row.Coverage = coverage
+		if sum.priced {
+			row.PricedSubtotalUSD = &sum.value
+			if canPriceShare {
+				share := sum.value.Div(*pricedSubtotal)
+				row.PricedShare = &share
+			}
+		}
 		if coverage.Quality == "complete" {
 			row.ValueUSD = &sum.value
 			if canShare {
@@ -105,12 +118,12 @@ func Symbols(snapshots []Snapshot, total *decimal.Decimal, asOf time.Time) []Sym
 	}
 	slices.SortFunc(result, func(a, b SymbolValue) int {
 		switch {
-		case a.ValueUSD == nil && b.ValueUSD != nil:
+		case a.PricedSubtotalUSD == nil && b.PricedSubtotalUSD != nil:
 			return 1
-		case a.ValueUSD != nil && b.ValueUSD == nil:
+		case a.PricedSubtotalUSD != nil && b.PricedSubtotalUSD == nil:
 			return -1
-		case a.ValueUSD != nil && b.ValueUSD != nil:
-			if order := b.ValueUSD.Cmp(*a.ValueUSD); order != 0 {
+		case a.PricedSubtotalUSD != nil && b.PricedSubtotalUSD != nil:
+			if order := b.PricedSubtotalUSD.Cmp(*a.PricedSubtotalUSD); order != 0 {
 				return order
 			}
 		}

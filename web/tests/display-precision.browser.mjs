@@ -261,10 +261,22 @@ try {
     assert.deepEqual(overflow, null, "Preview must fit " + width + "px");
   }
   await preview.getByText("缺价", { exact: true }).click();
-  await worth.filter({ hasText: /^—$/ }).waitFor();
-  await legend.getByText("MU", { exact: true }).waitFor();
-  assert.equal(await other.count(), 0);
+  const subtotal = preview.getByRole("heading", { name: "已估值持仓合计" });
+  await subtotal.waitFor();
+  await worth.filter({ hasText: /^\$[\d,]+\.\d{2}$/ }).waitFor();
+  await preview
+    .getByText(`按已估值范围 · 本批小计 ${await worth.textContent()}`, {
+      exact: true,
+    })
+    .waitFor();
+  const stock = legend.getByRole("listitem").filter({
+    has: preview.getByText("MU", { exact: true }),
+  });
+  assert.deepEqual(await stock.locator("b, em").allTextContents(), ["—", "—"]);
+  await other.press("Enter");
+  await legend.getByText("BNB", { exact: true }).waitFor();
   await preview.getByText("缺流水", { exact: true }).click();
+  await preview.getByRole("heading", { name: "最新权益" }).waitFor();
   await worth.filter({ hasText: /^\$[\d,]+\.\d{2}$/ }).waitFor();
   assert.deepEqual(remoteRequests, []);
   console.log(
