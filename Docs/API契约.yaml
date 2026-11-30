@@ -341,6 +341,7 @@ paths:
       operationId: getOverview
       summary: 权益、账号矩阵及持仓分布
       parameters:
+      - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
         required: false
@@ -392,6 +393,7 @@ paths:
       parameters:
       - "$ref": "#/components/parameters/HistoryBasis"
       - "$ref": "#/components/parameters/HistoryBatch"
+      - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
         required: false
@@ -436,6 +438,7 @@ paths:
       parameters:
       - "$ref": "#/components/parameters/HistoryBasis"
       - "$ref": "#/components/parameters/HistoryBatch"
+      - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
         required: false
@@ -476,6 +479,7 @@ paths:
       parameters:
       - "$ref": "#/components/parameters/HistoryBasis"
       - "$ref": "#/components/parameters/HistoryBatch"
+      - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: date
         in: path
         required: true
@@ -827,6 +831,11 @@ paths:
                 $ref: "#/components/schemas/Problem"
 components:
   parameters:
+    ExcludeUnhealthy:
+      name: excludeUnhealthy
+      in: query
+      description: 资产分析在 basis=latest 且省略 accountIds 时传 true。当前权益和分布只汇总同批权益完整的账号；日历与走势的今天使用相同口径。已结束日根据当时的批次范围判断完整性。
+      schema: {type: boolean, default: false}
     HistoryBasis:
       name: basis
       in: query
@@ -1100,7 +1109,7 @@ components:
           format: date
           description: 日终视图按北京时间标注的已结束自然日。
         observedAt:
-          description: 最新批次中所选账号的最近实际观察时间。没有成功观察时为空。
+          description: 最新批次中计入汇总的账号最近实际观察时间。没有成功观察时为空。
           anyOf:
           - {type: string, format: date-time}
           - {type: 'null'}
@@ -1129,6 +1138,11 @@ components:
                 "$ref": "#/components/schemas/NullableDecimal"
                 description: 标的 pricedSubtotalUsd 除以同一响应的组合 pricedSubtotalUsd。标的无小计、分母为空或非正、或估值包含负持仓金额时为 null。
               coverage: {"$ref": "#/components/schemas/Coverage"}
+        excludedAccountIds:
+          type: array
+          description: 全部账号最新权益启用故障隔离时，本批未计入的账号。没有排除项时可省略。
+          uniqueItems: true
+          items: {type: string, format: uuid}
         staleWallets:
           type: array
           items: {"$ref": "#/components/schemas/StaleWallet"}
@@ -1254,6 +1268,7 @@ components:
           "$ref": "#/components/schemas/NullableDecimal"
         recordedChangeSumUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 有可比资产变化的日期使用同一账号及钱包范围时返回合计；有效日期的范围不一致时值为 null。
         pnlDays:
           type: integer
         changeDays:

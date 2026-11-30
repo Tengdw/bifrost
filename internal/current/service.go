@@ -544,6 +544,12 @@ func (b Batch) Overview() holdings.LatestOverview {
 		snapshots = append(snapshots, snap)
 	}
 	o := combine(snapshots)
+	if len(snapshots) == 0 {
+		o.Batch, o.At = b.ID, b.At
+		o.TotalUSD = nil
+		o.Coverage.AsOf = b.At
+		o.Coverage.Quality = "unavailable"
+	}
 	for _, r := range b.Runs {
 		if r.Reason != "" && slices.Contains(b.Accounts, r.Account) {
 			o.Coverage.Reasons = append(o.Coverage.Reasons, r.Account+" "+r.Wallet+" "+r.Reason)

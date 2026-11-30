@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { Button, ConfigProvider, Modal, Segmented, Select, Table } from "antd";
 import { color, graphic } from "echarts/core";
+import type { LineSeriesOption } from "echarts/charts";
 import { bifrostTheme, ledgerColors } from "../../theme";
 import { displayTime } from "../../shared/displayTime";
 import { symbolAllocation } from "./allocation";
@@ -75,6 +76,7 @@ interface Props {
   accounts: AccountOption[];
   overview: Overview | null;
   overviewMissing?: boolean;
+  excludedAccountNames?: string[];
   today: Daily | null;
   performance: Performance | null;
   calendar: Calendar | null;
@@ -91,6 +93,7 @@ export function Dashboard({
   accounts,
   overview,
   overviewMissing = false,
+  excludedAccountNames = [],
   today,
   performance,
   calendar,
@@ -108,6 +111,8 @@ export function Dashboard({
     { label: "每日收益率", key: "returnRate", format: percent },
   ] as const;
   const { account, range, month } = selection;
+  const allAccountsExcluded =
+    excludedAccountNames.length > 0 && overview?.accounts.length === 0;
   const partialEquity =
     overview?.totalUsd === null && overview.pricedSubtotalUsd !== null;
   const missingPeriodFlows = performance?.netFlowUsd === null;
@@ -158,7 +163,13 @@ export function Dashboard({
   const todayPoint = points.find(({ date }) => date === latestDate);
   const dates = points.map(({ date }) => date.slice(5).replace("-", "/"));
   const values = points.map((row) => row[view.key]);
-  const pointLabels = points.map((row) => {
+  const scopeChangeReason = "日初和期末的采集范围不同";
+  const scopeChanges = points.map(
+    (row) =>
+      view.key === "closingUsd" &&
+      row.returnMissingReason === scopeChangeReason,
+  );
+  const pointLabels = points.map((row, index) => {
     const value = row[view.key];
     const inProgress = row.date === latestDate;
     const detail =
@@ -177,8 +188,65 @@ export function Dashboard({
       ? " · 进行中" +
         (row.observedAt ? " · " + displayTime(row.observedAt) : "")
       : "";
-    return row.date + " · " + view.label + " · " + detail + status;
+    const scope = scopeChanges[index] ? " · " + scopeChangeReason : "";
+    return row.date + " · " + view.label + " · " + detail + status + scope;
   });
+
+  const lineData = values.map((value) =>
+    value === null ? null : Number(value),
+  );
+  const equityLine: LineSeriesOption = {
+    type: "line",
+    connectNulls: false,
+    data: lineData,
+    symbolSize: 5,
+    showAllSymbol: true,
+    showSymbol: values.length === 1 || values.some((value) => value === null),
+    lineStyle: { width: 2.8 },
+    areaStyle:
+      view.key === "closingUsd"
+        ? {
+            color: new graphic.LinearGradient(0, 0, 0, 1, [
+              {
+                offset: 0,
+                color: color.modifyAlpha(ledgerColors.primary, 0.19),
+              },
+              {
+                offset: 1,
+                color: color.modifyAlpha(ledgerColors.primary, 0),
+              },
+            ]),
+          }
+        : undefined,
+  };
+  const segmentStarts = [0];
+  scopeChanges.forEach((changed, index) => {
+    if (changed && index > 0) segmentStarts.push(index);
+  });
+  const trendSeries: LineSeriesOption[] =
+    segmentStarts.length === 1
+      ? [equityLine]
+      : [
+          // 保留每个日期的原始索引，悬停和键盘可从同一系列读取提示。
+          {
+            ...equityLine,
+            showSymbol: true,
+            lineStyle: { opacity: 0 },
+            areaStyle: undefined,
+          },
+          ...segmentStarts.map((start, segment) => {
+            const end = segmentStarts[segment + 1] ?? lineData.length;
+            return {
+              ...equityLine,
+              data: lineData.map((value, index) =>
+                index >= start && index < end ? value : null,
+              ),
+              showSymbol: false,
+              silent: true,
+              tooltip: { show: false },
+            };
+          }),
+        ];
 
   const line: ChartOption = {
     color: [ledgerColors.primary],
@@ -223,33 +291,7 @@ export function Dashboard({
       },
       splitLine: { lineStyle: { type: "dashed", color: ledgerColors.border } },
     },
-    series: [
-      {
-        type: "line",
-        connectNulls: false,
-        data: values.map((value) => (value === null ? null : Number(value))),
-        symbolSize: 5,
-        showAllSymbol: true,
-        showSymbol:
-          values.length === 1 || values.some((value) => value === null),
-        lineStyle: { width: 2.8 },
-        areaStyle:
-          metric === 0
-            ? {
-                color: new graphic.LinearGradient(0, 0, 0, 1, [
-                  {
-                    offset: 0,
-                    color: color.modifyAlpha(ledgerColors.primary, 0.19),
-                  },
-                  {
-                    offset: 1,
-                    color: color.modifyAlpha(ledgerColors.primary, 0),
-                  },
-                ]),
-              }
-            : undefined,
-      },
-    ],
+    series: trendSeries,
   };
 
   const symbols = symbolAllocation(overview);
@@ -392,12 +434,17 @@ export function Dashboard({
             <strong className="worth">
               {usd(overview?.totalUsd ?? overview?.pricedSubtotalUsd ?? null)}
             </strong>
-            {overview?.totalUsd === null && (
+            {overview?.totalUsd === null && !allAccountsExcluded && (
               <p className="hero-reason">
                 {overview.observedAt
                   ? [...new Set(overview.coverage.reasons)].join("；") ||
                     "暂无完整估值"
                   : "暂无成功观察"}
+              </p>
+            )}
+            {excludedAccountNames.length > 0 && (
+              <p className="hero-reason">
+                已排除账号 {excludedAccountNames.join("、")}
               </p>
             )}
             {overviewMissing && <p className="hero-reason">暂无采集快照</p>}
@@ -552,7 +599,9 @@ export function Dashboard({
                 />
               ) : (
                 <div className="ring-empty">
-                  <span>{overview ? allocationEmpty : "—"}</span>
+                  <span>
+                    {overview && !allAccountsExcluded ? allocationEmpty : "—"}
+                  </span>
                 </div>
               )}
             </div>
@@ -598,9 +647,14 @@ export function Dashboard({
                 </li>
               ))}
             </ul>
-            <button className="detail" onClick={() => setAccountDetails(true)}>
-              查看账号分布 <span>↗</span>
-            </button>
+            {!allAccountsExcluded && (
+              <button
+                className="detail"
+                onClick={() => setAccountDetails(true)}
+              >
+                查看账号分布 <span>↗</span>
+              </button>
+            )}
           </article>
         </div>
         <article className="panel calendar">

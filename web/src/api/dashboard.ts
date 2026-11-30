@@ -22,6 +22,7 @@ const overviewSchema = z.object({
   totalUsd: amount,
   pricedSubtotalUsd: amount,
   coverage,
+  excludedAccountIds: z.array(z.uuid()).optional(),
   accountRows: z.array(
     z.object({
       accountId: z.uuid(),
@@ -112,6 +113,7 @@ export async function latestOverview(
     totalUsd: data.totalUsd,
     pricedSubtotalUsd: data.pricedSubtotalUsd,
     coverage: data.coverage,
+    excludedAccountIds: data.excludedAccountIds,
     wallets: walletGroups(data.allocation),
     symbols: symbolGroups(data.symbols),
     accounts: data.accountRows.map((account) => ({
@@ -126,6 +128,7 @@ export async function latestOverview(
 function latestQuery(ids: string[], batchId?: string) {
   const query = selection(ids);
   query.set("basis", "latest");
+  if (ids.length === 0) query.set("excludeUnhealthy", "true");
   if (batchId) query.set("batchId", batchId);
   return query;
 }

@@ -8,6 +8,8 @@ const yesterday = "2026-11-15";
 const accountId = "00000000-0000-4000-8000-000000000001";
 const brokerId = "00000000-0000-4000-8000-000000000002";
 const otherBrokerId = "00000000-0000-4000-8000-000000000003";
+const newlyBoundId = "00000000-0000-4000-8000-000000000004";
+const unknownAccountId = "00000000-0000-4000-8000-000000000005";
 const batchA = "00000000-0000-4000-8000-000000000010";
 const batchB = "00000000-0000-4000-8000-000000000011";
 const batchMissingPrice = "00000000-0000-4000-8000-000000000012";
@@ -86,18 +88,82 @@ try {
   page.setDefaultTimeout(10_000);
   await page.clock.install({ time: new Date(today + "T06:00:00Z") });
   const historyReads = [];
+  let accountReads = 0;
   let overviewReads = 0;
   let latest = "running";
   let omitPositionScope = false;
-  await page.route(origin + "/**", (route) => {
+  let isolation = null;
+  let pendingAccountLookup;
+  await page.route(origin + "/**", async (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     if (pathname === "/api/v1/overview") {
       assert.equal(searchParams.get("basis"), "latest");
       overviewReads++;
+      const allAccounts = !searchParams.has("accountIds");
+      const assetAnalysis = new URL(page.url()).pathname === "/";
+      assert.equal(
+        searchParams.get("excludeUnhealthy"),
+        allAccounts && assetAnalysis ? "true" : null,
+      );
+      if (isolation) {
+        const mixed = allAccounts && isolation === "mixed";
+        const allExcluded = allAccounts && !mixed;
+        const extraExclusions = pendingAccountLookup
+          ? [newlyBoundId, unknownAccountId]
+          : [];
+        const group = {
+          ...brokerage,
+          valueUsd: mixed ? "55" : null,
+          share: mixed ? "1" : null,
+          pricedSubtotalUsd: mixed ? "55" : "20",
+          coverage: mixed
+            ? coverage
+            : { quality: "partial", reasons: ["MU 缺价"] },
+        };
+        const accountRows = allExcluded
+          ? []
+          : [
+              {
+                accountId: mixed ? brokerId : otherBrokerId,
+                totalUsd: group.valueUsd,
+                wallets: [{ ...group, wallet: "brokerage" }],
+              },
+            ];
+        return route.fulfill({
+          json: {
+            batchId: batchB,
+            observedAt: allExcluded ? null : prices[batchB].observedAt,
+            totalUsd: allExcluded ? null : group.valueUsd,
+            pricedSubtotalUsd: allExcluded ? null : group.pricedSubtotalUsd,
+            allocation: accountRows.flatMap(({ wallets }) => wallets),
+            accountRows,
+            symbols: allExcluded
+              ? []
+              : [
+                  {
+                    ...group,
+                    assetClass: "other",
+                    symbol: "USD",
+                    pricedShare: "1",
+                  },
+                ],
+            coverage: allExcluded
+              ? { quality: "unavailable", reasons: [] }
+              : group.coverage,
+            excludedAccountIds: allExcluded
+              ? [accountId, brokerId, otherBrokerId]
+              : mixed
+                ? [accountId, otherBrokerId, ...extraExclusions]
+                : undefined,
+          },
+        });
+      }
       if (latest === "running")
         return route.fulfill({ status: 409, json: { code: "batch_running" } });
       if (latest === "empty")
         return route.fulfill({ status: 404, json: { code: "no_snapshot" } });
+      if (latest === "error")
+        return route.fulfill({ status: 503, json: { code: "unavailable" } });
       const { total, observedAt } = prices[latest];
       const missing = { quality: "partial", reasons: ["usdm 未观察"] };
       const missingPrice = latest === batchMissingPrice;
@@ -206,15 +272,28 @@ try {
     );
     if (history) {
       assert.equal(searchParams.get("basis"), "latest");
+      assert.equal(
+        searchParams.get("excludeUnhealthy"),
+        searchParams.has("accountIds") ? null : "true",
+      );
       const batch = searchParams.get("batchId");
       historyReads.push({ pathname, batch });
-      const current = prices[batch];
+      const current = isolation
+        ? {
+            total:
+              searchParams.has("accountIds") || isolation !== "mixed"
+                ? null
+                : "55",
+            observedAt:
+              isolation === "mixed" ? prices[batchB].observedAt : null,
+          }
+        : prices[batch];
       const point = day(
         today,
         current?.total ?? null,
         current?.observedAt ?? null,
       );
-      if (current?.total != null)
+      if (!isolation && current?.total != null)
         point.assetChangeUsd = String(Number(current.total) - 900);
       const days = [day(yesterday, "900"), point];
       if (history[1] === "performance")
@@ -229,7 +308,10 @@ try {
             coverage,
           },
         });
-      if (history[2]) return route.fulfill({ json: point });
+      if (history[2])
+        return route.fulfill({
+          json: history[2] === today ? point : day(history[2], null),
+        });
       return route.fulfill({
         json: {
           month: "2026-11",
@@ -246,6 +328,8 @@ try {
       case "/api/v1/capabilities":
         return route.fulfill({ json: { mode: "synthetic" } });
       case "/api/v1/accounts":
+        accountReads++;
+        await pendingAccountLookup;
         return route.fulfill({
           json: [
             {
@@ -257,6 +341,9 @@ try {
             },
             brokerAccount,
             { ...brokerAccount, id: otherBrokerId, alias: "第二券商账号" },
+            ...(pendingAccountLookup
+              ? [{ ...brokerAccount, id: newlyBoundId, alias: "新绑定账号" }]
+              : []),
           ],
         });
       case "/api/v1/holdings":
@@ -324,12 +411,17 @@ try {
 
   const running = page.getByText("正在采集，结束后自动读取…", { exact: true });
   const equity = page.getByRole("region", { name: "最新采集摘要" });
-  const waitForHistory = (batch, ids = []) =>
+  const dashboardReads = () => ({
+    accountReads,
+    overviewReads,
+    history: historyReads.length,
+  });
+  const waitForHistory = (batch, ids = [], date = today) =>
     Promise.all(
       [
         "/api/v1/performance",
         "/api/v1/calendar",
-        "/api/v1/calendar/" + today,
+        "/api/v1/calendar/" + date,
       ].map((pathname) =>
         page.waitForResponse((response) => {
           const url = new URL(response.url());
@@ -364,9 +456,19 @@ try {
   await historical.getByRole("button", { name: "Close" }).click();
 
   latest = batchA;
-  const focusedHistory = waitForHistory(batchA);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await focusedHistory;
+  const beforeFocus = dashboardReads();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("blur"));
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(100);
+  assert.deepEqual(dashboardReads(), beforeFocus);
+  await equity.getByText("暂无采集快照", { exact: true }).waitFor();
+
+  const reloadedHistory = waitForHistory(batchA);
+  await page.reload();
+  await reloadedHistory;
   await equity.getByText("$1,000.00", { exact: true }).waitFor();
   await page.getByRole("button", { name: "每日资产变化", exact: true }).click();
   const changeChart = page.getByRole("group", {
@@ -407,9 +509,15 @@ try {
   await allHistory;
 
   latest = batchB;
-  const intervalHistory = waitForHistory(batchB);
+  const beforeInterval = dashboardReads();
   await page.clock.fastForward(15 * 60_000);
-  await intervalHistory;
+  await page.clock.runFor(100);
+  assert.deepEqual(dashboardReads(), beforeInterval);
+  await equity.getByText("$1,000.00", { exact: true }).waitFor();
+
+  const nextBatchHistory = waitForHistory(batchB);
+  await page.reload();
+  await nextBatchHistory;
   await equity.getByText("$1,100.00", { exact: true }).waitFor();
   await page
     .getByRole("button", { name: /^2026-11-16 每日盈亏/ })
@@ -421,7 +529,7 @@ try {
 
   latest = batchMissingPrice;
   const missingPriceHistory = waitForHistory(batchMissingPrice);
-  await page.clock.fastForward(15 * 60_000);
+  await page.reload();
   await missingPriceHistory;
   await equity.getByRole("heading", { name: "已估值持仓合计" }).waitFor();
   await equity.getByText("$955.00", { exact: true }).waitFor();
@@ -462,9 +570,28 @@ try {
   await legend.getByText("$55.00", { exact: true }).waitFor();
   await legend.getByText("—", { exact: true }).waitFor();
 
+  const beforeMidnight = dashboardReads();
+  const untilMidnight = await page.evaluate(
+    (date) => Date.parse(date + "T16:00:01Z") - Date.now(),
+    today,
+  );
+  await page.clock.fastForward(untilMidnight);
+  await page.clock.runFor(100);
+  assert.deepEqual(dashboardReads(), beforeMidnight);
+  const nextDayHistory = waitForHistory(batchMissingPrice, [], "2026-11-17");
+  await page.getByText("7 天", { exact: true }).click();
+  await nextDayHistory;
+
+  latest = "error";
+  await page.reload();
+  await page.getByText(/最新采集读取失败/).waitFor();
+  latest = batchMissingPrice;
+  const retryHistory = waitForHistory(batchMissingPrice, [], "2026-11-17");
+  await page.getByRole("button", { name: "重新读取", exact: true }).click();
+  await retryHistory;
+
   latest = "running";
-  await page.clock.runFor(1100);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.reload();
   await running.waitFor();
   const beforeNavigation = overviewReads;
   await page.getByRole("link", { name: "登录安全", exact: true }).click();
@@ -510,8 +637,106 @@ try {
   await positions
     .getByText("本批未确认合约仓位，请核对钱包状态", { exact: true })
     .waitFor();
+
+  isolation = "mixed";
+  await page.goto(origin);
+  await equity.getByText("$55.00", { exact: true }).waitFor();
+  await equity
+    .getByText(/^已排除账号 合成账号 .*、第二券商账号 · 示例券商$/)
+    .waitFor();
+  assert.equal(await equity.getByText(/缺价|未观察/).count(), 0);
+  await legend.getByText("USD", { exact: true }).waitFor();
+  assert.deepEqual(await legend.locator("b, em").allTextContents(), [
+    "$55.00",
+    "100.00%",
+  ]);
+  await page.getByText("按钱包", { exact: true }).click();
+  await legend.getByText("brokerage", { exact: true }).waitFor();
+  assert.deepEqual(await legend.locator("b, em").allTextContents(), [
+    "$55.00",
+    "100.00%",
+  ]);
+  await page.getByRole("button", { name: /查看账号分布/ }).click();
+  const distribution = page.getByRole("dialog", { name: "账号资产分布 · USD" });
+  await distribution
+    .getByRole("cell", { name: "合成券商账号 · 示例券商" })
+    .waitFor();
+  assert.equal(
+    await distribution.getByRole("cell", { name: /第二券商账号/ }).count(),
+    0,
+  );
+  await distribution.getByRole("button", { name: "Close" }).click();
+  await page.clock.runFor(500);
+  await distribution.waitFor({ state: "hidden" });
+
+  await accountScope.press("Enter");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("第二券商账号 · 示例券商", { exact: true })
+    .click();
+  await equity.getByRole("heading", { name: "已估值持仓合计" }).waitFor();
+  await equity.getByText("$20.00", { exact: true }).waitFor();
+  await equity.getByText(/MU 缺价/).waitFor();
+  assert.equal(await equity.getByText(/已排除账号/).count(), 0);
+
+  isolation = "allExcluded";
+  const knownAccountReads = accountReads;
+  await accountScope.press("Enter");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("全部账号", { exact: true })
+    .click();
+  await equity.getByText(/已排除账号 .*合成券商账号.*第二券商账号/).waitFor();
+  assert.equal(await equity.locator(".worth").textContent(), "—");
+  assert.equal(await equity.locator("time").count(), 0);
+  assert.equal(await legend.getByRole("listitem").count(), 0);
+  assert.equal(await page.locator(".ring-empty").textContent(), "—");
+  assert.equal(
+    await page.getByRole("button", { name: /查看账号分布/ }).count(),
+    0,
+  );
+  assert.equal(accountReads, knownAccountReads);
+
+  await accountScope.press("Enter");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("第二券商账号 · 示例券商", { exact: true })
+    .click();
+  await equity.getByText("$20.00", { exact: true }).waitFor();
+
+  // 模拟另一个标签页绑定账号后，服务端先在摘要里返回新的排除账号。
+  const beforeAccountLookup = dashboardReads();
+  const { promise, resolve } = Promise.withResolvers();
+  pendingAccountLookup = promise;
+  isolation = "mixed";
+  const accountLookup = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === "/api/v1/accounts",
+  );
+  await accountScope.press("Enter");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("全部账号", { exact: true })
+    .click();
+  await accountLookup;
+  const excluded = equity.getByText(/^已排除账号 /);
+  await excluded
+    .filter({ hasText: `名称未识别（ID ${newlyBoundId}）` })
+    .waitFor();
+  await equity.getByText("$55.00", { exact: true }).waitFor();
+  resolve();
+  await excluded.filter({ hasText: "新绑定账号 · 示例券商" }).waitFor();
+  assert.match(
+    await excluded.innerText(),
+    new RegExp(`名称未识别（ID ${unknownAccountId}）`),
+  );
+  assert.equal((await excluded.innerText()).includes(newlyBoundId), false);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.clock.runFor(100);
+  assert.equal(accountReads, beforeAccountLookup.accountReads + 1);
+  assert.equal(overviewReads, beforeAccountLookup.overviewReads + 1);
+
   console.log(
-    "Dashboard polling, institution history, allocation with missing prices, broker identities, holding categories and position coverage passed.",
+    "Dashboard account isolation, late account lookup, refresh triggers, institution history, allocation, holding categories and position coverage passed.",
   );
 } finally {
   await browser.close();

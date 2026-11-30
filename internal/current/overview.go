@@ -1,10 +1,49 @@
 package current
 
 import (
+	"slices"
+	"time"
+
 	"bifrost/internal/holdings"
 
 	"github.com/shopspring/decimal"
 )
+
+// HealthyAccounts 筛选同批预期范围内权益可完整估值的账号。
+func (b Batch) HealthyAccounts() (healthy, excluded []string) {
+	observations := make(map[[2]string]time.Time, len(b.Runs))
+	for _, run := range b.Runs {
+		if usableQuantity(run.State, run.Reason, run.Result) && !slices.ContainsFunc(run.Result.Items, func(item holdings.Item) bool {
+			return item.Value() == nil
+		}) {
+			observations[[2]string{run.Account, run.Wallet}] = run.Result.ObservedAt
+		}
+	}
+	for _, account := range b.Accounts {
+		scopes := b.Expected.accountMetadata(account).Scopes
+		var earliest, latest time.Time
+		complete := len(scopes) > 0
+		for _, scope := range scopes {
+			at, ok := observations[[2]string{account, scope}]
+			if !ok {
+				complete = false
+				break
+			}
+			if earliest.IsZero() || at.Before(earliest) {
+				earliest = at
+			}
+			if at.After(latest) {
+				latest = at
+			}
+		}
+		if complete && latest.Sub(earliest) <= observationWindow {
+			healthy = append(healthy, account)
+		} else {
+			excluded = append(excluded, account)
+		}
+	}
+	return healthy, excluded
+}
 
 func add(values []*decimal.Decimal) *decimal.Decimal {
 	sum := decimal.Zero

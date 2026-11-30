@@ -129,6 +129,7 @@ func (s *Service) Handler() http.Handler {
 		allowed := map[string]bool{"accountIds": true}
 		if path == "/api/v1/overview" {
 			allowed["basis"] = true
+			allowed["excludeUnhealthy"] = true
 		} else {
 			for _, k := range []string{"batchId", "wallet", "scope", "assetClass", "cursor", "limit"} {
 				allowed[k] = true
@@ -139,6 +140,11 @@ func (s *Service) Handler() http.Handler {
 				fail(w, 400, "invalid_query")
 				return
 			}
+		}
+		excludeUnhealthy := q.Get("excludeUnhealthy")
+		if q.Has("excludeUnhealthy") && excludeUnhealthy != "true" && excludeUnhealthy != "false" {
+			fail(w, 400, "invalid_query")
+			return
 		}
 		wallet, class := q.Get("wallet"), q.Get("assetClass")
 		if q.Has("scope") && q.Has("wallet") {
@@ -185,7 +191,14 @@ func (s *Service) Handler() http.Handler {
 			fail(w, 400, "invalid_batch")
 			return
 		}
-		b, err := s.Load(r.Context(), id, selected)
+		isolateAccounts := path == "/api/v1/overview" && excludeUnhealthy == "true" && len(selected) == 0
+		var b Batch
+		var err error
+		if isolateAccounts {
+			b, err = s.loadDashboardBatch(r.Context())
+		} else {
+			b, err = s.Load(r.Context(), id, selected)
+		}
 		if errors.Is(err, ErrRunning) {
 			fail(w, 409, "batch_running")
 			return
@@ -199,10 +212,15 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		if path == "/api/v1/overview" {
+			var excluded []string
+			if isolateAccounts {
+				b.Accounts, excluded = b.HealthyAccounts()
+			}
 			reply(w, 200, struct {
 				holdings.LatestOverview
-				StaleWallets []map[string]any `json:"staleWallets"`
-			}{b.Overview(), b.staleWallets(wallet, class)})
+				StaleWallets       []map[string]any `json:"staleWallets"`
+				ExcludedAccountIDs []string         `json:"excludedAccountIds,omitempty"`
+			}{b.Overview(), b.staleWallets(wallet, class), excluded})
 			return
 		}
 		rows := []map[string]any{}

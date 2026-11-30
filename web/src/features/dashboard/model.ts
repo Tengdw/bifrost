@@ -130,6 +130,7 @@ export interface Overview {
   wallets: AllocationGroup[];
   symbols: SymbolGroup[];
   accounts: AllocationAccount[];
+  excludedAccountIds?: string[];
 }
 
 export interface AccountOption {

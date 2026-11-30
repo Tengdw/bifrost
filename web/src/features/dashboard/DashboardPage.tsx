@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Alert, Button } from "antd";
 import { accounts, RequestError } from "../../api/snapshots";
@@ -70,8 +70,8 @@ export function DashboardPage({
     month: maxMonth,
   });
   const [revision, setRevision] = useState(0);
-  const lastRefresh = useRef(Date.now());
   const [accountResult, setAccounts] = useState<Load<Account[]>>();
+  const [accountLookup, setAccountLookup] = useState<Load<Account[]>>();
   const [overview, setOverview] =
     useState<Load<Awaited<ReturnType<typeof latestOverview>>>>();
   const [today, setToday] = useState<Load<Daily>>();
@@ -81,19 +81,29 @@ export function DashboardPage({
   const accountId = selection.account;
   const { range, month } = selection;
   const dayKey = [accountId, latestDate, revision].join("/");
+  const accountKey = String(revision);
   const performanceKey = [dayKey, range].join("/");
   const calendarKey = [dayKey, month].join("/");
-  const currentAccounts = current(accountResult, String(revision));
+  const currentAccounts = current(accountResult, accountKey);
+  const currentAccountLookup = current(accountLookup, accountKey);
   const currentOverview = current(overview, dayKey);
   const currentToday = current(today, dayKey);
   const currentPerformance = current(performance, performanceKey);
   const currentCalendar = current(calendar, calendarKey);
   const accountList = data(currentAccounts);
+  const readyOverview = data(currentOverview);
+  const excludedAccountIds = readyOverview?.excludedAccountIds ?? [];
+  const labels = new Map(
+    [...(data(currentAccountLookup) ?? []), ...(accountList ?? [])]
+      .filter(({ alias }) => alias.trim())
+      .map((account) => [account.id, accountLabel(account)]),
+  );
+  const needsAccountLookup = excludedAccountIds.some((id) => !labels.has(id));
   const ids = useMemo(
     () => selectedAccountIds(accountId, accountList),
     [accountId, accountList],
   );
-  const batchId = data(currentOverview)?.batchId;
+  const batchId = readyOverview?.batchId;
   const overviewSettled =
     currentOverview?.state === "ready" ||
     currentOverview?.state === "error" ||
@@ -105,51 +115,31 @@ export function DashboardPage({
     return start < earliest ? start : earliest;
   }, maxMonth);
 
-  useEffect(() => {
-    function updateDate() {
-      const date = shanghaiDate();
-      if (date === latestDate) return;
-      setLatestDate(date);
-      setSelection((value) =>
-        value.month === latestDate.slice(0, 7)
-          ? { ...value, month: date.slice(0, 7) }
-          : value,
-      );
-    }
-    const nextDay = Date.parse(latestDate + "T16:00:00Z");
-    const timeout = window.setTimeout(
-      updateDate,
-      Math.max(0, nextDay - Date.now()),
+  function select(next: DashboardSelection) {
+    const date = shanghaiDate();
+    setLatestDate(date);
+    setSelection(
+      next.month === selection.month && next.month === maxMonth
+        ? { ...next, month: date.slice(0, 7) }
+        : next,
     );
-    function refreshIfVisible() {
-      if (document.hidden) return;
-      updateDate();
-      const now = Date.now();
-      if (now - lastRefresh.current < 1000) return;
-      lastRefresh.current = now;
-      setRevision((value) => value + 1);
-    }
-    const interval = window.setInterval(refreshIfVisible, 15 * 60 * 1000);
-    window.addEventListener("focus", refreshIfVisible);
-    document.addEventListener("visibilitychange", refreshIfVisible);
-    return () => {
-      window.clearTimeout(timeout);
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshIfVisible);
-      document.removeEventListener("visibilitychange", refreshIfVisible);
-    };
-  }, [latestDate]);
+  }
+
+  function reload() {
+    select(selection);
+    setRevision((value) => value + 1);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
     observe(
       accounts(controller.signal),
       controller.signal,
-      String(revision),
+      accountKey,
       setAccounts,
     );
     return () => controller.abort();
-  }, [revision]);
+  }, [accountKey]);
 
   useEffect(() => {
     if (!accountList || !ids) return;
@@ -183,6 +173,18 @@ export function DashboardPage({
       window.clearTimeout(retry);
     };
   }, [ids, accountList, dayKey]);
+
+  useEffect(() => {
+    if (!readyOverview || !needsAccountLookup) return;
+    const controller = new AbortController();
+    observe(
+      accounts(controller.signal),
+      controller.signal,
+      accountKey,
+      setAccountLookup,
+    );
+    return () => controller.abort();
+  }, [accountKey, needsAccountLookup, readyOverview]);
 
   useEffect(() => {
     if (!overviewSettled || !ids) return;
@@ -227,9 +229,9 @@ export function DashboardPage({
     currentPerformance,
     currentCalendar,
   ];
-  const unauthorized = results.some(
-    (result) => result?.state === "unauthorized",
-  );
+  const unauthorized =
+    currentAccountLookup?.state === "unauthorized" ||
+    results.some((result) => result?.state === "unauthorized");
   useEffect(() => {
     if (unauthorized) onUnauthorized();
   }, [unauthorized, onUnauthorized]);
@@ -257,7 +259,7 @@ export function DashboardPage({
             showIcon
             message={failed.join("、") + "读取失败"}
             action={
-              <Button size="small" onClick={() => setRevision((n) => n + 1)}>
+              <Button size="small" onClick={reload}>
                 重新读取
               </Button>
             }
@@ -271,17 +273,18 @@ export function DashboardPage({
         ) : undefined
       }
       selection={selection}
-      onSelect={setSelection}
+      onSelect={select}
       accounts={(accountList ?? []).map((account) => ({
         id: account.id,
         name: accountLabel(account),
         provider: account.provider,
         providerName: account.providerName,
       }))}
-      overview={data(currentOverview)}
-      overviewMissing={
-        currentOverview?.state === "ready" && !data(currentOverview)
-      }
+      overview={readyOverview}
+      overviewMissing={currentOverview?.state === "ready" && !readyOverview}
+      excludedAccountNames={excludedAccountIds.map(
+        (id) => labels.get(id) ?? `名称未识别（ID ${id}）`,
+      )}
       today={data(currentToday)}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}

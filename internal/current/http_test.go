@@ -14,6 +14,8 @@ func TestRejectsInvalidQueriesBeforeReadingDatabase(t *testing.T) {
 		"/holdings?limit=1garbage",
 		"/holdings?limit=1&limit=2",
 		"/overview?basis=latest&wallet=spot",
+		"/overview?basis=latest&excludeUnhealthy=yes",
+		"/overview?basis=latest&excludeUnhealthy=true&excludeUnhealthy=false",
 		"/holdings?unknown=1",
 	} {
 		w := httptest.NewRecorder()

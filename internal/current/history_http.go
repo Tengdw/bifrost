@@ -40,8 +40,14 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 		return
 	}
 	var batchID string
+	excludeUnhealthy := q.Get("excludeUnhealthy")
 	if basis == "latest" {
 		allowed["batchId"] = true
+		allowed["excludeUnhealthy"] = true
+		if q.Has("excludeUnhealthy") && excludeUnhealthy != "true" && excludeUnhealthy != "false" {
+			fail(w, 400, "invalid_query")
+			return
+		}
 		if values, ok := q["batchId"]; ok {
 			if len(values) != 1 || !validID(values[0]) {
 				fail(w, 400, "invalid_batch")
@@ -103,7 +109,7 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 		return
 	}
 	if basis == "latest" && !from.After(today) && !to.Before(today) {
-		h.today, err = s.loadToday(r.Context(), h, now, batchID)
+		h.today, err = s.loadToday(r.Context(), h, now, batchID, excludeUnhealthy == "true")
 		if err != nil {
 			log.Print("read today's batch observations failed")
 			fail(w, 503, "read_failed")

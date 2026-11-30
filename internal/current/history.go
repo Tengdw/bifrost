@@ -15,6 +15,8 @@ import (
 
 const dateLayout = "2006-01-02"
 const noCashFlows = "尚无完整现金流覆盖，无法计算盈亏和收益率"
+const differentDailyScopes = "日初和期末的采集范围不同"
+const differentPeriodScopes = "区间内有效日的采集范围不同，无法汇总资产变化"
 
 type historyCoverage struct {
 	holdings.Coverage
@@ -41,10 +43,12 @@ type dailySummary struct {
 	ReturnRate    *decimal.Decimal `json:"returnRate"`
 	Coverage      historyCoverage  `json:"coverage"`
 	ReturnMissing string           `json:"returnMissingReason"`
+	expected      scopePlan
 }
 
 type boundaryObservation struct {
 	id       string
+	accounts []string
 	earliest time.Time
 	latest   time.Time
 	reasons  []string
@@ -62,29 +66,25 @@ type history struct {
 
 func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, selected []string) (history, error) {
 	h := history{selected: selected, stamp: dayStart(now), closes: make(map[string]*boundaryObservation)}
-	if len(h.selected) == 0 && s.AllAccounts != nil {
-		var err error
-		h.selected, err = s.AllAccounts(ctx)
-		if err != nil {
-			return history{}, err
-		}
-	}
-	if len(h.selected) == 0 || from.After(h.stamp) {
+	if (s.pool == nil && len(selected) == 0) || from.After(h.stamp) {
 		return h, nil
 	}
 	if to.After(h.stamp) {
 		to = h.stamp
+	}
+	if len(selected) == 0 {
+		selected = nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT b.day_close_at,b.id::text,b.expected_scopes,b.accounts,r.account_id::text,r.wallet,r.observed_at,
 		       COALESCE(r.reason,''),COALESCE(r.quantity_complete,false),i.asset,i.asset_class,
 		       i.quantity::text,i.price_usd::text
 		FROM bifrost.current_batches b
-		LEFT JOIN bifrost.current_runs r ON r.batch_id=b.id AND r.account_id::text=ANY($3)
+		LEFT JOIN bifrost.current_runs r ON r.batch_id=b.id AND ($3::text[] IS NULL OR r.account_id::text=ANY($3))
 		LEFT JOIN bifrost.current_items i ON (i.batch_id,i.account_id,i.wallet)=(r.batch_id,r.account_id,r.wallet)
-		WHERE b.day_close_at >= $1 AND b.day_close_at <= $2 AND b.accounts ?| $3::text[]
+		WHERE b.day_close_at >= $1 AND b.day_close_at <= $2 AND ($3::text[] IS NULL OR b.accounts ?| $3)
 		ORDER BY b.day_close_at,r.account_id,r.wallet,i.item_key
-	`, from, to, h.selected)
+	`, from, to, selected)
 	if err != nil {
 		return history{}, err
 	}
@@ -104,16 +104,28 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 		b := h.closes[key]
 		if b == nil {
 			b = &boundaryObservation{id: id, wallets: make(map[string]map[string]bool), items: make(map[string][]holdings.Item)}
+			var participants []string
+			if err := json.Unmarshal(accounts, &participants); err != nil {
+				return history{}, err
+			}
+			b.accounts = participants
+			if len(selected) > 0 {
+				b.accounts = selected
+			}
+			var plan scopePlan
 			if len(expected) > 0 {
-				if err := json.Unmarshal(expected, &b.expected); err != nil {
+				if err := json.Unmarshal(expected, &plan); err != nil {
 					return history{}, err
 				}
 			} else {
-				var legacyAccounts []string
-				if err := json.Unmarshal(accounts, &legacyAccounts); err != nil {
-					return history{}, err
+				plan = legacyScopePlan(participants)
+			}
+			// 全部账号以边界的应采名单为准。显式选择的账号不在名单时保留缺口。
+			b.expected = make(scopePlan, len(b.accounts))
+			for _, account := range b.accounts {
+				if slices.Contains(participants, account) {
+					b.expected[account] = plan[account]
 				}
-				b.expected = legacyScopePlan(legacyAccounts)
 			}
 			h.closes[key] = b
 		}
@@ -121,6 +133,9 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 			continue
 		}
 		account, wallet := *accountPtr, *walletPtr
+		if !slices.Contains(b.expected[account].Scopes, wallet) {
+			continue
+		}
 		validTime := reason != outsideObservationWindow && observedAt != nil &&
 			!observedAt.Before(boundary) && observedAt.Before(boundary.Add(observationWindow))
 		if b.wallets[account] == nil {
@@ -160,17 +175,24 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	return h, rows.Err()
 }
 
-func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batchID string) (*dayOverview, error) {
+func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batchID string, excludeUnhealthy bool) (*dayOverview, error) {
 	today := &dayOverview{
 		CloseDate: h.stamp.Format(dateLayout),
 		Quality: historyCoverage{Coverage: holdings.Coverage{
 			Quality: "unavailable", Reasons: []string{"尚无今天的采集观测"}, Accounts: []string{},
 		}},
 	}
-	if len(h.selected) == 0 {
+	if s.pool == nil && len(h.selected) == 0 {
 		return today, nil
 	}
-	batch, err := s.loadBatch(ctx, batchID, h.selected)
+	isolateAccounts := excludeUnhealthy && len(h.selected) == 0
+	var batch Batch
+	var err error
+	if isolateAccounts && batchID == "" {
+		batch, err = s.loadDashboardBatch(ctx)
+	} else {
+		batch, err = s.loadBatch(ctx, batchID, h.selected)
+	}
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrRunning) {
 		return today, nil
 	}
@@ -180,7 +202,13 @@ func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batch
 	if batch.At.After(now) {
 		return today, nil
 	}
+	if isolateAccounts {
+		batch.Accounts, _ = batch.HealthyAccounts()
+	}
 	for _, run := range batch.Runs {
+		if !slices.Contains(batch.Accounts, run.Account) {
+			continue
+		}
 		at := run.Result.ObservedAt
 		if !at.IsZero() && (at.Before(h.stamp) || at.After(now)) {
 			return today, nil
@@ -193,7 +221,10 @@ func (s *Service) loadToday(ctx context.Context, h history, now time.Time, batch
 	}
 	today.Overview = overview.Overview
 	today.Quality = comparableCoverage(overview.Overview, overview.ObservedAt)
-	today.expected = batch.Expected
+	today.expected = make(scopePlan, len(batch.Accounts))
+	for _, account := range batch.Accounts {
+		today.expected[account] = batch.Expected.accountMetadata(account)
+	}
 	return today, nil
 }
 
@@ -212,11 +243,13 @@ func (h history) overview(date time.Time) dayOverview {
 	boundary := date.AddDate(0, 0, 1)
 	b := h.closes[boundary.Format(dateLayout)]
 	var expected scopePlan
+	accounts := h.selected
 	if b != nil {
 		expected = b.expected
+		accounts = b.accounts
 	}
-	snapshots := make([]holdings.Snapshot, 0, len(h.selected))
-	for _, id := range h.selected {
+	snapshots := make([]holdings.Snapshot, 0, len(accounts))
+	for _, id := range accounts {
 		s := holdings.Snapshot{Account: id, ExpectedScopes: []string{}}
 		if b != nil {
 			s = expected.snapshot(id, b.id, b.latest)
@@ -243,8 +276,6 @@ func (h history) overview(date time.Time) dayOverview {
 		switch {
 		case !date.Before(h.stamp):
 			coverage.Reasons = []string{"北京时间当天尚未结束"}
-		case len(h.selected) == 0:
-			coverage.Reasons = []string{"没有选中可查看的账号"}
 		default:
 			coverage.Reasons = append([]string{"尚无该日的日终观测"}, coverage.Reasons...)
 		}
@@ -274,7 +305,7 @@ func (h history) day(date time.Time) dailySummary {
 	if isToday && open.ObservedAt != nil && result.ObservedAt != nil && open.ObservedAt.After(*result.ObservedAt) {
 		// 迟到的自动边界批次不能作为较早普通批次的期初。
 		open.TotalUSD = nil
-		open.Quality.Accounts = nil
+		open.Quality.Accounts = []string{}
 		openingMissingReason = "日初观测晚于本批采集"
 	}
 	result.OpeningUSD = open.TotalUSD
@@ -288,26 +319,30 @@ func (h history) day(date time.Time) dailySummary {
 		result.ReturnMissing = openingMissingReason
 		result.Coverage.Quality = "partial"
 		result.Coverage.Reasons = append(result.Coverage.Reasons, result.ReturnMissing)
-	} else if !sameScopes(open.expected, close.expected, h.selected) {
-		result.ReturnMissing = "日初和期末的采集范围不同"
+	} else if !sameScopes(open.expected, close.expected) {
+		result.ReturnMissing = differentDailyScopes
 		result.Coverage.Quality = "partial"
 		result.Coverage.Accounts = []string{}
 		result.Coverage.Reasons = append(result.Coverage.Reasons, result.ReturnMissing)
 	} else {
 		diff := result.ClosingUSD.Sub(*result.OpeningUSD)
 		result.AssetChange = &diff
+		result.expected = close.expected
 	}
 	return result
 }
 
-func sameScopes(a, b scopePlan, accounts []string) bool {
-	for _, account := range accounts {
-		left, right := a.snapshot(account, "", time.Time{}), b.snapshot(account, "", time.Time{})
-		if left.Provider != right.Provider || len(left.Scopes()) != len(right.Scopes()) {
+func sameScopes(a, b scopePlan) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for account, left := range a {
+		right, included := b[account]
+		if !included || left.Provider != right.Provider || len(left.Scopes) != len(right.Scopes) {
 			return false
 		}
-		for _, scope := range left.Scopes() {
-			if !slices.Contains(right.Scopes(), scope) {
+		for _, scope := range left.Scopes {
+			if !slices.Contains(right.Scopes, scope) {
 				return false
 			}
 		}
@@ -330,16 +365,28 @@ func (h history) period(from, to time.Time) ([]dailySummary, *decimal.Decimal, i
 	var last *time.Time
 	total := decimal.Zero
 	usable := 0
-	comparable := append([]string{}, h.selected...)
+	comparable := []string{}
+	var expected scopePlan
+	mixedScopes := false
 	for date := from; !date.After(to); date = date.AddDate(0, 0, 1) {
 		point := h.day(date)
+		if len(days) == 0 {
+			comparable = point.Coverage.Accounts
+		} else {
+			comparable = intersectAccounts(comparable, point.Coverage.Accounts)
+		}
 		days = append(days, point)
-		comparable = intersectAccounts(comparable, point.Coverage.Accounts)
 		if point.Coverage.ObservedAt != nil {
 			last = point.Coverage.ObservedAt
 		}
 		if point.AssetChange != nil {
-			total = total.Add(*point.AssetChange)
+			if usable == 0 {
+				expected = point.expected
+			}
+			mixedScopes = mixedScopes || !sameScopes(expected, point.expected)
+			if !mixedScopes {
+				total = total.Add(*point.AssetChange)
+			}
 			usable++
 		}
 	}
@@ -351,12 +398,16 @@ func (h history) period(from, to time.Time) ([]dailySummary, *decimal.Decimal, i
 			reasons = append(reasons, "部分日期没有可比的日初和日终权益")
 		}
 	}
+	if mixedScopes {
+		comparable = []string{}
+		reasons = append(reasons, differentPeriodScopes)
+	}
 	coverage := historyCoverage{Coverage: holdings.Coverage{Quality: "partial", Reasons: reasons, Accounts: comparable}, ObservedAt: last}
 	if last == nil {
 		coverage.Quality = "unavailable"
 	}
-	if usable == 0 {
-		return days, nil, 0, coverage
+	if usable == 0 || mixedScopes {
+		return days, nil, usable, coverage
 	}
 	return days, &total, usable, coverage
 }
