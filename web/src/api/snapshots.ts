@@ -232,16 +232,21 @@ export function disableAccount(id: string) {
 export function rotateAccount(id: string, body: Credentials) {
   return mutate("accounts/" + id + "/credentials", "PUT", body, accountSchema);
 }
-const syncItem = z.object({
+const syncTask = z.object({
   batchId: z.uuid(),
   accountId: z.uuid(),
   wallet,
+  requestPhase: z.enum(["queued", "requesting", "waiting"]).nullish(),
+  retryCount: z.number().int().nonnegative().optional(),
+  retryReason: z.string().nullish(),
+  retryStage: z.string().nullish(),
+  retryPage: z.number().int().positive().nullish(),
+  nextRetryAt: z.iso.datetime({ offset: true }).nullish(),
+});
+const syncItem = syncTask.extend({
   state: z.enum(["started", "already_running"]),
 });
-const syncStatus = z.object({
-  batchId: z.uuid(),
-  accountId: z.uuid(),
-  wallet,
+const syncStatus = syncTask.extend({
   state: z.enum([
     "running",
     "succeeded",
@@ -266,6 +271,9 @@ export function refresh(accountIds: string[], wallets?: Wallet[]) {
 }
 export function sync(batchId: string, signal: AbortSignal) {
   return get("sync/" + batchId, signal, z.array(syncStatus));
+}
+export function activeSync(signal: AbortSignal) {
+  return get("sync/active", signal, z.array(syncStatus));
 }
 const position = positionAmounts.extend({
   accountId: z.uuid(),

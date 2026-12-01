@@ -3,7 +3,6 @@ module bifrost
 go 1.25.7
 
 require (
-	github.com/binance/binance-connector-go v0.8.0
 	github.com/go-webauthn/webauthn v0.16.5
 	github.com/jackc/pgx/v5 v5.7.6
 	github.com/longbridge/openapi-go v0.32.0
@@ -17,7 +16,6 @@ require (
 	github.com/Allenxuxu/ringbuffer v0.0.11 // indirect
 	github.com/BurntSushi/toml v1.3.2 // indirect
 	github.com/Netflix/go-env v0.0.0-20220526054621-78278af1949d // indirect
-	github.com/bitly/go-simplejson v0.5.1 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/x v0.2.3 // indirect

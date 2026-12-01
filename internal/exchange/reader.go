@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"bifrost/internal/accounts"
-	sdk "github.com/binance/binance-connector-go"
+	"bifrost/internal/holdingrequest"
 )
 
 type Reader struct {
@@ -87,6 +87,13 @@ func (r *Reader) calibrate(ctx context.Context, futures bool) error {
 	if futures {
 		addr = "https://fapi.binance.com/fapi/v1/time"
 	}
+	ctx = holdingrequest.WithOperation(ctx, holdingrequest.BinanceClock, 0)
+	return holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(ctx context.Context) error {
+		return r.readClock(ctx, addr)
+	})
+}
+
+func (r *Reader) readClock(ctx context.Context, addr string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 	if err != nil {
 		return errors.New("invalid clock request")
@@ -94,12 +101,18 @@ func (r *Reader) calibrate(ctx context.Context, futures bool) error {
 	before := time.Now()
 	res, err := r.HTTP.Do(req)
 	if err != nil {
-		return errors.New("exchange clock unavailable")
+		return holdingrequest.TransportFailure(err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return exchangeFailure(ctx, res)
+	}
 	var clock struct{ ServerTime int64 }
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 2048)).Decode(&clock) != nil || clock.ServerTime <= 0 {
-		return errors.New("invalid exchange clock")
+	if err := readJSON(res.Body, 2048, &clock); err != nil {
+		return err
+	}
+	if clock.ServerTime <= 0 {
+		return &holdingrequest.Failure{Code: holdingrequest.InvalidResponse}
 	}
 	r.offsetMillis = before.Add(time.Since(before)/2).UnixMilli() - clock.ServerTime
 	r.clockReady = true
@@ -117,20 +130,45 @@ func (r *Reader) Do(ctx context.Context, method, path string, args url.Values, o
 			return err
 		}
 	}
-	if path == "/api/v3/account" {
-		c := sdk.NewClient(r.Credentials.APIKey, r.Credentials.APISecret)
-		c.TimeOffset = r.offsetMillis
-		c.HTTPClient = r.HTTP
-		data, err := c.NewGetAccountService().Do(ctx)
-		if err != nil {
-			return errors.New("spot balance unavailable")
-		}
-		raw, err := json.Marshal(data)
-		if err != nil {
-			return errors.New("invalid spot response")
-		}
-		return json.Unmarshal(raw, out)
+	ctx = binanceOperation(ctx, path, args)
+	return holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(ctx context.Context) error {
+		return r.read(ctx, method, path, args, out, keyOnly, public)
+	})
+}
+
+func binanceOperation(ctx context.Context, path string, args url.Values) context.Context {
+	var stage holdingrequest.Stage
+	var page int
+	switch path {
+	case "/api/v3/account":
+		stage = holdingrequest.SpotBalance
+	case "/sapi/v1/asset/get-funding-asset":
+		stage = holdingrequest.FundingBalance
+	case "/sapi/v1/asset/wallet/balance":
+		stage = holdingrequest.FundingWallet
+	case "/sapi/v1/equity/market/tokenized-assets":
+		stage = holdingrequest.BStocksDirectory
+	case "/sapi/v1/equity/market/exchangeInfo":
+		stage = holdingrequest.EquityDirectory
+	case "/sapi/v1/equity/market/quote":
+		stage = holdingrequest.EquityQuote
+	case "/sapi/v1/simple-earn/flexible/position":
+		stage = holdingrequest.EarnFlexible
+		page, _ = strconv.Atoi(args.Get("current"))
+	case "/sapi/v1/simple-earn/locked/position":
+		stage = holdingrequest.EarnLocked
+		page, _ = strconv.Atoi(args.Get("current"))
+	case "/fapi/v1/accountConfig":
+		stage = holdingrequest.FuturesConfig
+	case "/fapi/v3/account":
+		stage = holdingrequest.FuturesBalance
+	case "/fapi/v3/positionRisk":
+		stage = holdingrequest.FuturesPositions
 	}
+	return holdingrequest.WithDefaultOperation(ctx, stage, page)
+}
+
+func (r *Reader) read(ctx context.Context, method, path string, args url.Values, out any, keyOnly, public bool) error {
 	base := "https://api.binance.com"
 	if strings.HasPrefix(path, "/fapi/") {
 		base = "https://fapi.binance.com"
@@ -161,17 +199,32 @@ func (r *Reader) Do(ctx context.Context, method, path string, args url.Values, o
 	}
 	res, err := r.HTTP.Do(req)
 	if err != nil {
-		return errors.New("exchange unavailable")
+		return holdingrequest.TransportFailure(err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return exchangeFailure(ctx, res)
+	}
+	return readJSON(res.Body, 16<<20, out)
+}
+
+func readJSON(reader io.Reader, limit int64, out any) error {
+	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return holdingrequest.TransportFailure(err)
+	}
+	if int64(len(body)) > limit || json.Unmarshal(body, out) != nil {
+		return &holdingrequest.Failure{Code: holdingrequest.InvalidResponse}
+	}
+	return nil
+}
+
+func exchangeFailure(ctx context.Context, res *http.Response) error {
+	if holdingrequest.Active(ctx) {
+		return holdingrequest.HTTPFailure(res.StatusCode, res.Header.Get("Retry-After"), time.Now())
+	}
 	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusTeapot {
 		return throttleError(res)
 	}
-	if res.StatusCode != 200 {
-		return fmt.Errorf("exchange read failed (HTTP %d)", res.StatusCode)
-	}
-	if err = json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(out); err != nil {
-		return errors.New("invalid exchange response")
-	}
-	return nil
+	return fmt.Errorf("exchange read failed (HTTP %d)", res.StatusCode)
 }

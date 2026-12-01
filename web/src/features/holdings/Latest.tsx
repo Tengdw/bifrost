@@ -79,11 +79,13 @@ export function Latest({
   revision = 0,
   managed = false,
   accountNames = [],
+  onBatchChange,
 }: {
   accountIds?: string[];
   revision?: number;
   managed?: boolean;
   accountNames?: Account[];
+  onBatchChange?: (batchId: string | null) => void;
 }) {
   const formats = useProviderAmountFormatters();
   const { assetAmount } = formats();
@@ -98,9 +100,13 @@ export function Latest({
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     setState({ kind: "loading" });
+    onBatchChange?.(null);
     latest(controller.signal, accountIds)
       .then((data) => {
-        if (!controller.signal.aborted) setState({ kind: "ready", data });
+        if (!controller.signal.aborted) {
+          setState({ kind: "ready", data });
+          onBatchChange?.(data.overview.batchId);
+        }
       })
       .catch((e: unknown) => {
         if (
@@ -126,7 +132,7 @@ export function Latest({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [attempt, accountIds.join(","), revision]);
+  }, [attempt, accountIds.join(","), revision, onBatchChange]);
   if (state.kind !== "ready")
     return (
       <section className="bf-panel bf-empty-state" aria-live="polite">

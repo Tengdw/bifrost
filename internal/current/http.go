@@ -91,6 +91,15 @@ func (s *Service) Handler() http.Handler {
 		}
 		if strings.HasPrefix(path, "/api/v1/sync/") && r.Method == "GET" {
 			id := strings.TrimPrefix(path, "/api/v1/sync/")
+			if id == "active" {
+				tasks, err := s.ActiveStatus(r.Context())
+				if err != nil {
+					fail(w, 503, "read_failed")
+					return
+				}
+				reply(w, 200, tasks)
+				return
+			}
 			if !validID(id) {
 				fail(w, 400, "invalid_batch")
 				return
@@ -130,6 +139,7 @@ func (s *Service) Handler() http.Handler {
 		if path == "/api/v1/overview" {
 			allowed["basis"] = true
 			allowed["excludeUnhealthy"] = true
+			allowed["accountFallback"] = true
 		} else {
 			for _, k := range []string{"batchId", "wallet", "scope", "assetClass", "cursor", "limit"} {
 				allowed[k] = true
@@ -140,6 +150,11 @@ func (s *Service) Handler() http.Handler {
 				fail(w, 400, "invalid_query")
 				return
 			}
+		}
+		accountFallback := q.Get("accountFallback")
+		if q.Has("accountFallback") && accountFallback != "true" && accountFallback != "false" {
+			fail(w, 400, "invalid_query")
+			return
 		}
 		excludeUnhealthy := q.Get("excludeUnhealthy")
 		if q.Has("excludeUnhealthy") && excludeUnhealthy != "true" && excludeUnhealthy != "false" {
@@ -212,15 +227,28 @@ func (s *Service) Handler() http.Handler {
 			return
 		}
 		if path == "/api/v1/overview" {
+			var display *dashboardDisplay
+			if accountFallback == "true" {
+				value, err := s.dashboardDisplay(r.Context(), b)
+				if err != nil {
+					fail(w, 503, "read_failed")
+					return
+				}
+				display = &value
+			}
 			var excluded []string
 			if isolateAccounts {
 				b.Accounts, excluded = b.HealthyAccounts()
 			}
 			reply(w, 200, struct {
 				holdings.LatestOverview
-				StaleWallets       []map[string]any `json:"staleWallets"`
-				ExcludedAccountIDs []string         `json:"excludedAccountIds,omitempty"`
-			}{b.Overview(), b.staleWallets(wallet, class), excluded})
+				Display            *dashboardDisplay `json:"display,omitempty"`
+				StaleWallets       []map[string]any  `json:"staleWallets"`
+				ExcludedAccountIDs []string          `json:"excludedAccountIds,omitempty"`
+			}{
+				LatestOverview: b.Overview(), Display: display,
+				StaleWallets: b.staleWallets(wallet, class), ExcludedAccountIDs: excluded,
+			})
 			return
 		}
 		rows := []map[string]any{}

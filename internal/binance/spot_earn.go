@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
 
 	"github.com/shopspring/decimal"
@@ -79,6 +80,7 @@ func (c Collector) spotEarnWalletDetails(ctx context.Context) (spot, earn map[st
 		WalletName    string
 		AssetBalances []struct{ Asset, Free, Locked string }
 	}
+	ctx = holdingrequest.WithOperation(ctx, holdingrequest.SpotEarnReconcile, 0)
 	if err := c.Client.Do(ctx, "GET", "/sapi/v1/asset/wallet/balance", url.Values{"needBalanceDetail": {"true"}}, &wallets); err != nil {
 		return nil, nil, err
 	}

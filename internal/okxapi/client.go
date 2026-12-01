@@ -13,10 +13,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"bifrost/internal/holdingrequest"
 )
 
 const (
@@ -99,15 +100,33 @@ func (c *Client) Get(ctx context.Context, credentials Credentials, path string, 
 		return errors.New("unsupported OKX read endpoint")
 	}
 	keys := cooldownKeys(domain, path, credentials)
+	if holdingrequest.Active(ctx) {
+		var prepare func(context.Context) (func(bool), error)
+		if path == AssetBillsHistory {
+			prepare = func(ctx context.Context) (func(bool), error) {
+				return c.acquireBillsHistorySlot(ctx, keys, true)
+			}
+		}
+		scope := holdingrequest.OKXScope(strings.TrimPrefix(domain, "https://"))
+		cooldown := func() time.Time { return c.cooldownUntil(keys) }
+		return holdingrequest.DoWithCooldown(ctx, scope, cooldown, prepare, func(ctx context.Context) error {
+			return c.get(ctx, credentials, domain, path, query, out, keys)
+		})
+	}
 	if path == AssetBillsHistory {
-		release, err := c.acquireBillsHistorySlot(ctx, keys)
+		release, err := c.acquireBillsHistorySlot(ctx, keys, false)
 		if err != nil {
 			return err
 		}
-		defer release()
-	} else if remaining := c.cooldown(keys); remaining > 0 {
+		defer release(true)
+	} else if remaining := time.Until(c.cooldownUntil(keys)); remaining > 0 {
 		return rateLimited{delay: remaining}
 	}
+	return c.get(ctx, credentials, domain, path, query, out, keys)
+}
+
+func (c *Client) get(ctx context.Context, credentials Credentials, domain, path string, query url.Values, out any, keys []cooldownKey) error {
+	managed := holdingrequest.Active(ctx)
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
@@ -126,14 +145,21 @@ func (c *Client) Get(ctx context.Context, credentials Credentials, path string, 
 
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if managed {
+			return holdingrequest.TransportFailure(err)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return errors.New("OKX read request failed")
 	}
 	defer resp.Body.Close()
+	retryAfter := resp.Header.Get("Retry-After")
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return c.throttle(keys, retryDelay(resp.Header.Get("Retry-After")))
+		return c.throttle(keys, retryAfter, managed)
+	}
+	if managed && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusBadRequest {
+		return holdingrequest.HTTPFailure(resp.StatusCode, retryAfter, time.Now())
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	var envelope struct {
@@ -141,19 +167,40 @@ func (c *Client) Get(ctx context.Context, credentials Credentials, path string, 
 		Data json.RawMessage `json:"data"`
 	}
 	if err != nil || len(body) > maxResponse || json.Unmarshal(body, &envelope) != nil {
+		if managed {
+			if err != nil {
+				return holdingrequest.TransportFailure(err)
+			}
+			return holdingrequest.DecodeFailure(err)
+		}
 		if resp.StatusCode != http.StatusOK {
 			return &APIError{StatusCode: resp.StatusCode}
 		}
 		return errors.New("invalid OKX response envelope")
 	}
 	if envelope.Code == "50011" || envelope.Code == "50040" {
-		return c.throttle(keys, retryDelay(resp.Header.Get("Retry-After")))
+		return c.throttle(keys, retryAfter, managed)
 	}
 	if resp.StatusCode != http.StatusOK || envelope.Code != "0" {
+		if managed {
+			switch envelope.Code {
+			case "50004":
+				return holdingrequest.HTTPFailure(http.StatusRequestTimeout, retryAfter, time.Now())
+			case "50007", "50100", "50119", "50120", "50121":
+				return &holdingrequest.Failure{Code: holdingrequest.PermissionDenied}
+			}
+			if envelope.Code == "" {
+				return &holdingrequest.Failure{Code: holdingrequest.InvalidResponse}
+			}
+			return &holdingrequest.Failure{Code: holdingrequest.RequestFailed}
+		}
 		return &APIError{StatusCode: resp.StatusCode, Code: numericCode(envelope.Code)}
 	}
 	data := bytes.TrimSpace(envelope.Data)
 	if len(data) == 0 || data[0] != '[' || json.Unmarshal(data, out) != nil {
+		if managed {
+			return &holdingrequest.Failure{Code: holdingrequest.InvalidResponse}
+		}
 		return errors.New("invalid OKX response data")
 	}
 	return nil
@@ -188,15 +235,3 @@ type rateLimited struct{ delay time.Duration }
 
 func (e rateLimited) Error() string             { return "OKX read rate limited" }
 func (e rateLimited) RetryDelay() time.Duration { return e.delay }
-
-func retryDelay(header string) time.Duration {
-	if seconds, err := strconv.Atoi(header); err == nil && seconds > 0 && seconds <= 86400 {
-		return time.Duration(seconds) * time.Second
-	}
-	if date, err := http.ParseTime(header); err == nil {
-		if delay := time.Until(date); delay > 0 {
-			return delay
-		}
-	}
-	return time.Minute
-}

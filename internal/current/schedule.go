@@ -38,6 +38,13 @@ func (s *Service) StartScheduler(ctx context.Context, enabled bool) error {
 		_ = conn.Close(ctx)
 		return fmt.Errorf("cannot acquire workspace collector lock; check for another running instance")
 	}
+	if s.requestGate != nil {
+		if err := s.requestGate.Restore(ctx); err != nil {
+			slog.ErrorContext(ctx, "restore exchange bans failed", "reason", applog.FailureReason(err))
+			_ = conn.Close(ctx)
+			return fmt.Errorf("cannot restore holdings exchange bans; verify database migrations")
+		}
+	}
 	if err := s.Recover(ctx); err != nil {
 		_ = conn.Close(ctx)
 		return err

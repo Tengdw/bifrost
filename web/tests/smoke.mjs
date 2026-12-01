@@ -100,6 +100,8 @@ async function chooseOption(combobox, label) {
   if ((await combobox.getAttribute("aria-expanded")) !== "true") {
     await combobox.press("Enter");
   }
+  // The account list is loaded asynchronously when the workspace opens.
+  await page.locator(".ant-select-dropdown:visible").getByText(label, { exact: true }).first().waitFor();
   // Use the combobox's keyboard selection while the narrow viewport scrolls.
   const visited = new Set();
   for (;;) {
@@ -234,7 +236,7 @@ try {
   assert.equal((await refreshed).status(), 202);
   const collection = page.getByRole("region", { name: "采集范围" });
   const completed = collection.getByRole("cell", {
-    name: "succeeded",
+    name: "采集成功",
     exact: true,
   });
   await completed.nth(7).waitFor({ timeout: 30000 });
@@ -635,7 +637,7 @@ try {
     .getByRole("row")
     .filter({ hasText: okxAccount.alias })
     .filter({ hasText: "交易账户净权益" })
-    .getByRole("cell", { name: "succeeded", exact: true })
+    .getByRole("cell", { name: "采集成功", exact: true })
     .waitFor({ timeout: 30_000 });
   await page
     .getByRole("region", { name: "同批持仓明细" })

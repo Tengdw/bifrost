@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/okxapi"
 
 	"github.com/shopspring/decimal"
@@ -56,6 +57,7 @@ func (c Collector) fixedEarn(ctx context.Context, r *collection.Result) {
 func (c Collector) fixedEarnPrincipal(ctx context.Context, observedMillis int64) (map[string]decimal.Decimal, error) {
 	principal := make(map[string]decimal.Decimal)
 	seen := make(map[uint64]fixedEarnBill)
+	pageNumber := 0
 	for _, billType := range [...]string{"339", "340", "341", "342"} {
 		query := url.Values{"type": {billType}, "pagingType": {"2"}, "limit": {strconv.Itoa(fixedEarnPageSize)}}
 		var after uint64
@@ -64,7 +66,9 @@ func (c Collector) fixedEarnPrincipal(ctx context.Context, observedMillis int64)
 			if err := ctx.Err(); err != nil {
 				return nil, fixedEarnReadError(billType, err)
 			}
-			if err := c.Client.Get(ctx, c.Credentials, okxapi.AssetBillsHistory, query, &page); err != nil {
+			pageNumber++
+			requestCtx := holdingrequest.WithOperation(ctx, holdingrequest.EarnFixedBills, pageNumber)
+			if err := c.Client.Get(requestCtx, c.Credentials, okxapi.AssetBillsHistory, query, &page); err != nil {
 				return nil, fixedEarnReadError(billType, err)
 			}
 			if ctx.Err() != nil || page == nil {
@@ -123,7 +127,10 @@ func (c Collector) fixedEarnPrincipal(ctx context.Context, observedMillis int64)
 func fixedEarnReadError(billType string, err error) error {
 	var apiErr *okxapi.APIError
 	var throttled interface{ RetryDelay() time.Duration }
+	var failure *holdingrequest.Failure
 	switch {
+	case errors.As(err, &failure):
+		return fmt.Errorf("OKX 定期简单赚币本金账单读取失败：%w", failure)
 	case errors.As(err, &apiErr):
 		return fmt.Errorf("OKX 定期简单赚币本金账单读取失败（%s）：%w", billType, apiErr)
 	case errors.As(err, &throttled):

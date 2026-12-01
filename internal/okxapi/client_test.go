@@ -11,9 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
+
+	"bifrost/internal/holdingrequest"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -157,6 +162,157 @@ func TestGetCachesCooldownByDomainAccountAndEndpoint(t *testing.T) {
 			if err := client.Get(ctx, first, AccountConfig, nil, &out); err != nil || requests != 5 {
 				t.Fatal("request did not resume after cooldown", err)
 			}
+		})
+	}
+}
+
+func TestAccountConfigSharesCooldownBetweenVerificationAndHoldings(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+	}{
+		{"HTTP 429", "", http.StatusTooManyRequests},
+		{"OKX 50011", `{"code":"50011","data":[]}`, http.StatusOK},
+		{"OKX 50040", `{"code":"50040","data":[]}`, http.StatusBadRequest},
+	} {
+		for _, first := range []string{"verification", "holdings"} {
+			t.Run(tc.name+"/"+first, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const delay = 7 * time.Second
+					start := time.Now()
+					var requests atomic.Int32
+					client := NewClient("", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+						if requests.Add(1) == 1 {
+							return &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {"7"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+						}
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":"0","data":[{"uid":"42","perm":"read_only"}]}`))}, nil
+					})})
+					unbound := Credentials{APIKey: "test-key"}
+					bound := unbound
+					bound.AccountID = "account-a"
+					verify := func() error {
+						_, err := ReadOnlyAccountConfig(t.Context(), client, unbound)
+						return err
+					}
+					assertThrottled := func(err error) {
+						t.Helper()
+						var throttle interface{ RetryDelay() time.Duration }
+						if calls := requests.Load(); !errors.As(err, &throttle) || throttle.RetryDelay() != delay || calls != 1 {
+							t.Fatalf("verification throttle = %v after %d requests", err, calls)
+						}
+					}
+					if first == "verification" {
+						assertThrottled(verify())
+					}
+					gate, slots := holdingrequest.NewGate(nil), make(chan struct{}, 1)
+					root, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
+					var latest atomic.Pointer[holdingrequest.Progress]
+					ctx, wallet := holdingrequest.WithWallet(root, gate, slots, func(p holdingrequest.Progress) { latest.Store(&p) })
+					done := make(chan error, 1)
+					go func() {
+						_, err := ReadOnlyAccountConfig(ctx, client, bound)
+						done <- err
+					}()
+					synctest.Wait()
+					progress := latest.Load()
+					if progress.RequestPhase == nil || *progress.RequestPhase != holdingrequest.Waiting ||
+						progress.NextRetryAt == nil || !progress.NextRetryAt.Equal(start.Add(delay)) || len(slots) != 0 || requests.Load() != 1 {
+						t.Fatalf("holdings did not wait outside the slot: progress=%+v slots=%d requests=%d", progress, len(slots), requests.Load())
+					}
+					assertThrottled(verify())
+					if err := <-done; err != nil || requests.Load() != 2 || time.Since(start) != delay {
+						t.Fatalf("holdings resumed after %v with %d requests: %v", time.Since(start), requests.Load(), err)
+					}
+					wantRetries := 0
+					if first == "holdings" {
+						wantRetries = 1
+					}
+					if retries := wallet.Finish(nil).RetryCount; retries != wantRetries {
+						t.Fatalf("holdings retries = %d, want %d", retries, wantRetries)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestHoldingsRechecksOKXCooldownAfterQueueing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var requests atomic.Int32
+		client := NewClient("", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			if requests.Add(1) == 1 {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"2"}}, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":"0","data":[]}`))}, nil
+		})})
+		credentials := Credentials{APIKey: "test-key"}
+		get := func(ctx context.Context, path string) error {
+			var out []any
+			return client.Get(ctx, credentials, path, nil, &out)
+		}
+		gate, slots := holdingrequest.NewGate(nil), make(chan struct{}, 1)
+		slots <- struct{}{}
+		root, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var latest atomic.Pointer[holdingrequest.Progress]
+		ctx, wallet := holdingrequest.WithWallet(root, gate, slots, func(p holdingrequest.Progress) { latest.Store(&p) })
+		done := make(chan error, 1)
+		go func() { done <- get(ctx, AccountConfig) }()
+		synctest.Wait()
+		if progress := latest.Load(); requests.Load() != 0 || progress.RequestPhase == nil || *progress.RequestPhase != holdingrequest.Queued {
+			t.Fatalf("holdings bypassed the full request slots: progress=%+v requests=%d", progress, requests.Load())
+		}
+		var throttle interface{ RetryDelay() time.Duration }
+		if err := get(t.Context(), AccountConfig); !errors.As(err, &throttle) {
+			t.Fatalf("expected verification to record a cooldown: %v", err)
+		}
+		<-slots
+		synctest.Wait()
+		if progress := latest.Load(); requests.Load() != 1 || progress.RequestPhase == nil || *progress.RequestPhase != holdingrequest.Waiting || len(slots) != 0 {
+			t.Fatalf("queued holdings ignored cooldown or held its slot: progress=%+v slots=%d requests=%d", progress, len(slots), requests.Load())
+		}
+		other, _ := holdingrequest.WithWallet(t.Context(), gate, slots, nil)
+		if err := get(other, "/api/v5/asset/balances"); err != nil || !time.Now().Equal(start) {
+			t.Fatalf("independent endpoint waited behind account config cooldown: %v", err)
+		}
+		if err := <-done; err != nil || requests.Load() != 3 || wallet.Finish(err).RetryCount != 0 {
+			t.Fatalf("queued holdings did not resume as a first attempt: requests=%d error=%v", requests.Load(), err)
+		}
+	})
+}
+
+func TestHoldingsOKXTransportAndJSONFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     func() io.ReadCloser
+		err      error
+		wantCode string
+		retries  int
+	}{
+		{name: "connection reset", err: syscall.ECONNRESET, wantCode: holdingrequest.ConnectionInterrupted, retries: 2},
+		{name: "truncated response", body: func() io.ReadCloser { return io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)) }, wantCode: holdingrequest.ConnectionInterrupted, retries: 2},
+		{name: "complete malformed JSON", body: func() io.ReadCloser { return io.NopCloser(strings.NewReader(`{"code":"0","data":[`)) }, wantCode: holdingrequest.InvalidResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				client := NewClient("", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					if tc.err != nil {
+						return nil, tc.err
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: tc.body()}, nil
+				})})
+				ctx, wallet := holdingrequest.WithWallet(t.Context(), holdingrequest.NewGate(nil), make(chan struct{}, 1), nil)
+				var out []any
+				err := client.Get(ctx, Credentials{}, AccountConfig, nil, &out)
+				if code := holdingrequest.Classified(err).Code; code != tc.wantCode || calls != 1+tc.retries || wallet.Finish(err).RetryCount != tc.retries {
+					t.Fatalf("code=%s calls=%d error=%v, want %s and %d calls", code, calls, err, tc.wantCode, 1+tc.retries)
+				}
+			})
 		})
 	}
 }

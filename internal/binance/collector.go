@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
 
 	"github.com/shopspring/decimal"
@@ -47,11 +48,11 @@ type observation struct {
 }
 
 func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
-	now := time.Now().UTC()
+	now := time.Now
 	if c.Now != nil {
-		now = c.Now()
+		now = c.Now
 	}
-	r := observation{Result: Result{ObservedAt: now, Complete: true, Reasons: []string{}, Items: []holdings.Item{}, Positions: []Position{}, Quotes: map[string]Quote{}, Components: map[string]map[string]string{}}, blocked: map[string]bool{}}
+	r := observation{Result: Result{ObservedAt: now().UTC(), Complete: true, Reasons: []string{}, Items: []holdings.Item{}, Positions: []Position{}, Quotes: map[string]Quote{}, Components: map[string]map[string]string{}}, blocked: map[string]bool{}}
 	var err error
 	switch wallet {
 	case "spot":
@@ -67,8 +68,10 @@ func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
 	}
 	if err != nil {
 		r.Complete = false
-		return r.Result, err
+		return r.Result, holdingrequest.InvalidData(ctx, err)
 	}
+	// 分页或重试可能跨过北京时间零点，数量观察使用读取完毕的时刻。
+	r.ObservedAt = now().UTC()
 	for j := range r.Items {
 		i := &r.Items[j]
 		if r.blocked[i.Key] || i.Quantity.IsZero() {

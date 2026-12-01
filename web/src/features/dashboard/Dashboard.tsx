@@ -14,7 +14,9 @@ import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
 import { coverageMessages } from "../../shared/coverageMessages";
 import type { CoverageAccount } from "../../shared/coverageMessages";
 import type {
+  AccountCollection,
   AccountOption,
+  AllocationGroup,
   Amount,
   Calendar,
   Daily,
@@ -117,8 +119,22 @@ export function Dashboard({
   const { account, range, month } = selection;
   const allAccountsExcluded =
     excludedAccountNames.length > 0 && overview?.accounts.length === 0;
+  const hasFallback =
+    overview?.accounts.some((row) => row.collection?.source === "fallback") ??
+    false;
+  const affectedAccounts = overview?.accounts.filter(
+    (row) =>
+      row.collection &&
+      (row.collection.source === "fallback" || row.totalUsd === null),
+  );
+  const hasCollectionDetails = overview?.accounts.some((row) => row.collection);
   const partialEquity =
     overview?.totalUsd === null && overview.pricedSubtotalUsd !== null;
+  const equityTitle = partialEquity
+    ? "已估值小计"
+    : hasFallback && overview?.totalUsd != null
+      ? "组合权益（含上次估值）"
+      : "最新权益";
   const {
     notices: coverageNotices,
     diagnostics,
@@ -305,7 +321,9 @@ export function Dashboard({
 
   const symbols = symbolAllocation(overview);
   const bySymbol = allocationMode === "按标的";
-  const groups = bySymbol ? symbols.groups : (overview?.wallets ?? []);
+  const groups: AllocationGroup[] = bySymbol
+    ? symbols.groups
+    : (overview?.wallets ?? []);
   const pricedDistribution = bySymbol && symbols.pricedOnly;
   const accountScopes = orderedScopes(
     overview?.accounts.flatMap((row) => row.wallets.map(({ key }) => key)) ??
@@ -431,7 +449,7 @@ export function Dashboard({
         {notices}
         <section className="hero" aria-label="最新采集摘要">
           <div className="hero-equity">
-            <h2>{partialEquity ? "已估值持仓合计" : "最新权益"}</h2>
+            <h2>{equityTitle}</h2>
             {overview?.observedAt && (
               <p className="stamp">
                 观察时间{" "}
@@ -443,11 +461,40 @@ export function Dashboard({
             <strong className="worth">
               {usd(overview?.totalUsd ?? overview?.pricedSubtotalUsd ?? null)}
             </strong>
+            {partialEquity && hasFallback && (
+              <p className="hero-reason">含上次估值</p>
+            )}
+            {hasFallback && !overview?.observedAt && (
+              <p className="hero-reason">本批暂无成功观察</p>
+            )}
+            {affectedAccounts && affectedAccounts.length > 0 && (
+              <ul className="hero-account-sources" aria-label="账号估值来源">
+                {affectedAccounts.map(({ id, name, collection }) => (
+                  <li key={id}>
+                    <strong>{name}</strong>
+                    {" · "}
+                    {collection?.source === "fallback"
+                      ? "沿用估值"
+                      : collection?.pricedSubtotalUsd != null
+                        ? "估值不全"
+                        : "估值未知"}
+                    {collection?.sourceObservedAt && (
+                      <>
+                        {" "}
+                        <time dateTime={collection.sourceObservedAt}>
+                          {displayTime(collection.sourceObservedAt)}
+                        </time>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
             {overview?.totalUsd === null && !allAccountsExcluded && (
               <>
-                {!overview.observedAt && !hasObservedPartialEarn && (
-                  <p className="hero-reason">暂无成功观察</p>
-                )}
+                {!overview.observedAt &&
+                  !hasObservedPartialEarn &&
+                  !hasFallback && <p className="hero-reason">暂无成功观察</p>}
                 {(coverageNotices.length > 0 || overview.observedAt) && (
                   <p className="hero-reason">
                     {coverageNotices.join("；") || "暂无完整估值"}
@@ -599,11 +646,14 @@ export function Dashboard({
                 options={["按标的", "按钱包"]}
               />
             </div>
-            {pricedDistribution && (
+            {(pricedDistribution || hasFallback) && (
               <p className="allocation-basis">
-                按已估值范围
-                {overview?.pricedSubtotalUsd != null &&
-                  ` · 本批小计 ${usd(overview.pricedSubtotalUsd)}`}
+                {pricedDistribution && "按已估值范围"}
+                {pricedDistribution &&
+                  overview?.pricedSubtotalUsd != null &&
+                  ` · ${hasFallback ? "小计" : "本批小计"} ${usd(overview.pricedSubtotalUsd)}`}
+                {hasFallback &&
+                  (pricedDistribution ? " · 含上次估值" : "含上次估值")}
               </p>
             )}
             <div className="ring">
@@ -646,7 +696,13 @@ export function Dashboard({
                   ) : (
                     <span className="legend-name">{group.name}</span>
                   )}
-                  <b>{usd(group.valueUsd)}</b>
+                  <b>
+                    <AllocationAmount
+                      value={group.valueUsd}
+                      subtotal={bySymbol ? undefined : group.pricedSubtotalUsd}
+                      format={usd}
+                    />
+                  </b>
                   <em>{percent(group.share, 2, false)}</em>
                   {group === symbols.other && (
                     <ul
@@ -793,37 +849,120 @@ export function Dashboard({
         open={accountDetails}
         title="账号资产分布 · USD"
         footer={null}
-        width={760}
+        width={hasCollectionDetails ? 860 : 760}
         onCancel={() => setAccountDetails(false)}
       >
         <Table
           pagination={false}
           size="small"
-          scroll={{ x: 600 }}
+          scroll={{ x: hasCollectionDetails ? 780 : 600 }}
           rowKey="id"
           dataSource={overview?.accounts ?? []}
           locale={{ emptyText: "暂无采集数据" }}
           columns={[
             { title: "账号", dataIndex: "name" },
+            ...(hasCollectionDetails
+              ? [
+                  {
+                    title: "本批更新",
+                    key: "collection",
+                    render: (_: unknown, row: Overview["accounts"][number]) =>
+                      row.collection && (
+                        <AccountUpdate collection={row.collection} />
+                      ),
+                  },
+                ]
+              : []),
             ...accountScopes.map((key) => ({
               title: scopeLabel(key),
               key,
               align: "right" as const,
-              render: (_: unknown, row: Overview["accounts"][number]) =>
-                usdAmount(
-                  row.wallets.find((wallet) => wallet.key === key)?.valueUsd,
-                ),
+              render: (_: unknown, row: Overview["accounts"][number]) => {
+                const wallet = row.wallets.find((wallet) => wallet.key === key);
+                return (
+                  <AllocationAmount
+                    value={wallet?.valueUsd}
+                    subtotal={wallet?.pricedSubtotalUsd}
+                    format={usdAmount}
+                  />
+                );
+              },
             })),
             {
               title: "总值",
               dataIndex: "totalUsd",
               align: "right",
-              render: usdAmount,
+              render: (total: Amount, row: Overview["accounts"][number]) => (
+                <AllocationAmount
+                  value={total}
+                  subtotal={row.collection?.pricedSubtotalUsd}
+                  format={usdAmount}
+                />
+              ),
             },
           ]}
         />
       </Modal>
     </ConfigProvider>
+  );
+}
+
+function AllocationAmount({
+  value,
+  subtotal,
+  format,
+}: {
+  value?: Amount;
+  subtotal?: Amount;
+  format: (value: Amount) => string;
+}) {
+  return (
+    <>
+      <span>{format(value ?? subtotal ?? null)}</span>
+      {value == null && subtotal != null && (
+        <small className="allocation-subtotal">已估值小计</small>
+      )}
+    </>
+  );
+}
+
+function AccountUpdate({ collection }: { collection: AccountCollection }) {
+  const {
+    currentStatus,
+    expectedWallets,
+    observedWallets,
+    source,
+    sourceObservedAt,
+  } = collection;
+  const missing = orderedScopes(
+    expectedWallets.filter((wallet) => !observedWallets.includes(wallet)),
+  );
+  const updated = expectedWallets.length - missing.length;
+  const label =
+    currentStatus === "complete"
+      ? "已更新"
+      : currentStatus === "unavailable"
+        ? "未更新"
+        : missing.length
+          ? `部分更新 ${updated}/${expectedWallets.length}`
+          : "已采集估值不全";
+  return (
+    <div className="account-collection" data-status={currentStatus}>
+      <strong>{label}</strong>
+      {missing.length > 0 && (
+        <div className="account-collection-note">
+          缺失钱包 {missing.map(scopeLabel).join("、")}
+        </div>
+      )}
+      {source === "fallback" && sourceObservedAt && (
+        <div className="account-collection-note">
+          沿用估值{" "}
+          <time dateTime={sourceObservedAt}>
+            {displayTime(sourceObservedAt)}
+          </time>
+        </div>
+      )}
+    </div>
   );
 }
 

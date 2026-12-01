@@ -16,6 +16,7 @@ const okxId = "00000000-0000-4000-8000-000000000008";
 const batchA = "00000000-0000-4000-8000-000000000010";
 const batchB = "00000000-0000-4000-8000-000000000011";
 const batchMissingPrice = "00000000-0000-4000-8000-000000000012";
+const anotherTrackedBatch = "00000000-0000-4000-8000-000000000013";
 const coverage = { quality: "complete", reasons: [] };
 const priceGap = {
   quality: "partial",
@@ -75,6 +76,191 @@ const absentAccountIds = [absentBinanceId, absentOkxId];
 const absentReasons = absentAccountIds.map((id) => `${id} 本批未采集`);
 const earnReason = `${okxId} earn 已采集，部分资产待核对`;
 const earnDiagnostic = `${okxId} earn BETH 余额归属待核对`;
+const fallbackAt = today + "T05:15:00Z";
+const currentAt = prices[batchMissingPrice].observedAt;
+const nextRetryAt = today + "T06:20:00Z";
+const binanceWallets = ["spot", "funding", "earn", "usdm"];
+
+function displayFixture(scenario) {
+  const allFailed = scenario === "all-failed";
+  const partial = scenario === "partial";
+  const fresh = scenario === "fresh";
+  const walletGroup = (
+    wallet,
+    valueUsd,
+    share,
+    pricedSubtotalUsd = valueUsd,
+  ) => ({
+    wallet,
+    valueUsd,
+    share,
+    pricedSubtotalUsd,
+    coverage,
+  });
+  const account = (
+    accountId,
+    currentStatus,
+    source,
+    expectedWallets,
+    observedWallets,
+    wallets,
+    totalUsd,
+    pricedSubtotalUsd = totalUsd,
+  ) => ({
+    accountId,
+    totalUsd,
+    pricedSubtotalUsd,
+    currentStatus,
+    expectedWallets,
+    observedWallets,
+    wallets,
+    source,
+    currentObservedAt: currentStatus === "unavailable" ? null : currentAt,
+    sourceBatchId:
+      source === "fallback"
+        ? batchA
+        : source === "current"
+          ? batchMissingPrice
+          : null,
+    sourceObservedAt:
+      source === "fallback"
+        ? fallbackAt
+        : source === "current"
+          ? currentAt
+          : null,
+  });
+  const brokerCurrent = account(
+    brokerId,
+    "complete",
+    "current",
+    ["brokerage"],
+    ["brokerage"],
+    [walletGroup("brokerage", "100", "1")],
+    "100",
+  );
+  const accountRows = fresh
+    ? [brokerCurrent]
+    : [
+        account(
+          accountId,
+          allFailed ? "unavailable" : "partial",
+          "fallback",
+          binanceWallets,
+          allFailed ? [] : ["spot", "funding", "usdm"],
+          [walletGroup("earn", "400", "1")],
+          "400",
+        ),
+        allFailed
+          ? account(
+              brokerId,
+              "unavailable",
+              "fallback",
+              ["brokerage"],
+              [],
+              [walletGroup("brokerage", "100", "1")],
+              "100",
+            )
+          : brokerCurrent,
+        partial
+          ? account(
+              otherBrokerId,
+              "unavailable",
+              "unavailable",
+              ["brokerage"],
+              [],
+              [walletGroup("brokerage", null, null)],
+              null,
+            )
+          : account(
+              otherBrokerId,
+              "unavailable",
+              "fallback",
+              ["brokerage"],
+              [],
+              [walletGroup("brokerage", "300", "1")],
+              "300",
+            ),
+      ];
+  if (partial) {
+    accountRows.push(
+      account(
+        okxId,
+        "partial",
+        "current",
+        okxAccount.wallets,
+        okxAccount.wallets,
+        [walletGroup("funding", null, null, "500")],
+        null,
+        "500",
+      ),
+    );
+  }
+  const allocation = fresh
+    ? [walletGroup("brokerage", "100", "1")]
+    : [
+        walletGroup("earn", "400", partial ? null : "0.5"),
+        walletGroup(
+          "brokerage",
+          partial ? null : "400",
+          partial ? null : "0.5",
+          partial ? "100" : "400",
+        ),
+        ...(partial ? [walletGroup("funding", null, null, "500")] : []),
+      ];
+  const subtotal = fresh ? "100" : partial ? "1000" : "800";
+  const symbols = ["BTC", "ETH"]
+    .slice(0, fresh ? 1 : 2)
+    .map((symbol, index) => {
+      const amount = fresh
+        ? "100"
+        : index === 0
+          ? "400"
+          : partial
+            ? "600"
+            : "400";
+      const share = fresh
+        ? "1"
+        : partial
+          ? index === 0
+            ? "0.4"
+            : "0.6"
+          : "0.5";
+      return {
+        symbol,
+        assetClass: "crypto",
+        valueUsd: partial ? null : amount,
+        share: partial ? null : share,
+        pricedSubtotalUsd: amount,
+        pricedShare: share,
+        coverage,
+      };
+    });
+  return {
+    totalUsd: partial ? null : subtotal,
+    pricedSubtotalUsd: subtotal,
+    coverage: partial ? priceGap : coverage,
+    collectionObservedAt: allFailed ? null : currentAt,
+    allocation,
+    assetClassAllocation: [{ ...allocation[0], assetClass: "crypto" }],
+    symbols,
+    accountRows,
+  };
+}
+
+function retryStatus(phase, batchId = batchMissingPrice) {
+  return {
+    batchId,
+    accountId,
+    wallet: "earn",
+    state: phase ? "running" : "succeeded",
+    lastSuccessAt: phase ? null : currentAt,
+    reason: null,
+    requestPhase: phase,
+    retryCount: phase === "waiting" ? 0 : 1,
+    retryReason: "rate_limited",
+    nextRetryAt: phase === "waiting" ? nextRetryAt : null,
+  };
+}
 
 function day(date, closingUsd, observedAt = null) {
   return {
@@ -110,6 +296,10 @@ try {
   let isolation = null;
   let coverageScenario = false;
   let participatingPositionGap = false;
+  let displayScenario = null;
+  let retryPhase;
+  let trackedBatch = batchMissingPrice;
+  const completedSyncRows = new Map();
   let pendingAccountLookup;
   await page.route(origin + "/**", async (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
@@ -119,9 +309,29 @@ try {
       const allAccounts = !searchParams.has("accountIds");
       const assetAnalysis = new URL(page.url()).pathname === "/";
       assert.equal(
+        searchParams.get("accountFallback"),
+        assetAnalysis ? "true" : null,
+      );
+      assert.equal(
         searchParams.get("excludeUnhealthy"),
         allAccounts && assetAnalysis ? "true" : null,
       );
+      if (displayScenario && assetAnalysis) {
+        return route.fulfill({
+          json: {
+            batchId: batchMissingPrice,
+            observedAt: null,
+            totalUsd: null,
+            pricedSubtotalUsd: "7",
+            coverage: priceGap,
+            allocation: [],
+            accountRows: [],
+            symbols: [],
+            excludedAccountIds: [accountId, otherBrokerId],
+            display: displayFixture(displayScenario),
+          },
+        });
+      }
       if (coverageScenario && (!assetAnalysis || !allAccounts)) {
         const missing = assetAnalysis ? [] : absentReasons;
         const group = (reasons) => ({
@@ -326,6 +536,7 @@ try {
     );
     if (history) {
       assert.equal(searchParams.get("basis"), "latest");
+      assert.equal(searchParams.has("accountFallback"), false);
       assert.equal(
         searchParams.get("excludeUnhealthy"),
         searchParams.has("accountIds") ? null : "true",
@@ -378,7 +589,22 @@ try {
         },
       });
     }
+    if (
+      pathname.startsWith("/api/v1/sync/") &&
+      pathname !== "/api/v1/sync/active"
+    ) {
+      const batchId = pathname.split("/").at(-1);
+      if (completedSyncRows.has(batchId))
+        return route.fulfill({ json: completedSyncRows.get(batchId) });
+      if (batchId === trackedBatch && retryPhase !== undefined)
+        return route.fulfill({ json: [retryStatus(retryPhase, batchId)] });
+      return route.fulfill({ status: 404 });
+    }
     switch (pathname) {
+      case "/api/v1/sync/active":
+        return route.fulfill({
+          json: retryPhase ? [retryStatus(retryPhase, trackedBatch)] : [],
+        });
       case "/api/v1/capabilities":
         return route.fulfill({ json: { mode: "synthetic" } });
       case "/api/v1/accounts":
@@ -407,7 +633,9 @@ try {
                   },
                   { ...okxAccount, id: absentOkxId, alias: "同名测试账号" },
                 ]
-              : []),
+              : displayScenario === "partial"
+                ? [okxAccount]
+                : []),
             ...(pendingAccountLookup
               ? [{ ...brokerAccount, id: newlyBoundId, alias: "新绑定账号" }]
               : []),
@@ -623,7 +851,7 @@ try {
   const missingPriceHistory = waitForHistory(batchMissingPrice);
   await page.reload();
   await missingPriceHistory;
-  await equity.getByRole("heading", { name: "已估值持仓合计" }).waitFor();
+  await equity.getByRole("heading", { name: "已估值小计" }).waitFor();
   await equity.getByText("$955.00", { exact: true }).waitFor();
   await page
     .getByText("按已估值范围 · 本批小计 $955.00", { exact: true })
@@ -766,7 +994,7 @@ try {
     .locator(".ant-select-dropdown:visible")
     .getByText("第二券商账号 · 示例券商", { exact: true })
     .click();
-  await equity.getByRole("heading", { name: "已估值持仓合计" }).waitFor();
+  await equity.getByRole("heading", { name: "已估值小计" }).waitFor();
   await equity.getByText("$20.00", { exact: true }).waitFor();
   await equity.getByText(/MU 缺价/).waitFor();
   assert.equal(await equity.getByText(/已排除账号/).count(), 0);
@@ -885,8 +1113,219 @@ try {
     new RegExp(`${okxId}|未观察|暂无成功观察`),
   );
 
+  isolation = null;
+  coverageScenario = false;
+  latest = batchMissingPrice;
+  displayScenario = "mixed";
+  await page.clock.setSystemTime(new Date(today + "T06:00:00Z"));
+  const displayHistory = waitForHistory(batchMissingPrice);
+  await page.goto(origin);
+  await displayHistory;
+  const mixedTitle = equity.getByRole("heading", {
+    name: "组合权益（含上次估值）",
+  });
+  const sources = equity.getByRole("list", { name: "账号估值来源" });
+  await mixedTitle.waitFor();
+  await equity.getByText("$800.00", { exact: true }).waitFor();
+  await equity.getByText("2026-11-16 14:00:00", { exact: true }).waitFor();
+  assert.equal(await equity.getByText(/已排除账号/).count(), 0);
+  await sources
+    .getByRole("listitem")
+    .filter({ hasText: "合成账号 · 币安" })
+    .getByText("2026-11-16 13:15:00", { exact: true })
+    .waitFor();
+  assert.equal(await sources.getByRole("listitem").count(), 2);
+  assert.deepEqual(await legendRow("BTC").locator("b, em").allTextContents(), [
+    "$400.00",
+    "50.00%",
+  ]);
+  const equityChart = page.getByRole("group", { name: "资产走势，最近 30 天" });
+  await equityChart.press("End");
+  assert.match(
+    await equityChart.getByRole("status").innerText(),
+    /暂无今日权益/,
+  );
+  await page.getByText("按钱包", { exact: true }).click();
+  assert.deepEqual(await legendRow("赚币").locator("b, em").allTextContents(), [
+    "$400.00",
+    "50.00%",
+  ]);
+
+  const openDistribution = page.getByRole("button", { name: /查看账号分布/ });
+  const accountRow = (name) =>
+    distribution.getByRole("row").filter({ hasText: name });
+  await openDistribution.press("Enter");
+  const fallbackRow = accountRow("合成账号 · 币安");
+  await fallbackRow.getByText("部分更新 3/4", { exact: true }).waitFor();
+  await fallbackRow.getByText("缺失钱包 赚币", { exact: true }).waitFor();
+  await fallbackRow.getByText("2026-11-16 13:15:00", { exact: true }).waitFor();
+  await fallbackRow
+    .getByRole("cell", { name: "400.00", exact: true })
+    .first()
+    .waitFor();
+  await accountRow("合成券商账号 · 示例券商")
+    .getByText("已更新", { exact: true })
+    .waitFor();
+  await accountRow("第二券商账号 · 示例券商")
+    .getByText("未更新", { exact: true })
+    .waitFor();
+  await distribution.getByRole("button", { name: "Close" }).click();
+  await distribution.waitFor({ state: "hidden" });
+
+  displayScenario = "all-failed";
+  await page.reload();
+  await mixedTitle.waitFor();
+  await equity.getByText("本批暂无成功观察", { exact: true }).waitFor();
+  await equity.getByText("$800.00", { exact: true }).waitFor();
+  await sources
+    .getByRole("listitem")
+    .filter({ hasText: "合成券商账号 · 示例券商" })
+    .getByText("2026-11-16 13:15:00", { exact: true })
+    .waitFor();
+  assert.equal(await sources.getByRole("listitem").count(), 3);
+  assert.equal(await equity.locator(".stamp").count(), 0);
+  await page.setViewportSize({ width: 375, height: 850 });
+  await page.waitForFunction(
+    () => document.documentElement.scrollWidth <= window.innerWidth,
+  );
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  displayScenario = "partial";
+  await page.reload();
+  await equity.getByRole("heading", { name: "已估值小计" }).waitFor();
+  await equity.getByText("$1,000.00", { exact: true }).waitFor();
+  await sources
+    .getByRole("listitem")
+    .filter({ hasText: "第二券商账号 · 示例券商 · 估值未知" })
+    .waitFor();
+  await sources
+    .getByRole("listitem")
+    .filter({ hasText: "合成 OKX 主账户 · OKX · 估值不全" })
+    .getByText("2026-11-16 14:00:00", { exact: true })
+    .waitFor();
+  await page
+    .getByText("按已估值范围 · 小计 $1,000.00 · 含上次估值", { exact: true })
+    .waitFor();
+  assert.deepEqual(await legendRow("ETH").locator("b, em").allTextContents(), [
+    "$600.00",
+    "60.00%",
+  ]);
+  await page.getByText("按钱包", { exact: true }).click();
+  const partialWallet = legendRow("资金");
+  await partialWallet.getByText("$500.00", { exact: true }).waitFor();
+  await partialWallet.getByText("已估值小计", { exact: true }).waitFor();
+  assert.equal(await partialWallet.locator("em").innerText(), "—");
+  await openDistribution.press("Enter");
+  const pricedAccount = accountRow("合成 OKX 主账户 · OKX");
+  await pricedAccount.getByText("已采集估值不全", { exact: true }).waitFor();
+  assert.equal(
+    await pricedAccount.getByText("已估值小计", { exact: true }).count(),
+    2,
+  );
+  assert.doesNotMatch(await pricedAccount.innerText(), /缺失钱包|沿用估值/);
+
+  displayScenario = "fresh";
+  await page.reload();
+  await equity.getByRole("heading", { name: "最新权益" }).waitFor();
+  await equity.getByText("$100.00", { exact: true }).waitFor();
+  assert.equal(await sources.count(), 0);
+
+  retryPhase = "waiting";
+  const syncRead = (batchId = batchMissingPrice) =>
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/sync/${batchId}`,
+    );
+  const waitingRead = syncRead();
+  await page.getByRole("link", { name: "最新采集", exact: true }).click();
+  await waitingRead;
+  const syncTable = page
+    .getByRole("region", { name: "采集范围" })
+    .getByRole("table");
+  const earnTask = syncTable.getByRole("row").filter({ hasText: "赚币" });
+  await earnTask.getByText("等待重试", { exact: true }).waitFor();
+  await earnTask.getByRole("cell", { name: "0", exact: true }).waitFor();
+  await earnTask.getByText("交易所限频", { exact: true }).waitFor();
+  await earnTask.getByText("2026-11-16 14:20:00", { exact: true }).waitFor();
+
+  retryPhase = "requesting";
+  const retryRead = syncRead();
+  await page.clock.runFor(1100);
+  await retryRead;
+  await earnTask.getByText("重试中", { exact: true }).waitFor();
+  await earnTask.getByRole("cell", { name: "1", exact: true }).waitFor();
+  assert.equal(await earnTask.locator("time").count(), 0);
+
+  retryPhase = null;
+  const completeRead = syncRead();
+  await page.clock.runFor(1100);
+  await completeRead;
+  await earnTask.getByText("采集成功", { exact: true }).waitFor();
+  await earnTask.getByText("交易所限频", { exact: true }).waitFor();
+  assert.equal(await earnTask.locator("time").count(), 0);
+  latest = batchB;
+  completedSyncRows.set(batchB, [
+    {
+      ...retryStatus(null, batchB),
+      wallet: "funding",
+      state: "failed",
+      reason: "connection_interrupted",
+      retryReason: "connection_interrupted",
+      retryStage: "funding_balance",
+      retryPage: 2,
+    },
+  ]);
+  await page
+    .getByRole("combobox", { name: "账号范围", exact: true })
+    .press("Enter");
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("合成账号 · 币安", { exact: true })
+    .click();
+  const fundingTask = syncTable
+    .getByRole("row")
+    .filter({ has: page.getByRole("cell", { name: "资金", exact: true }) });
+  await fundingTask.getByText("采集失败", { exact: true }).waitFor();
+  await fundingTask
+    .getByText("交易所连接中断或响应未收全 · 资金余额 · 第 2 页", {
+      exact: true,
+    })
+    .waitFor();
+  await fundingTask
+    .getByText("交易所连接中断或响应未收全", { exact: true })
+    .waitFor();
+  assert.equal(await earnTask.count(), 0);
+
+  trackedBatch = anotherTrackedBatch;
+  retryPhase = "waiting";
+  const anotherWaitingRead = syncRead(anotherTrackedBatch);
+  await page.clock.runFor(5100);
+  await anotherWaitingRead;
+  await earnTask.getByText("等待重试", { exact: true }).waitFor();
+  latest = batchA;
+  completedSyncRows.set(batchA, [
+    {
+      ...retryStatus(null, batchA),
+      wallet: "spot",
+      retryReason: null,
+      retryCount: 0,
+    },
+  ]);
+  retryPhase = null;
+  const nextLatestStatus = syncRead(batchA);
+  await page.clock.runFor(1100);
+  await nextLatestStatus;
+  const spotTask = syncTable.getByRole("row").filter({ hasText: "现货" });
+  await spotTask.getByText("采集成功", { exact: true }).waitFor();
+  assert.equal(await earnTask.count(), 0);
+  assert.equal(await fundingTask.count(), 0);
+
+  await page.reload();
+  await spotTask.getByText("采集成功", { exact: true }).waitFor();
+  await spotTask.getByRole("cell", { name: "0", exact: true }).waitFor();
+
   console.log(
-    "Dashboard account isolation, late account lookup, refresh triggers, institution history, allocation, holding categories, and overview and position coverage passed.",
+    "Dashboard account fallback, valuation sources, collection retry, isolation, refresh triggers, allocation, and position coverage passed.",
   );
 } finally {
   await browser.close();

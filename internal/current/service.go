@@ -14,6 +14,7 @@ import (
 
 	"bifrost/internal/applog"
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
 
 	"github.com/jackc/pgx/v5"
@@ -39,6 +40,8 @@ type Service struct {
 	LookupAccount    func(context.Context, string) (AccountMetadata, error)
 	OnWalletRecorded func(accountID, wallet string)
 	slots            chan struct{}
+	requestGate      *holdingrequest.Gate
+	requestProgress  sync.Map
 }
 
 // AccountMetadata describes the scopes expected from a bound account.
@@ -69,10 +72,16 @@ type Task struct {
 	Last           *time.Time `json:"lastSuccessAt"`
 	Reason         *string    `json:"reason"`
 	PositionReason string     `json:"positionReason,omitempty"`
+	holdingrequest.Progress
 }
 
 func NewService(ctx context.Context, pool *pgxpool.Pool, collect CollectFunc) *Service {
 	return &Service{pool: pool, collect: collect, ctx: ctx, running: map[string]string{}, slots: make(chan struct{}, 4)}
+}
+
+// SetRequestGate installs the workspace gate before the scheduler starts.
+func (s *Service) SetRequestGate(gate *holdingrequest.Gate) {
+	s.requestGate = gate
 }
 func uuid() string {
 	b := make([]byte, 16)
@@ -206,7 +215,9 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 			if old := s.running[a+"/"+w]; old != "" {
 				t.Batch = old
 				t.State = "already_running"
+				s.applyLiveProgress(&t)
 			} else {
+				t.Progress = queuedProgress()
 				fresh = append(fresh, t)
 			}
 			tasks = append(tasks, t)
@@ -249,7 +260,8 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 	if !boundary.IsZero() {
 		deadline = boundary.Add(observationWindow)
 	}
-	ctx, cancel := context.WithDeadline(context.WithValue(s.ctx, batchTimeKey{}, started), deadline)
+	batchCtx := holdingrequest.WithBatch(context.WithValue(s.ctx, batchTimeKey{}, started), started)
+	ctx, cancel := context.WithDeadline(batchCtx, deadline)
 	defer cancel()
 	var prices *collection.PriceBook
 	if s.LoadPrices != nil {
@@ -272,14 +284,42 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 
 func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, prices *collection.PriceBook) string {
 	defer func() { s.mu.Lock(); delete(s.running, t.Account+"/"+t.Wallet); s.mu.Unlock() }()
+	key := t.progressKey()
+	defer s.requestProgress.Delete(key)
 	var r collection.Result
 	var err error
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-		r, err = s.collect(ctx, t.Account, t.Wallet, prices)
-	case <-ctx.Done():
-		err = ctx.Err()
+	if s.requestGate != nil {
+		recordedRetries := 0
+		walletCtx, wallet := holdingrequest.WithWallet(ctx, s.requestGate, s.slots, func(progress holdingrequest.Progress) {
+			s.requestProgress.Store(key, progress)
+			if progress.RetryCount <= recordedRetries {
+				return
+			}
+			// 只在开始额外请求时记录，重启后仍能说明中断前已尝试多少次。
+			recordedRetries = progress.RetryCount
+			recordCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			defer cancel()
+			_, err := s.pool.Exec(recordCtx, `UPDATE bifrost.current_runs SET retry_count=$4, retry_reason=$5, retry_stage=$6, retry_page=$7
+				WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 AND state='running'`,
+				t.Batch, t.Account, t.Wallet, progress.RetryCount, progress.RetryReason, progress.RetryStage, progress.RetryPage)
+			if err != nil {
+				slog.WarnContext(ctx, "record wallet retry failed", "batch_id", t.Batch, "wallet", t.Wallet, "reason", applog.FailureReason(err))
+			}
+		})
+		r, err = s.collect(walletCtx, t.Account, t.Wallet, prices)
+		err = wallet.CollectionError(err)
+		t.Progress = wallet.Finish(err)
+	} else {
+		t.Progress = holdingrequest.Progress{}
+		select {
+		case s.slots <- struct{}{}:
+			phase := holdingrequest.Requesting
+			s.requestProgress.Store(key, holdingrequest.Progress{RequestPhase: &phase})
+			r, err = s.collect(ctx, t.Account, t.Wallet, prices)
+			<-s.slots
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 	}
 	state := "succeeded"
 	reason := ""
@@ -287,6 +327,10 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 	if err != nil {
 		state = "failed"
 		reason = "采集失败，请检查只读权限和网络"
+		var requestFailure *holdingrequest.Failure
+		if errors.As(err, &requestFailure) {
+			reason = requestFailure.Error()
+		}
 		r = collection.Result{}
 	} else {
 		prepareValues(&r)
@@ -306,7 +350,9 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 	defer cancelPersist()
 	if err := s.saveResult(persist, t, state, reason, r); err != nil {
 		slog.ErrorContext(persist, "persist current wallet result failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(err))
-		_, markErr := s.pool.Exec(persist, "UPDATE bifrost.current_runs SET state='failed',reason='结果保存失败' WHERE batch_id=$1 AND account_id=$2 AND wallet=$3", t.Batch, t.Account, t.Wallet)
+		_, markErr := s.pool.Exec(persist, `UPDATE bifrost.current_runs SET state='failed',reason='结果保存失败',
+			retry_count=$4,retry_reason=$5,retry_stage=$6,retry_page=$7 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3`,
+			t.Batch, t.Account, t.Wallet, t.RetryCount, t.RetryReason, t.RetryStage, t.RetryPage)
 		if markErr != nil {
 			slog.ErrorContext(persist, "record wallet failure state failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(markErr))
 		}
@@ -348,7 +394,20 @@ func joinReasons(reasons []string) string {
 	return out
 }
 func (s *Service) Status(ctx context.Context, batch string) ([]Task, error) {
-	rows, err := s.pool.Query(ctx, "SELECT batch_id::text,account_id::text,wallet,state,(SELECT max(ok.observed_at) FROM bifrost.current_runs ok WHERE ok.account_id=current_runs.account_id AND ok.wallet=current_runs.wallet AND ok.state='succeeded'),reason,COALESCE(payload->>'positionReason','') FROM bifrost.current_runs WHERE batch_id=$1 ORDER BY account_id,wallet", batch)
+	return s.readSyncTasks(ctx, batch)
+}
+
+func (s *Service) ActiveStatus(ctx context.Context) ([]Task, error) {
+	return s.readSyncTasks(ctx, "")
+}
+
+func (s *Service) readSyncTasks(ctx context.Context, batch string) ([]Task, error) {
+	rows, err := s.pool.Query(ctx, `SELECT batch_id::text,account_id::text,wallet,state,
+		(SELECT max(ok.observed_at) FROM bifrost.current_runs ok WHERE ok.account_id=current_runs.account_id AND ok.wallet=current_runs.wallet AND ok.state='succeeded'),
+		reason,COALESCE(payload->>'positionReason',''),retry_count,retry_reason,retry_stage,retry_page
+		FROM bifrost.current_runs
+		WHERE batch_id=$1::uuid OR ($1::uuid IS NULL AND state='running')
+		ORDER BY batch_id,account_id,wallet`, optional(batch))
 	if err != nil {
 		return nil, fmt.Errorf("read sync status failed")
 	}
@@ -356,12 +415,35 @@ func (s *Service) Status(ctx context.Context, batch string) ([]Task, error) {
 	result := []Task{}
 	for rows.Next() {
 		var t Task
-		if err := rows.Scan(&t.Batch, &t.Account, &t.Wallet, &t.State, &t.Last, &t.Reason, &t.PositionReason); err != nil {
+		if err := rows.Scan(&t.Batch, &t.Account, &t.Wallet, &t.State, &t.Last, &t.Reason, &t.PositionReason,
+			&t.RetryCount, &t.RetryReason, &t.RetryStage, &t.RetryPage); err != nil {
 			return nil, err
+		}
+		if t.State == "running" {
+			s.applyLiveProgress(&t)
 		}
 		result = append(result, t)
 	}
 	return result, rows.Err()
+}
+
+type taskProgressKey struct{ batch, account, wallet string }
+
+func (t Task) progressKey() taskProgressKey {
+	return taskProgressKey{t.Batch, t.Account, t.Wallet}
+}
+
+func queuedProgress() holdingrequest.Progress {
+	phase := holdingrequest.Queued
+	return holdingrequest.Progress{RequestPhase: &phase}
+}
+
+func (s *Service) applyLiveProgress(t *Task) {
+	if progress, ok := s.requestProgress.Load(t.progressKey()); ok {
+		t.Progress = progress.(holdingrequest.Progress)
+		return
+	}
+	t.Progress = queuedProgress()
 }
 
 type Batch struct {
@@ -530,24 +612,7 @@ func (b Batch) Overview() holdings.LatestOverview {
 	}
 	withinWindow := latest.Sub(earliest) <= observationWindow
 	for _, a := range b.Accounts {
-		snap := b.accountMetadata(a).snapshot(a, b.ID, b.At)
-		_, participating := b.Expected[a]
-		snap.OutsideBatch = b.Expected != nil && !participating
-		for _, r := range b.Runs {
-			if r.Account != a {
-				continue
-			}
-			if r.State != "failed" && r.State != "interrupted" {
-				snap.Items = append(snap.Items, r.Result.Items...)
-			}
-			if withinWindow && usableQuantity(r.State, r.Reason, r.Result) {
-				snap.Wallets = append(snap.Wallets, r.Wallet)
-			} else if withinWindow && snap.Provider == "okx" && r.Wallet == "earn" && r.State == "partial" &&
-				r.Reason != outsideObservationWindow && !r.Result.ObservedAt.IsZero() {
-				snap.PartialScopeReasons = map[string]string{"earn": a + " earn 已采集，部分资产待核对"}
-			}
-		}
-		snapshots = append(snapshots, snap)
+		snapshots = append(snapshots, b.overviewSnapshot(a, withinWindow))
 	}
 	o := combine(snapshots)
 	if len(snapshots) == 0 {
@@ -566,6 +631,27 @@ func (b Batch) Overview() holdings.LatestOverview {
 		result.ObservedAt = &latestUsable
 	}
 	return result
+}
+
+func (b Batch) overviewSnapshot(account string, withinWindow bool) holdings.Snapshot {
+	snap := b.accountMetadata(account).snapshot(account, b.ID, b.At)
+	_, participating := b.Expected[account]
+	snap.OutsideBatch = b.Expected != nil && !participating
+	for _, r := range b.Runs {
+		if r.Account != account {
+			continue
+		}
+		if r.State != "failed" && r.State != "interrupted" {
+			snap.Items = append(snap.Items, r.Result.Items...)
+		}
+		if withinWindow && usableQuantity(r.State, r.Reason, r.Result) {
+			snap.Wallets = append(snap.Wallets, r.Wallet)
+		} else if withinWindow && snap.Provider == "okx" && r.Wallet == "earn" && r.State == "partial" &&
+			r.Reason != outsideObservationWindow && !r.Result.ObservedAt.IsZero() {
+			snap.PartialScopeReasons = map[string]string{"earn": account + " earn 已采集，部分资产待核对"}
+		}
+	}
+	return snap
 }
 
 func (b Batch) accountMetadata(account string) AccountMetadata {

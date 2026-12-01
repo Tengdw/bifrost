@@ -98,9 +98,14 @@ export function DashboardPage({
       .filter(({ alias }) => alias.trim())
       .map((account) => [account.id, account]),
   );
-  const needsAccountLookup = excludedAccountIds.some(
-    (id) => !coverageAccounts.has(id),
-  );
+  const needsAccountLookup = [
+    ...excludedAccountIds,
+    ...(readyOverview?.accounts.map(({ id }) => id) ?? []),
+  ].some((id) => !coverageAccounts.has(id));
+  const accountName = (id: string) => {
+    const account = coverageAccounts.get(id);
+    return account ? accountLabel(account) : `名称未识别（ID ${id}）`;
+  };
   const ids = useMemo(
     () => selectedAccountIds(accountId, accountList),
     [accountId, accountList],
@@ -283,12 +288,16 @@ export function DashboardPage({
         providerName: account.providerName,
       }))}
       coverageAccounts={coverageAccounts}
-      overview={readyOverview}
+      overview={
+        readyOverview && {
+          ...readyOverview,
+          accounts: readyOverview.accounts.map((row) =>
+            row.name === row.id ? { ...row, name: accountName(row.id) } : row,
+          ),
+        }
+      }
       overviewMissing={currentOverview?.state === "ready" && !readyOverview}
-      excludedAccountNames={excludedAccountIds.map((id) => {
-        const account = coverageAccounts.get(id);
-        return account ? accountLabel(account) : `名称未识别（ID ${id}）`;
-      })}
+      excludedAccountNames={excludedAccountIds.map(accountName)}
       today={data(currentToday)}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}

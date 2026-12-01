@@ -44,6 +44,7 @@ export interface AllocationGroup {
   key: string;
   name: string;
   valueUsd: Amount;
+  pricedSubtotalUsd?: Amount;
   share: Amount;
   coverage: Coverage;
 }
@@ -120,6 +121,16 @@ export interface AllocationAccount {
   name: string;
   totalUsd: Amount;
   wallets: AllocationGroup[];
+  collection?: AccountCollection;
+}
+
+export interface AccountCollection {
+  pricedSubtotalUsd: Amount;
+  currentStatus: "complete" | "partial" | "unavailable";
+  expectedWallets: string[];
+  observedWallets: string[];
+  source: "current" | "fallback" | "unavailable";
+  sourceObservedAt: string | null;
 }
 
 export interface Overview {

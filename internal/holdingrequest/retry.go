@@ -1,0 +1,319 @@
+package holdingrequest
+
+import (
+	"context"
+	"math/rand/v2"
+	"time"
+)
+
+const (
+	maxRetries     = 2
+	requestReserve = 5 * time.Second
+)
+
+const (
+	Queued     = "queued"
+	Requesting = "requesting"
+	Waiting    = "waiting"
+)
+
+type Progress struct {
+	RequestPhase *string    `json:"requestPhase"`
+	RetryCount   int        `json:"retryCount"`
+	RetryReason  *string    `json:"retryReason"`
+	RetryStage   *Stage     `json:"retryStage"`
+	RetryPage    *int       `json:"retryPage"`
+	NextRetryAt  *time.Time `json:"nextRetryAt"`
+}
+
+type walletKey struct{}
+type batchKey struct{}
+
+func WithBatch(ctx context.Context, started time.Time) context.Context {
+	return context.WithValue(ctx, batchKey{}, started)
+}
+
+// Wallet belongs to one sequential collector and owns its shared retry budget.
+type Wallet struct {
+	gate       *Gate
+	slots      chan struct{}
+	deadline   time.Time
+	started    time.Time
+	progress   Progress
+	operation  operation
+	lastFailed operation
+	terminal   error
+	publish    func(Progress)
+}
+
+func WithWallet(ctx context.Context, gate *Gate, slots chan struct{}, publish func(Progress)) (context.Context, *Wallet) {
+	deadline, _ := ctx.Deadline()
+	started, _ := ctx.Value(batchKey{}).(time.Time)
+	if started.IsZero() {
+		started = time.Now()
+	}
+	w := &Wallet{gate: gate, slots: slots, deadline: deadline, started: started, publish: publish}
+	w.report(Queued, "", time.Time{})
+	return context.WithValue(ctx, walletKey{}, w), w
+}
+
+func Active(ctx context.Context) bool { return ctx.Value(walletKey{}) != nil }
+
+func (w *Wallet) report(phase, code string, at time.Time) {
+	w.progress.RequestPhase = &phase
+	if code != "" {
+		w.recordFailure(code)
+	}
+	w.progress.NextRetryAt = nil
+	if !at.IsZero() {
+		w.progress.NextRetryAt = &at
+	}
+	if w.publish != nil {
+		w.publish(w.progress)
+	}
+}
+
+func (w *Wallet) recordFailure(code string) {
+	if code == WindowExpired && w.progress.RetryReason != nil && w.lastFailed == w.operation {
+		return
+	}
+	w.lastFailed = w.operation
+	w.progress.RetryReason = &code
+	w.progress.RetryStage, w.progress.RetryPage = nil, nil
+	if w.operation.stage != "" {
+		stage := w.operation.stage
+		w.progress.RetryStage = &stage
+	}
+	if w.operation.page > 0 {
+		page := w.operation.page
+		w.progress.RetryPage = &page
+	}
+}
+
+// CollectionError preserves a terminal ban even when the wallet treated its
+// last endpoint as optional.
+func (w *Wallet) CollectionError(err error) error {
+	if w.terminal != nil {
+		return w.terminal
+	}
+	return err
+}
+
+func (w *Wallet) Finish(err error) Progress {
+	if err != nil {
+		w.recordFailure(Classified(err).Code)
+	}
+	w.progress.RequestPhase = nil
+	w.progress.NextRetryAt = nil
+	return w.progress
+}
+
+// Do retries only this exchange request; prepare acquires any endpoint pacing
+// outside the shared request slots and its release learns if a request was sent.
+func Do(ctx context.Context, scope, rateKey string, prepare func(context.Context) (func(bool), error), send func(context.Context) error) error {
+	return do(ctx, scope, rateKey, nil, prepare, send)
+}
+
+// DoWithCooldown shares endpoint cooldown with other users of the same client.
+func DoWithCooldown(ctx context.Context, scope string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) error {
+	return do(ctx, scope, "", cooldown, prepare, send)
+}
+
+func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) error {
+	w, _ := ctx.Value(walletKey{}).(*Wallet)
+	if w == nil {
+		return send(ctx)
+	}
+	if w.terminal != nil {
+		return w.terminal
+	}
+	w.operation = operationFromContext(ctx)
+	retry := false
+	for {
+		err, sent := w.attempt(ctx, scope, rateKey, retry, cooldown, prepare, send)
+		if err == nil {
+			return nil
+		}
+		failure := Classified(err)
+		w.report(Requesting, failure.Code, time.Time{})
+		if failure.Code == ExchangeBanned || failure.Code == CooldownUnavailable {
+			w.terminal = err
+			return err
+		}
+		if !sent || ctx.Err() != nil || w.progress.RetryCount >= maxRetries {
+			return err
+		}
+		switch failure.Code {
+		case Timeout, UpstreamUnavailable, ConnectionInterrupted:
+			base := (500 * time.Millisecond) << w.progress.RetryCount
+			at := time.Now().Add(base + rand.N(base+1))
+			if failure.RetryAt.After(at) {
+				at = failure.RetryAt
+			}
+			if err := w.wait(ctx, w.latestStart(ctx, true), blocked{
+				failure: &Failure{Code: failure.Code, RetryAt: at},
+			}); err != nil {
+				return err
+			}
+		case RateLimited:
+			// After the first failure, the next attempt waits on the shared gate.
+		default:
+			return err
+		}
+		retry = true
+	}
+}
+
+func (w *Wallet) latestStart(ctx context.Context, retry bool) time.Time {
+	deadline := w.deadline
+	if child, ok := ctx.Deadline(); ok && retry && (deadline.IsZero() || child.Before(deadline)) {
+		deadline = child
+	}
+	if deadline.IsZero() {
+		return time.Time{}
+	}
+	return deadline.Add(-requestReserve)
+}
+
+func withLatestStart(ctx context.Context, latest time.Time) (context.Context, context.CancelFunc) {
+	if latest.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, latest)
+}
+
+func endpointHold(cooldown func() time.Time) blocked {
+	if cooldown != nil {
+		if at := cooldown(); at.After(time.Now()) {
+			return blocked{failure: &Failure{Code: RateLimited, RetryAt: at}}
+		}
+	}
+	return blocked{}
+}
+
+func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, retry bool, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
+	latest := w.latestStart(ctx, retry)
+	waitCtx, cancel := withLatestStart(ctx, latest)
+	defer cancel()
+	for {
+		wait := w.gate.pendingForBatch(scope, rateKey, w.started)
+		if wait.failure == nil {
+			wait = endpointHold(cooldown)
+		}
+		if wait.failure != nil {
+			if err := w.wait(waitCtx, latest, wait); err != nil {
+				return err, false
+			}
+			continue
+		}
+		w.report(Queued, "", time.Time{})
+		var release func(bool)
+		if prepare != nil {
+			var err error
+			release, err = prepare(waitCtx)
+			if err != nil {
+				if wait := endpointHold(cooldown); wait.failure != nil {
+					if err := w.wait(waitCtx, latest, wait); err != nil {
+						return err, false
+					}
+					continue
+				}
+				if waitCtx.Err() != nil {
+					return &Failure{Code: WindowExpired}, false
+				}
+				return err, false
+			}
+		}
+		select {
+		case w.slots <- struct{}{}:
+		case <-waitCtx.Done():
+			if release != nil {
+				release(false)
+			}
+			return &Failure{Code: WindowExpired}, false
+		}
+		if waitCtx.Err() != nil || !latest.IsZero() && !time.Now().Before(latest) {
+			<-w.slots
+			if release != nil {
+				release(false)
+			}
+			return &Failure{Code: WindowExpired}, false
+		}
+		var probe *ban
+		wait = endpointHold(cooldown)
+		if wait.failure == nil {
+			probe, wait = w.gate.claimForBatch(scope, rateKey, latest, w.started)
+		}
+		if wait.failure != nil {
+			<-w.slots
+			if release != nil {
+				release(false)
+			}
+			if wait.failure.Code == WindowExpired {
+				return wait.failure, false
+			}
+			if err := w.wait(waitCtx, latest, wait); err != nil {
+				return err, false
+			}
+			continue
+		}
+		if retry {
+			w.progress.RetryCount++
+		}
+		w.report(Requesting, "", time.Time{})
+		err := send(context.WithValue(ctx, managedRequestKey{}, true))
+		var failure *Failure
+		if err != nil {
+			failure = Classified(err)
+		}
+		persist := w.gate.publishFinish(scope, rateKey, probe, failure)
+		<-w.slots
+		if release != nil {
+			release(true)
+		}
+		if persist != nil {
+			if err := persist(ctx); err != nil {
+				return err, true
+			}
+		}
+		return err, true
+	}
+}
+
+func (w *Wallet) wait(ctx context.Context, latest time.Time, hold blocked) error {
+	if hold.terminal {
+		return hold.failure
+	}
+	at := hold.failure.RetryAt
+	if !latest.IsZero() && !at.Before(latest) || ctx.Err() != nil {
+		if hold.failure.Code == RateLimited || hold.failure.Code == ExchangeBanned {
+			return hold.failure
+		}
+		return &Failure{Code: WindowExpired}
+	}
+	waitCtx, cancel := withLatestStart(ctx, latest)
+	defer cancel()
+	var timer <-chan time.Time
+	if at.After(time.Now()) {
+		t := time.NewTimer(time.Until(at))
+		defer t.Stop()
+		timer = t.C
+	} else {
+		at = time.Time{}
+	}
+	if timer == nil && hold.probe == nil {
+		return nil
+	}
+	w.report(Waiting, hold.failure.Code, at)
+	select {
+	case <-timer:
+		return nil
+	case <-hold.probe:
+		return nil
+	case <-waitCtx.Done():
+		if hold.failure.Code == RateLimited || hold.failure.Code == ExchangeBanned {
+			return hold.failure
+		}
+		return &Failure{Code: WindowExpired}
+	}
+}

@@ -16,20 +16,15 @@ import { orderedScopes, scopeLabel } from "../shared/accountScopes";
 const amount = decimal.nullable();
 const walletValues = z.array(group.extend({ wallet }));
 const observedAt = z.iso.datetime({ offset: true }).nullable();
-const overviewSchema = z.object({
-  batchId: z.uuid(),
-  observedAt,
+const accountRow = z.object({
+  accountId: z.uuid(),
+  totalUsd: amount,
+  wallets: walletValues,
+});
+const allocationOverview = z.object({
   totalUsd: amount,
   pricedSubtotalUsd: amount,
   coverage,
-  excludedAccountIds: z.array(z.uuid()).optional(),
-  accountRows: z.array(
-    z.object({
-      accountId: z.uuid(),
-      totalUsd: amount,
-      wallets: walletValues,
-    }),
-  ),
   allocation: walletValues,
   symbols: z.array(
     z.object({
@@ -45,6 +40,26 @@ const overviewSchema = z.object({
       coverage,
     }),
   ),
+});
+const displayAccountRow = accountRow.extend({
+  pricedSubtotalUsd: amount,
+  currentStatus: z.enum(["complete", "partial", "unavailable"]),
+  expectedWallets: z.array(wallet),
+  observedWallets: z.array(wallet),
+  source: z.enum(["current", "fallback", "unavailable"]),
+  sourceObservedAt: observedAt,
+});
+const overviewSchema = allocationOverview.extend({
+  batchId: z.uuid(),
+  observedAt,
+  excludedAccountIds: z.array(z.uuid()).optional(),
+  accountRows: z.array(accountRow),
+  display: allocationOverview
+    .extend({
+      collectionObservedAt: observedAt,
+      accountRows: z.array(displayAccountRow),
+    })
+    .optional(),
 });
 const daily = z.object({
   date: z.iso.date(),
@@ -87,6 +102,7 @@ function walletGroups(
       key,
       name: scopeLabel(key),
       valueUsd: entry.valueUsd,
+      pricedSubtotalUsd: entry.pricedSubtotalUsd,
       share: entry.share,
       coverage: entry.coverage,
     };
@@ -98,29 +114,33 @@ export async function latestOverview(
   ids: string[],
   names: Map<string, string>,
 ): Promise<(Overview & { batchId: string }) | null> {
-  const data = await get(
-    "overview?" + latestQuery(ids),
-    signal,
-    overviewSchema,
-  ).catch((error: unknown) => {
-    if (error instanceof RequestError && error.missingSnapshot) return null;
-    throw error;
-  });
+  const query = latestQuery(ids);
+  query.set("accountFallback", "true");
+  const data = await get("overview?" + query, signal, overviewSchema).catch(
+    (error: unknown) => {
+      if (error instanceof RequestError && error.missingSnapshot) return null;
+      throw error;
+    },
+  );
   if (!data) return null;
+  const display = data.display ?? data;
   return {
     batchId: data.batchId,
-    observedAt: data.observedAt,
-    totalUsd: data.totalUsd,
-    pricedSubtotalUsd: data.pricedSubtotalUsd,
-    coverage: data.coverage,
-    excludedAccountIds: data.excludedAccountIds,
-    wallets: walletGroups(data.allocation),
-    symbols: symbolGroups(data.symbols),
-    accounts: data.accountRows.map((account) => ({
+    observedAt: data.display
+      ? data.display.collectionObservedAt
+      : data.observedAt,
+    totalUsd: display.totalUsd,
+    pricedSubtotalUsd: display.pricedSubtotalUsd,
+    coverage: display.coverage,
+    excludedAccountIds: data.display ? undefined : data.excludedAccountIds,
+    wallets: walletGroups(display.allocation),
+    symbols: symbolGroups(display.symbols),
+    accounts: display.accountRows.map((account) => ({
       id: account.accountId,
       name: names.get(account.accountId) ?? account.accountId,
       totalUsd: account.totalUsd,
       wallets: walletGroups(account.wallets),
+      collection: "source" in account ? account : undefined,
     })),
   };
 }

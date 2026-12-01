@@ -16,6 +16,7 @@ import (
 	"bifrost/internal/collection"
 	"bifrost/internal/current"
 	"bifrost/internal/exchange"
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/httpapi"
 	"bifrost/internal/longbridge"
 	"bifrost/internal/postgres"
@@ -64,6 +65,11 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		if err := pool.QueryRow(ctx, "SELECT ignored_assets FROM bifrost.precision_configs WHERE exchange='binance'").Scan(&ignoredAssets); err != nil {
 			return nil, fmt.Errorf("load ignored Binance assets: %w", err)
 		}
+		var requestGate *holdingrequest.Gate
+		if mode == "readonly" {
+			requestGate = holdingrequest.NewGate(holdingrequest.PostgresBans{Pool: pool})
+			client.Transport = requestGate.Protect(client.Transport)
+		}
 		var equityQuotes binance.EquityQuoteSource
 		if mode == "readonly" {
 			credentials, err := longbridgeCredentials()
@@ -85,6 +91,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			return nil, err
 		}
 		srv := registry.currentService(ctx, pool, a)
+		srv.SetRequestGate(requestGate)
 		srv.LoadPrices = func(ctx context.Context, includesOKX bool) *collection.PriceBook {
 			if mode == "synthetic" {
 				return exchange.Synthetic{}.Prices(current.BatchTime(ctx))

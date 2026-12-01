@@ -3,7 +3,10 @@ package okxapi
 import (
 	"context"
 	"crypto/sha256"
+	"net/http"
 	"time"
+
+	"bifrost/internal/holdingrequest"
 )
 
 type cooldownKey struct {
@@ -28,25 +31,28 @@ func cooldownKeys(domain, path string, credentials Credentials) []cooldownKey {
 	return keys
 }
 
-func (c *Client) cooldown(keys []cooldownKey) time.Duration {
+func (c *Client) cooldownUntil(keys []cooldownKey) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.cooldownRemaining(keys, time.Now())
+	return c.latestCooldown(keys)
 }
 
-func (c *Client) cooldownRemaining(keys []cooldownKey, now time.Time) time.Duration {
-	var longest time.Duration
+func (c *Client) latestCooldown(keys []cooldownKey) time.Time {
+	var latest time.Time
 	for _, key := range keys {
-		longest = max(longest, c.cooldowns[key].Sub(now))
+		if until := c.cooldowns[key]; until.After(latest) {
+			latest = until
+		}
 	}
-	return longest
+	return latest
 }
 
-func (c *Client) acquireBillsHistorySlot(ctx context.Context, keys []cooldownKey) (func(), error) {
+func (c *Client) acquireBillsHistorySlot(ctx context.Context, keys []cooldownKey, managed bool) (func(bool), error) {
 	for ctx.Err() == nil {
 		c.mu.Lock()
 		now := time.Now()
-		if delay := c.cooldownRemaining(keys, now); delay > 0 {
+		// 持仓通过重试器检查同一冷却，保留等待进度和请求额度。
+		if delay := c.latestCooldown(keys).Sub(now); !managed && delay > 0 {
 			c.mu.Unlock()
 			return nil, rateLimited{delay: delay}
 		}
@@ -75,11 +81,13 @@ func (c *Client) acquireBillsHistorySlot(ctx context.Context, keys []cooldownKey
 				c.billRequests[key] = request
 			}
 			c.mu.Unlock()
-			return func() {
+			return func(sent bool) {
 				c.mu.Lock()
 				defer c.mu.Unlock()
 				// 响应完整读取后才开始计算间隔，避免网络耗时压缩服务端请求间距。
-				request.next = time.Now().Add(billHistoryInterval)
+				if sent {
+					request.next = time.Now().Add(billHistoryInterval)
+				}
 				close(request.done)
 				request.done = nil
 			}, nil
@@ -105,21 +113,26 @@ func (c *Client) acquireBillsHistorySlot(ctx context.Context, keys []cooldownKey
 	return nil, ctx.Err()
 }
 
-func (c *Client) throttle(keys []cooldownKey, delay time.Duration) error {
+func (c *Client) throttle(keys []cooldownKey, retryAfter string, managed bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
+	failure := holdingrequest.HTTPFailure(http.StatusTooManyRequests, retryAfter, now)
 	for key, until := range c.cooldowns {
 		if !until.After(now) {
 			delete(c.cooldowns, key)
 		}
 	}
-	until := now.Add(delay)
-	for _, key := range keys {
-		if c.cooldowns[key].Before(until) {
-			c.cooldowns[key] = until
-		}
-		delay = max(delay, c.cooldowns[key].Sub(now))
+	if latest := c.latestCooldown(keys); latest.After(failure.RetryAt) {
+		failure.RetryAt = latest
 	}
-	return rateLimited{delay: delay}
+	if failure.RetryAt.After(now) {
+		for _, key := range keys {
+			c.cooldowns[key] = failure.RetryAt
+		}
+	}
+	if managed {
+		return failure
+	}
+	return rateLimited{delay: failure.RetryAt.Sub(now)}
 }

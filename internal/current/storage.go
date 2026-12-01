@@ -87,11 +87,38 @@ func (s *Service) saveResult(ctx context.Context, t Task, state, reason string, 
 		if !r.ObservedAt.IsZero() {
 			observedAt = r.ObservedAt
 		}
-		_, err = tx.Exec(ctx, "UPDATE bifrost.current_runs SET state=$4,reason=$5,observed_at=$6,payload=$7,quantity_complete=$8 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3", t.Batch, t.Account, t.Wallet, state, reason, observedAt, payload, usableQuantity(state, reason, r))
+		_, err = tx.Exec(ctx, `UPDATE bifrost.current_runs SET state=$4,reason=$5,observed_at=$6,payload=$7,
+			quantity_complete=$8,retry_count=$9,retry_reason=$10,retry_stage=$11,retry_page=$12 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3`,
+			t.Batch, t.Account, t.Wallet, state, reason, observedAt, payload, usableQuantity(state, reason, r),
+			t.RetryCount, t.RetryReason, t.RetryStage, t.RetryPage)
 		return err
 	})
 }
 func (s *Service) loadResult(ctx context.Context, batch string, r *Run) error {
+	if err := s.loadItems(ctx, batch, r); err != nil {
+		return err
+	}
+	positions, err := s.pool.Query(ctx, `SELECT symbol,side,quantity::text,margin_asset,
+		COALESCE(entry_price::text,''),COALESCE(mark_price::text,''),COALESCE(unrealized::text,''),
+		COALESCE(notional::text,''),position_id,margin_mode,COALESCE(quantity_unit,'')
+		FROM bifrost.current_positions WHERE batch_id=$1 AND account_id=$2 AND wallet=$3
+		ORDER BY symbol,side,margin_mode,position_id`, batch, r.Account, r.Wallet)
+	if err != nil {
+		return err
+	}
+	defer positions.Close()
+	for positions.Next() {
+		var p collection.Position
+		if err = positions.Scan(&p.Symbol, &p.Side, &p.Quantity, &p.MarginAsset, &p.EntryPrice, &p.MarkPrice,
+			&p.Unrealized, &p.Notional, &p.PositionID, &p.MarginMode, &p.QuantityUnit); err != nil {
+			return err
+		}
+		r.Result.Positions = append(r.Result.Positions, p)
+	}
+	return positions.Err()
+}
+
+func (s *Service) loadItems(ctx context.Context, batch string, r *Run) error {
 	rows, err := s.pool.Query(ctx, `SELECT item_key,asset,asset_class,underlying_symbol,quantity::text,
 		price_usd::text,price_bid::text,price_ask::text,quote_info,COALESCE(asset_kind,''),
 		COALESCE(instrument_id,''),COALESCE(market,''),COALESCE(quantity_unit,''),COALESCE(quote_currency,''),
@@ -145,28 +172,7 @@ func (s *Service) loadResult(ctx context.Context, batch string, r *Run) error {
 		i.ValuationBlockedReason = r.Result.Components[i.Key]["valuationBlockedReason"]
 		r.Result.Items = append(r.Result.Items, i)
 	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	positions, err := s.pool.Query(ctx, `SELECT symbol,side,quantity::text,margin_asset,
-		COALESCE(entry_price::text,''),COALESCE(mark_price::text,''),COALESCE(unrealized::text,''),
-		COALESCE(notional::text,''),position_id,margin_mode,COALESCE(quantity_unit,'')
-		FROM bifrost.current_positions WHERE batch_id=$1 AND account_id=$2 AND wallet=$3
-		ORDER BY symbol,side,margin_mode,position_id`, batch, r.Account, r.Wallet)
-	if err != nil {
-		return err
-	}
-	defer positions.Close()
-	for positions.Next() {
-		var p collection.Position
-		if err = positions.Scan(&p.Symbol, &p.Side, &p.Quantity, &p.MarginAsset, &p.EntryPrice, &p.MarkPrice,
-			&p.Unrealized, &p.Notional, &p.PositionID, &p.MarginMode, &p.QuantityUnit); err != nil {
-			return err
-		}
-		r.Result.Positions = append(r.Result.Positions, p)
-	}
-	return positions.Err()
+	return rows.Err()
 }
 
 func parseDecimal(s *string) (*decimal.Decimal, error) {

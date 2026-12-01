@@ -213,6 +213,38 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.account-collection strong {
+  color: var(--bf-gold);
+}
+.account-collection[data-status="complete"] strong {
+  color: var(--bf-positive);
+}
+.hero-account-sources {
+  display: grid;
+  gap: 2px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.hero-account-sources strong {
+  color: var(--bf-ink);
+  font-weight: 600;
+}
+.account-collection-note,
+.allocation-subtotal,
+.hero-account-sources {
+  color: var(--bf-muted);
+  font-size: 12px;
+}
+.allocation-subtotal {
+  display: block;
+  font-weight: 400;
+}
+.account-collection time,
+.hero-account-sources time {
+  white-space: nowrap;
+}
 .dashboard-charts {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);

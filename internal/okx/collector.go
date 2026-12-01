@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
 	"bifrost/internal/okxapi"
 
@@ -43,8 +44,14 @@ func (c Collector) Collect(ctx context.Context, wallet string, book *collection.
 	if c.Credentials.AccountID == "" {
 		c.Credentials.AccountID = c.AccountID
 	}
+	if holdingrequest.Active(ctx) {
+		c.Client = holdingsRequester{c.Client}
+	}
 	config, err := okxapi.ReadOnlyAccountConfig(ctx, c.Client, c.Credentials)
 	if err != nil {
+		if holdingrequest.Active(ctx) && errors.Is(err, okxapi.ErrReadOnlyRequired) {
+			err = errors.Join(&holdingrequest.Failure{Code: holdingrequest.PermissionDenied}, err)
+		}
 		return collection.Result{}, fmt.Errorf("OKX account configuration: %w", err)
 	}
 
@@ -65,7 +72,7 @@ func (c Collector) Collect(ctx context.Context, wallet string, book *collection.
 		err = c.earn(ctx, &r)
 	}
 	if err != nil {
-		return collection.Result{}, err
+		return collection.Result{}, holdingrequest.InvalidData(ctx, err)
 	}
 
 	now := time.Now

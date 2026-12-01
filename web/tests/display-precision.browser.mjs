@@ -294,7 +294,7 @@ try {
     assert.deepEqual(overflow, null, "Preview must fit " + width + "px");
   }
   await preview.getByText("缺价", { exact: true }).click();
-  const subtotal = preview.getByRole("heading", { name: "已估值持仓合计" });
+  const subtotal = preview.getByRole("heading", { name: "已估值小计" });
   await subtotal.waitFor();
   await worth.filter({ hasText: /^\$[\d,]+\.\d{2}$/ }).waitFor();
   await preview
