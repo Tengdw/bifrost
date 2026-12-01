@@ -213,15 +213,15 @@ func TestPartialRefreshCoverage(t *testing.T) {
 		assertMissing(rows[0], binanceID, "binance", "usdm")
 	}
 
-	close := dayStart(batch.At).AddDate(0, 0, 1)
-	if _, err := pool.Exec(ctx, "UPDATE bifrost.current_batches SET day_close_at=$2 WHERE id=$1", latest, close); err != nil {
+	close := dayStart(batch.At).AddDate(0, 0, -1)
+	if _, err := pool.Exec(ctx, "UPDATE bifrost.current_batches SET requested_at=$2 WHERE id=$1", latest, close.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "UPDATE bifrost.current_runs SET observed_at=$2 WHERE batch_id=$1", latest, close); err != nil {
+	if _, err := pool.Exec(ctx, "UPDATE bifrost.current_runs SET observed_at=$2 WHERE batch_id=$1", latest, close.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	lookups = nil
-	history, err := svc.loadHistory(ctx, close, close, close.Add(time.Minute), selected)
+	history, err := svc.loadHistory(ctx, close.AddDate(0, 0, -1), close, close.Add(time.Minute), selected)
 	if err != nil || len(lookups) != 0 {
 		t.Fatalf("historical batch looked up live capabilities: %v, lookups %v", err, lookups)
 	}

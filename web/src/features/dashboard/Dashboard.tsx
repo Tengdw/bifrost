@@ -38,7 +38,21 @@ const calendarShortcuts: Record<string, number> = {
   ArrowDown: 7,
 };
 
+function newAccountNote(daily: Daily | null, accounts: AccountOption[]) {
+  if (!daily?.newAccountIds?.length) return null;
+  const names = daily.newAccountIds.map(
+    (id) => accounts.find((account) => account.id === id)?.name,
+  );
+  const label = names.every((name) => name)
+    ? names.join("、")
+    : `${names.length} 个账号`;
+  return `新增账号 ${label} 暂未计入当日资产变化和盈亏，从绑定次日起有可比数据时计入。`;
+}
+
 function missingEquity(daily: Daily, inProgress: boolean) {
+  if (daily.assetChangeUsd !== null) return null;
+  if (daily.newAccountIds?.length && daily.returnMissingReason)
+    return daily.returnMissingReason;
   if (daily.closingUsd === null)
     return inProgress ? "今日权益不完整" : "日终权益不完整";
   if (daily.openingUsd === null) return "日初权益不完整";
@@ -46,9 +60,9 @@ function missingEquity(daily: Daily, inProgress: boolean) {
 }
 
 function missingDailyReturn(daily: Daily, inProgress: boolean) {
+  if (daily.pnlUsd !== null && daily.returnRate !== null) return null;
   return (
-    missingEquity(daily, inProgress) ??
-    (daily.netFlowUsd === null ? "外部资金流水不完整" : null)
+    missingEquity(daily, inProgress) ?? (daily.returnMissingReason || null)
   );
 }
 
@@ -119,6 +133,7 @@ export function Dashboard({
   const { account, range, month } = selection;
   const allAccountsExcluded =
     excludedAccountNames.length > 0 && overview?.accounts.length === 0;
+  const todayAccountNote = newAccountNote(today, accounts);
   const hasFallback =
     overview?.accounts.some((row) => row.collection?.source === "fallback") ??
     false;
@@ -140,7 +155,7 @@ export function Dashboard({
     diagnostics,
     hasObservedPartialEarn,
   } = coverageMessages(overview?.coverage.reasons ?? [], coverageAccounts);
-  const missingPeriodFlows = performance?.netFlowUsd === null;
+  const periodReason = performance?.coverage.reasons.at(-1);
   const maxMonth = latestDate.slice(0, 7);
   const [metric, setMetric] = useState(0);
   const [calendarMode, setCalendarMode] = useState<"每日盈亏" | "资产变化">(
@@ -192,7 +207,7 @@ export function Dashboard({
   const scopeChanges = points.map(
     (row) =>
       view.key === "closingUsd" &&
-      row.returnMissingReason === scopeChangeReason,
+      (row.equityScopeChanged ?? row.returnMissingReason === scopeChangeReason),
   );
   const pointLabels = points.map((row, index) => {
     const value = row[view.key];
@@ -534,7 +549,7 @@ export function Dashboard({
                 label="净流入"
                 value={today?.netFlowUsd ?? null}
                 format={signedUsd}
-                missing={today ? "外部资金流水不完整" : null}
+                missing={null}
               />
               <SummaryItem
                 label="盈亏"
@@ -547,6 +562,9 @@ export function Dashboard({
                 }
               />
             </dl>
+            {todayAccountNote && (
+              <p className="hero-reason">{todayAccountNote}</p>
+            )}
           </div>
         </section>
         <div className="dashboard-charts">
@@ -569,7 +587,7 @@ export function Dashboard({
                 value={performance?.pnlUsd ?? null}
                 format={signedUsd}
                 missing={
-                  performance && !missingPeriodFlows ? "暂无完整区间盈亏" : null
+                  performance ? (periodReason ?? "缺少可比的区间权益") : null
                 }
               />
               <SummaryItem
@@ -577,8 +595,8 @@ export function Dashboard({
                 value={performance?.returnRate ?? null}
                 format={percent}
                 missing={
-                  performance && !missingPeriodFlows
-                    ? "暂无可靠区间收益率"
+                  performance?.pnlUsd != null
+                    ? (periodReason ?? "缺少可比的区间收益率基准")
                     : null
                 }
               />
@@ -589,9 +607,9 @@ export function Dashboard({
                 missing={null}
               />
             </dl>
-            {missingPeriodFlows && (
+            {!preview && (
               <p className="metric-reason">
-                区间外部资金流水不完整，暂无法核算净流入和收益。
+                盈亏和收益率按权益快照估算，未扣除期间充提。
               </p>
             )}
             <div className="metricTabs" role="group" aria-label="走势指标">
@@ -840,6 +858,7 @@ export function Dashboard({
         {active && (
           <DailyDetail
             daily={active}
+            accountNote={newAccountNote(active, accounts)}
             inProgress={active.date === latestDate}
             preview={preview}
           />
@@ -1009,10 +1028,12 @@ function TodayStatus({ daily }: { daily?: Daily }) {
 
 function DailyDetail({
   daily,
+  accountNote,
   inProgress,
   preview,
 }: {
   daily: Daily;
+  accountNote: string | null;
   inProgress: boolean;
   preview: boolean;
 }) {
@@ -1042,6 +1063,7 @@ function DailyDetail({
           ? "金额均以美元计价，本日外部资金流按日初发生。"
           : "金额均以美元计价。"}
       </p>
+      {accountNote && <p className="modalNote">{accountNote}</p>}
       {values.map(([label, value, tone]) => (
         <div className="kv" key={label}>
           <span>{label}</span>

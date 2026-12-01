@@ -64,6 +64,8 @@ const overviewSchema = allocationOverview.extend({
 const daily = z.object({
   date: z.iso.date(),
   observedAt: observedAt.default(null),
+  equityScopeChanged: z.boolean().optional(),
+  newAccountIds: z.array(z.string()).optional(),
   openingUsd: amount,
   closingUsd: amount,
   assetChangeUsd: amount,

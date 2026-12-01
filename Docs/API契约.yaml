@@ -415,7 +415,7 @@ paths:
       - name: days
         in: query
         required: false
-        description: basis=latest 时最后一天为北京时间今天；默认截至最近已结束日。
+        description: basis=latest 时最后一天为北京时间今天，并使用固定 batchId；此前日期按 day_close 规则选值。默认截至最近已结束日。
         schema:
           type: integer
           enum:
@@ -854,17 +854,19 @@ components:
     ExcludeUnhealthy:
       name: excludeUnhealthy
       in: query
-      description: basis=latest 且省略 accountIds 时可传 true。顶层权益和分布只汇总同批权益完整的账号，日历与走势的今天使用相同口径。display 单独列出所有选中账号。已结束日根据当时的批次范围判断完整性。
+      description: basis=latest 且省略 accountIds 时可传 true。顶层权益和分布只汇总同批权益完整的账号，日历与走势的今天使用相同口径。display 单独列出所有选中账号。已结束日根据当时的批次范围判断完整性，并从覆盖完整范围的同批快照中选值。
       schema: {type: boolean, default: false}
     HistoryBasis:
       name: basis
       in: query
-      description: latest 对北京时间今天使用最新批次的实际观测时间；晚于该观测的日初数据不参与当天资产变化。历史日期使用日终。
+      description: |-
+        day_close 按请求从持久化的原始快照计算：日期 D 取北京时间 [D 00:00, D+1 00:00) 内覆盖所选范围且权益完整的最后一个同批快照；较晚批次不完整时回退到当天较早的完整同批快照，不跨批拼接。零点属于当天，D 日期初等于 D-1 日按同一规则选出的日末。无合格快照时对应权益为空。
+        latest 对今天使用调用方传入的 batchId，省略时按请求选取最新批次。同屏的 performance、calendar 和日期明细应复用 overview 返回的 batchId。该批次不完整时保留缺口。此前日期仍按 day_close 规则选值。采集标记继续保留，日历结果不持久化。
       schema: {type: string, enum: [day_close, latest], default: day_close}
     HistoryBatch:
       name: batchId
       in: query
-      description: 搭配 latest 使用，固定为 overview 返回的批次，供同屏核对。
+      description: 搭配 basis=latest 使用。走势、日历及日期明细复用 overview 返回的批次计算今天，确保同屏一致。省略时按请求选取最新批次。历史日期仍按各日完整同批快照规则选值。
       schema: {type: string, format: uuid}
   requestBodies:
     WebAuthnResponse:
@@ -1248,33 +1250,59 @@ components:
       - returnRate
       - coverage
       - returnMissingReason
+      - equityScopeChanged
+      - comparableAccountIds
+      - newAccountIds
       properties:
         date:
           type: string
           format: date
+          description: 北京时间自然日；对应快照区间为当日 00:00（含）至次日 00:00（不含）。
+        equityScopeChanged:
+          type: boolean
+          description: 当日权益走势范围相较前一日变化时为 true；前端保留权益点并在跨范围处断开连线。
+        newAccountIds:
+          type: array
+          description: 因新绑定而等待可比权益的所选账号 ID。绑定日及此后尚无相邻两日同钱包范围完整估值的日期持续列出。已有可比权益的账号发生缺口时，继续按原范围完整性规则处理。
+          items:
+            type: string
+            format: uuid
+        comparableAccountIds:
+          type: array
+          description: 实际用于计算 assetChangeUsd 的账号 ID。没有可用的资产变化时返回空数组。
+          items:
+            type: string
+            format: uuid
         observedAt:
-          description: 当日指标对应的实际观察时间，缺少观察时为空。
+          description: 当日所选期末快照的实际观察时间；没有合格快照时为空。
           anyOf:
           - {type: string, format: date-time}
           - {type: 'null'}
         openingUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 前一日按同一规则选出的所选范围期末权益。无完整估值时为空。
         closingUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 所选范围的期末权益。历史日取当天最后一个完整同批快照。无完整估值时为空。
         assetChangeUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 仅对 comparableAccountIds 中的账号求期末完整权益减期初完整权益。存在等待纳入的新账号时，两端取值范围可与 closingUsd 和 openingUsd 不同。可比范围缺少完整估值或两端账号、钱包范围不一致时为空。
         netFlowUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 当前真实看板尚未接入完整真实流水，保持 null；不得从权益变化推断外部流入或流出。未来接入流水后按现金流覆盖规则计算。
         pnlUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 当前真实看板按权益快照估算，等于 assetChangeUsd，不扣除期间充提；需要可比权益，缺少时为空。区间汇总另要求整个区间的所选权益范围稳定。
         returnRate:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 当前真实看板按权益快照估算，等于 pnlUsd 除以同一 comparableAccountIds 账号组的期初权益；期初权益非正或可比权益缺失时为空。区间汇总另要求整个区间所选权益范围稳定。估算值未扣除期间充提。
         coverage:
           "$ref": "#/components/schemas/Coverage"
         returnMissingReason:
           type:
           - string
           - 'null'
+          description: 可比权益缺失或估算收益率分母非正等情况的原因。当前未接入真实流水不影响快照估算盈亏和收益率。
     Window:
       type: object
       required:
@@ -1298,10 +1326,13 @@ components:
             "$ref": "#/components/schemas/Daily"
         pnlUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 区间快照估算盈亏；要求区间起止权益完整且区间已记录的账号及钱包范围稳定。端点之间的日期可以缺少可比权益，缺失日仍在 days 中保留空点。任一日 equityScopeChanged 为 true 时为空。估算值等于同一稳定账号组的期末权益减期初权益，不扣除期间充提。
         netFlowUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 当前真实看板尚未接入完整真实流水，保持 null。
         returnRate:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 区间快照估算收益率，以同一稳定账号组的区间期初权益为分母；要求区间起止权益完整且区间已记录的账号及钱包范围稳定。期初权益非正或任一日 equityScopeChanged 为 true 时为空；端点之间缺少可比权益的日期不使区间值为空，仍在 days 中保留空点。估算值未扣除期间充提。
         coverage:
           "$ref": "#/components/schemas/Coverage"
     Calendar:
@@ -1323,13 +1354,16 @@ components:
             "$ref": "#/components/schemas/Daily"
         recordedPnlSumUsd:
           "$ref": "#/components/schemas/NullableDecimal"
+          description: 有效日估算盈亏的合计；有效日的可比账号或钱包范围发生变化时为空，但 pnlDays 仍报告有日值的天数。
         recordedChangeSumUsd:
           "$ref": "#/components/schemas/NullableDecimal"
-          description: 有可比资产变化的日期使用同一账号及钱包范围时返回合计；有效日期的范围不一致时值为 null。
+          description: 有可比资产变化的日期使用同一账号及钱包范围时返回合计；有效日期的范围不一致时值为 null，但 changeDays 仍报告有日值的天数。
         pnlDays:
           type: integer
+          description: 月内有每日估算盈亏值的天数；即使月度合计因有效日范围不一致而为空，该计数仍保留。
         changeDays:
           type: integer
+          description: 月内有每日资产变化值的天数；即使月度合计因有效日范围不一致而为空，该计数仍保留。
         coverage:
           "$ref": "#/components/schemas/Coverage"
     Holding:

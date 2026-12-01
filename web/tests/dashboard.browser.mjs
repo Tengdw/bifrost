@@ -560,6 +560,14 @@ try {
       );
       if (!isolation && current?.total != null)
         point.assetChangeUsd = String(Number(current.total) - 900);
+      if (!isolation && batch === batchA && !searchParams.has("accountIds")) {
+        point.newAccountIds = [otherBrokerId];
+        point.equityScopeChanged = true;
+        point.assetChangeUsd = "40";
+        point.pnlUsd = "40";
+        point.returnRate = "0.0444444444";
+        point.returnMissingReason = null;
+      }
       const days = [day(yesterday, "900"), point];
       if (history[1] === "performance")
         return route.fulfill({
@@ -795,8 +803,26 @@ try {
     name: "每日资产变化，最近 30 天",
   });
   await changeChart.press("End");
-  assert.match(await changeChart.getByRole("status").innerText(), /100\.00/);
+  assert.match(await changeChart.getByRole("status").innerText(), /40\.00/);
+  const bindingNote = /新增账号 第二券商账号.*暂未计入当日资产变化和盈亏/;
+  await equity.getByText(bindingNote).waitFor();
+  await page.getByRole("button", { name: /^2026-11-16 每日盈亏/ }).click();
+  const joinedDetail = page.getByRole("dialog", { name: "2026-11-16 · 每日明细" });
+  await joinedDetail.getByText(bindingNote).waitFor();
+  await joinedDetail.locator(".kv").filter({ hasText: "当日收益率" }).getByText("+4.44%").waitFor();
+  await joinedDetail.locator(".kv").filter({ hasText: "当日盈亏" }).getByText("+40.00").waitFor();
+  await joinedDetail.locator(".kv").filter({ hasText: "净流入" }).getByText("—").waitFor();
+  assert.equal(await joinedDetail.getByText("外部资金流水不完整").count(), 0);
+  await page.getByText("盈亏和收益率按权益快照估算，未扣除期间充提。").waitFor();
+  await joinedDetail.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "每日收益率", exact: true }).click();
+  const dailyRates = page.getByRole("group", { name: "每日收益率，最近 30 天" });
+  await dailyRates.press("End");
+  assert.match(await dailyRates.getByRole("status").innerText(), /\+4\.44%/);
   await page.getByRole("button", { name: "资产走势", exact: true }).click();
+  const changedScope = page.getByRole("group", { name: "资产走势，最近 30 天" });
+  await changedScope.press("End");
+  assert.match(await changedScope.getByRole("status").innerText(), /日初和期末的采集范围不同/);
   const legend = page.getByRole("list", { name: "分组金额与占比" });
   await legend.getByText("MU（美股）", { exact: true }).waitFor();
   await legend.getByText("MU（其他资产）", { exact: true }).waitFor();

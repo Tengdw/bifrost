@@ -28,7 +28,6 @@ import (
 const (
 	legacyAccountID  = "003c0ab2-de2a-4f0f-b750-1bb29158bd9d"
 	legacyCloseBatch = "75ed2f54-5784-4034-b725-b0e9b1798f6e"
-	legacyCloseDate  = "2025-01-01"
 	legacyPublic     = "example"
 	legacyPrivate    = "fixture only"
 )
@@ -79,14 +78,21 @@ func TestPopulatedUpgradeFrom024(t *testing.T) {
 		t.Fatalf("legacy account identity changed: %+v", bound)
 	}
 
-	var close struct {
-		Date       string    `json:"date"`
-		ObservedAt time.Time `json:"observedAt"`
-		ClosingUSD string    `json:"closingUsd"`
+	type dayClose struct {
+		Date       string     `json:"date"`
+		ObservedAt *time.Time `json:"observedAt"`
+		ClosingUSD *string    `json:"closingUsd"`
 	}
-	getUpgradeJSON(t, mux, "/api/v1/calendar/"+legacyCloseDate+"?basis=day_close&accountIds="+legacyAccountID, &close)
-	if close.Date != legacyCloseDate || !close.ObservedAt.Equal(observedAt) || close.ClosingUSD != "98.75" {
-		t.Fatalf("legacy day close: got %+v, want date %s, observation %s, and USD 98.75", close, legacyCloseDate, observedAt)
+	selection := "?basis=day_close&accountIds=" + legacyAccountID
+	var prior dayClose
+	getUpgradeJSON(t, mux, "/api/v1/calendar/2025-01-01"+selection, &prior)
+	if prior.Date != "2025-01-01" || prior.ObservedAt != nil || prior.ClosingUSD != nil {
+		t.Fatalf("previous day picked a snapshot observed after midnight: %+v", prior)
+	}
+	var close dayClose
+	getUpgradeJSON(t, mux, "/api/v1/calendar/2025-01-02"+selection, &close)
+	if close.Date != "2025-01-02" || close.ObservedAt == nil || !close.ObservedAt.Equal(observedAt) || close.ClosingUSD == nil || *close.ClosingUSD != "98.75" {
+		t.Fatalf("legacy day close: got %+v, want date 2025-01-02, observation %s, and USD 98.75", close, observedAt)
 	}
 
 	var positions struct {

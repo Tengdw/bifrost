@@ -10,6 +10,8 @@ export interface Coverage {
 export interface Daily {
   date: string;
   observedAt: string | null;
+  equityScopeChanged?: boolean;
+  newAccountIds?: string[];
   openingUsd: Amount;
   closingUsd: Amount;
   assetChangeUsd: Amount;

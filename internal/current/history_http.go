@@ -102,7 +102,7 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 			return
 		}
 	}
-	h, err := s.loadHistory(r.Context(), from, to.AddDate(0, 0, 1), now, selected)
+	h, err := s.loadHistory(r.Context(), from.AddDate(0, 0, -1), to, now, selected)
 	if err != nil {
 		log.Print("read history observations failed")
 		fail(w, 503, "read_failed")
@@ -116,15 +116,20 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 			return
 		}
 	}
+	if path != "/api/v1/overview" {
+		if err := s.loadHistoryComparisons(r.Context(), &h, from, to, now); err != nil {
+			log.Print("read comparable history observations failed")
+			fail(w, 503, "read_failed")
+			return
+		}
+	}
 	switch path {
 	case "/api/v1/overview":
 		reply(w, 200, h.overview(last))
 	case "/api/v1/performance":
-		days, _, _, coverage := h.period(from, to)
-		reply(w, 200, historyWindow{From: from.Format(dateLayout), To: to.Format(dateLayout), Days: days, Coverage: coverage})
+		reply(w, 200, h.performance(from, to))
 	case "/api/v1/calendar":
-		days, subtotal, count, coverage := h.period(from, to)
-		reply(w, 200, historyCalendar{Month: from.Format("2006-01"), Days: days, Change: subtotal, ChangeDays: count, Coverage: coverage})
+		reply(w, 200, h.calendar(from, to))
 	default:
 		reply(w, 200, h.day(from))
 	}

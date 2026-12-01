@@ -183,15 +183,8 @@ func TestSyntheticBrokerCollection(t *testing.T) {
 		t.Fatalf("scheduler repeated an already observed set of broker scopes: %d %v", batchCount, err)
 	}
 
-	// 回放时只使用历史批次声明的范围。这里将同一条合成观测固定到次日边界，
-	// 避免测试依赖运行机器恰好处在北京时间午夜窗口。
+	// 次日回看同一条实采快照，使用采集时记录的钱包范围。
 	boundary := dayStart(batch.At).AddDate(0, 0, 1)
-	if _, err := pool.Exec(ctx, `UPDATE bifrost.current_batches SET day_close_at=$2 WHERE id=$1`, batchID, boundary); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE bifrost.current_runs SET observed_at=$2 WHERE batch_id=$1`, batchID, boundary); err != nil {
-		t.Fatal(err)
-	}
 	metadata[first] = AccountMetadata{Provider: "synthetic_a", Scopes: []string{"new_scope"}}
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/calendar/"+today, nil)
