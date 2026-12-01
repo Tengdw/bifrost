@@ -9,6 +9,7 @@ import {
 } from "../../api/snapshots";
 import type { Account, SyncStatus, Wallet } from "../../api/snapshots";
 import { displayTime } from "../../shared/displayTime";
+import { maskDiagnostic, useAmountsHidden } from "../../shared/amountPrivacy";
 import {
   accountLabel,
   orderedScopes,
@@ -108,6 +109,9 @@ function enabledSelection(accounts: Account[], selected: string[]) {
 }
 
 export function Workspace() {
+  const amountsHidden = useAmountsHidden();
+  const diagnosticText = (text: string) =>
+    amountsHidden ? maskDiagnostic(text) : text;
   const [items, setItems] = useState<Account[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>([]);
@@ -377,7 +381,7 @@ export function Workspace() {
               {
                 title: "请求失败原因",
                 key: "retryReason",
-                render: (_, row) => retryDetail(row),
+                render: (_, row) => diagnosticText(retryDetail(row)),
               },
               {
                 title: "下次重试",
@@ -394,7 +398,7 @@ export function Workspace() {
               {
                 title: "说明",
                 key: "reason",
-                render: (_, row) => statusDetail(row),
+                render: (_, row) => diagnosticText(statusDetail(row)),
               },
             ]}
           />

@@ -589,10 +589,10 @@ try {
         json: {
           month: "2026-11",
           days,
-          recordedPnlSumUsd: null,
-          recordedChangeSumUsd: null,
-          pnlDays: 0,
-          changeDays: 0,
+          recordedPnlSumUsd: point.pnlUsd,
+          recordedChangeSumUsd: point.assetChangeUsd,
+          pnlDays: point.pnlUsd === null ? 0 : 1,
+          changeDays: point.assetChangeUsd === null ? 0 : 1,
           coverage,
         },
       });
@@ -672,6 +672,14 @@ try {
                 itemKey: "HKD",
                 quantity: "100",
                 valueUsd: "12.50",
+                observedAt: prices[batchA].observedAt,
+                components: { free: "75", locked: "25" },
+                price: {
+                  priceUsd: "0.125",
+                  pricedAt: prices[batchA].observedAt,
+                  path: "HKD/USD",
+                  source: "合成报价",
+                },
                 coverage,
               },
             ],
@@ -804,6 +812,14 @@ try {
   });
   await changeChart.press("End");
   assert.match(await changeChart.getByRole("status").innerText(), /40\.00/);
+  const calendarPanel = page.locator("article.calendar");
+  await calendarPanel.getByText("百分比", { exact: true }).click();
+  await calendarPanel.getByRole("button", { name: /^2026-11-16 当日收益率/ }).getByText("+4.44%", { exact: true }).waitFor();
+  await calendarPanel.getByRole("button", { name: /^2026-11-15 当日收益率 无数据/ }).getByText("—", { exact: true }).waitFor();
+  assert.equal(await calendarPanel.getByText(/已记录日合计/).count(), 0);
+  await calendarPanel.getByText("金额", { exact: true }).click();
+  await calendarPanel.getByText(/已记录日合计/).waitFor();
+  await calendarPanel.getByRole("button", { name: /^2026-11-16 每日盈亏/ }).getByText("+40.00", { exact: true }).waitFor();
   const bindingNote = /新增账号 第二券商账号.*暂未计入当日资产变化和盈亏/;
   await equity.getByText(bindingNote).waitFor();
   await page.getByRole("button", { name: /^2026-11-16 每日盈亏/ }).click();
@@ -838,6 +854,137 @@ try {
   await legend.getByText("BNB", { exact: true }).waitFor();
   await other.click();
 
+  const hideAmounts = page.getByRole("button", {
+    name: "隐藏金额和数量",
+    exact: true,
+  });
+  const showAmounts = page.getByRole("button", {
+    name: "显示金额和数量",
+    exact: true,
+  });
+  const privacyMask = "****";
+  const trendMetrics = page.getByRole("group", { name: "走势指标" });
+  const calendarTotal = calendarPanel.getByText(/已记录日合计/);
+  const amountDay = calendarPanel.getByRole("button", {
+    name: `${today} 每日盈亏 +40.00 USD 进行中`,
+    exact: true,
+  });
+  const percentDay = calendarPanel.getByRole("button", {
+    name: `${today} 当日收益率 +4.44% 进行中`,
+    exact: true,
+  });
+  const muLegend = legend.getByRole("listitem").filter({
+    has: page.getByText("MU（美股）", { exact: true }),
+  });
+  const distribution = page.getByRole("dialog", { name: "账号资产分布 · USD" });
+  const brokerRow = distribution.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "合成券商账号 · 示例券商" }),
+  });
+  const openDistribution = page.getByRole("button", { name: /查看账号分布/ });
+  const detailValue = (label) =>
+    joinedDetail.locator(".kv").filter({ hasText: label }).locator("b");
+
+  assert.deepEqual(await muLegend.locator("b, em").allTextContents(), [
+    "$100.00",
+    "10.00%",
+  ]);
+  await calendarTotal.getByText("+40.00 USD", { exact: true }).waitFor();
+  await amountDay.waitFor();
+  await trendMetrics.getByRole("button", { name: "每日资产变化" }).click();
+  await changeChart.waitFor();
+  await hideAmounts.click();
+  await showAmounts.waitFor();
+  assert.equal(await equity.locator(".worth").textContent(), privacyMask);
+  assert.doesNotMatch(await equity.textContent(), /1,000\.00|\+40\.00/);
+  assert.deepEqual(await muLegend.locator("b, em").allTextContents(), [
+    privacyMask,
+    "10.00%",
+  ]);
+  assert.deepEqual(await trendMetrics.getByRole("button").allTextContents(), [
+    "每日收益率",
+  ]);
+  assert.equal(await changeChart.count(), 0);
+  await dailyRates.press("End");
+  assert.match(await dailyRates.getByRole("status").innerText(), /\+4\.44%/);
+  await dailyRates
+    .locator("svg text")
+    .filter({ hasText: "%" })
+    .first()
+    .waitFor();
+  assert.equal(await calendarPanel.getByText("金额", { exact: true }).count(), 0);
+  assert.equal(await calendarTotal.count(), 0);
+  assert.equal(await amountDay.count(), 0);
+  await percentDay.getByText("+4.44%", { exact: true }).waitFor();
+  await calendarPanel
+    .getByRole("button", { name: `${yesterday} 当日收益率 无数据`, exact: true })
+    .getByText("—", { exact: true })
+    .waitFor();
+
+  await percentDay.press("Enter");
+  await joinedDetail.waitFor();
+  for (const label of [
+    "期初资产",
+    "资产变化",
+    "当日盈亏",
+    "截至采集时资产",
+  ]) {
+    assert.equal(await detailValue(label).textContent(), privacyMask);
+  }
+  assert.equal(await detailValue("净流入").textContent(), "—");
+  assert.equal(await detailValue("当日收益率").textContent(), "+4.44%");
+  await joinedDetail.getByRole("button", { name: "Close" }).click();
+  await joinedDetail.waitFor({ state: "hidden" });
+
+  await openDistribution.click();
+  await brokerRow.waitFor();
+  assert.equal(
+    await brokerRow.getByText(privacyMask, { exact: true }).count(),
+    2,
+  );
+  assert.doesNotMatch(await brokerRow.textContent(), /55\.00/);
+  await distribution.getByRole("button", { name: "Close" }).click();
+  await distribution.waitFor({ state: "hidden" });
+
+  await showAmounts.click();
+  await changeChart.waitFor();
+  await amountDay.waitFor();
+  await hideAmounts.click();
+  await showAmounts.waitFor();
+  const hiddenHistory = waitForHistory(batchA);
+  await page.reload();
+  await hiddenHistory;
+  await showAmounts.waitFor();
+  await equity.getByText(privacyMask, { exact: true }).first().waitFor();
+  await percentDay.waitFor();
+
+  await page.getByRole("link", { name: "最新采集", exact: true }).click();
+  const holdings = page.getByRole("region", { name: "同批持仓明细" });
+  const hkdRow = holdings.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "HKD", exact: true }),
+  });
+  await hkdRow.waitFor();
+  assert.equal(
+    await hkdRow.getByRole("cell", { name: privacyMask, exact: true }).count(),
+    2,
+  );
+  assert.doesNotMatch(await hkdRow.textContent(), /100|12\.50/);
+  await hkdRow.getByRole("button", { name: "Expand row", exact: true }).click();
+  await holdings.getByText(/^0\.13 USD · 合成报价 · .*HKD\/USD$/).waitFor();
+  await holdings
+    .getByText(`free: ${privacyMask}；locked: ${privacyMask}`, { exact: true })
+    .waitFor();
+
+  const returnHistory = waitForHistory(batchA);
+  await page.getByRole("link", { name: "资产分析", exact: true }).click();
+  await returnHistory;
+  await showAmounts.click();
+  await hideAmounts.waitFor();
+  await equity.getByText("$1,000.00", { exact: true }).waitFor();
+  await changedScope.waitFor();
+  await amountDay.waitFor();
+  await calendarTotal.getByText("+40.00 USD", { exact: true }).waitFor();
+  await muLegend.getByText("$100.00", { exact: true }).waitFor();
+
   const accountScope = page.getByRole("combobox", { name: "账户范围" });
   const brokerHistory = waitForHistory(batchA, [brokerId, otherBrokerId]);
   await accountScope.press("Enter");
@@ -864,6 +1011,7 @@ try {
   const nextBatchHistory = waitForHistory(batchB);
   await page.reload();
   await nextBatchHistory;
+  await hideAmounts.waitFor();
   await equity.getByText("$1,100.00", { exact: true }).waitFor();
   await page
     .getByRole("button", { name: /^2026-11-16 每日盈亏/ })
@@ -946,8 +1094,10 @@ try {
 
   latest = batchB;
   await page.getByRole("link", { name: "最新采集", exact: true }).click();
-  const holdings = page.getByRole("region", { name: "同批持仓明细" });
-  await holdings.getByRole("cell", { name: "HKD", exact: true }).waitFor();
+  await hkdRow.getByRole("cell", { name: "100", exact: true }).waitFor();
+  await hkdRow.getByRole("cell", { name: "12.50", exact: true }).waitFor();
+  await hkdRow.getByRole("button", { name: "Expand row", exact: true }).click();
+  await holdings.getByText("free: 75；locked: 25", { exact: true }).waitFor();
   await holdings.getByRole("combobox", { name: "持仓类别" }).press("Enter");
   await page
     .locator(".ant-select-dropdown:visible")
@@ -1003,7 +1153,6 @@ try {
     "100.00%",
   ]);
   await page.getByRole("button", { name: /查看账号分布/ }).click();
-  const distribution = page.getByRole("dialog", { name: "账号资产分布 · USD" });
   await distribution
     .getByRole("cell", { name: "合成券商账号 · 示例券商" })
     .waitFor();
@@ -1177,7 +1326,6 @@ try {
     "50.00%",
   ]);
 
-  const openDistribution = page.getByRole("button", { name: /查看账号分布/ });
   const accountRow = (name) =>
     distribution.getByRole("row").filter({ hasText: name });
   await openDistribution.press("Enter");
@@ -1351,7 +1499,7 @@ try {
   await spotTask.getByRole("cell", { name: "0", exact: true }).waitFor();
 
   console.log(
-    "Dashboard account fallback, valuation sources, collection retry, isolation, refresh triggers, allocation, and position coverage passed.",
+    "Dashboard account fallback, valuation sources, collection retry, isolation, refresh triggers, amount visibility, allocation, and position coverage passed.",
   );
 } finally {
   await browser.close();

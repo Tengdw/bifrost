@@ -1,3 +1,9 @@
+import {
+  MASKED_AMOUNT,
+  maskDiagnostic,
+  setAmountsHidden,
+  useAmountsHidden,
+} from "../../shared/amountPrivacy";
 import { useId, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { Button, ConfigProvider, Modal, Segmented, Select, Table } from "antd";
@@ -123,6 +129,7 @@ export function Dashboard({
   navigation,
   preview = false,
 }: Props) {
+  const hidden = useAmountsHidden();
   const { usdAmount, usd, signedAmount, signedUsd } = useDashboardAmounts();
   const metrics = [
     { label: "资产走势", key: "closingUsd", format: usd },
@@ -154,13 +161,17 @@ export function Dashboard({
     notices: coverageNotices,
     diagnostics,
     hasObservedPartialEarn,
-  } = coverageMessages(overview?.coverage.reasons ?? [], coverageAccounts);
+  } = coverageMessages(
+    (overview?.coverage.reasons ?? []).map((reason) =>
+      hidden ? maskDiagnostic(reason) : reason,
+    ),
+    coverageAccounts,
+  );
   const periodReason = performance?.coverage.reasons.at(-1);
   const maxMonth = latestDate.slice(0, 7);
-  const [metric, setMetric] = useState(0);
-  const [calendarMode, setCalendarMode] = useState<"每日盈亏" | "资产变化">(
-    "每日盈亏",
-  );
+  const visibilityAction = hidden ? "显示金额和数量" : "隐藏金额和数量";
+  const [selectedMetric, setMetric] = useState(0);
+  const [calendarMode, setCalendarMode] = useState<"金额" | "百分比">("金额");
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
   const [accountDetails, setAccountDetails] = useState(false);
@@ -171,12 +182,9 @@ export function Dashboard({
   const otherId = useId();
   const calendarNoteId = useId();
 
-  const calendarMetric =
-    calendarMode === "每日盈亏" ? "pnlUsd" : "assetChangeUsd";
-  const monthly =
-    (calendarMode === "每日盈亏"
-      ? calendar?.recordedPnlSumUsd
-      : calendar?.recordedChangeSumUsd) ?? null;
+  const metric = hidden ? metrics.length - 1 : selectedMetric;
+  const showAmount = !hidden && calendarMode === "金额";
+  const monthly = calendar?.recordedPnlSumUsd ?? null;
   const [year, monthNumber] = month.split("-").map(Number);
   const monthStart = new Date(month + "-01T00:00:00Z");
   const offset = (monthStart.getUTCDay() + 6) % 7;
@@ -212,7 +220,7 @@ export function Dashboard({
   const pointLabels = points.map((row, index) => {
     const value = row[view.key];
     const inProgress = row.date === latestDate;
-    const detail =
+    const pointDetail =
       value !== null
         ? view.format(value)
         : view.key === "closingUsd"
@@ -224,6 +232,7 @@ export function Dashboard({
               row.returnMissingReason ??
               "缺少可比权益")
             : (missingDailyReturn(row, inProgress) ?? "暂无可靠收益数据");
+    const detail = hidden ? maskDiagnostic(pointDetail) : pointDetail;
     const status = inProgress
       ? " · 进行中" +
         (row.observedAt ? " · " + displayTime(row.observedAt) : "")
@@ -259,35 +268,6 @@ export function Dashboard({
           }
         : undefined,
   };
-  const segmentStarts = [0];
-  scopeChanges.forEach((changed, index) => {
-    if (changed && index > 0) segmentStarts.push(index);
-  });
-  const trendSeries: LineSeriesOption[] =
-    segmentStarts.length === 1
-      ? [equityLine]
-      : [
-          // 保留每个日期的原始索引，悬停和键盘可从同一系列读取提示。
-          {
-            ...equityLine,
-            showSymbol: true,
-            lineStyle: { opacity: 0 },
-            areaStyle: undefined,
-          },
-          ...segmentStarts.map((start, segment) => {
-            const end = segmentStarts[segment + 1] ?? lineData.length;
-            return {
-              ...equityLine,
-              data: lineData.map((value, index) =>
-                index >= start && index < end ? value : null,
-              ),
-              showSymbol: false,
-              silent: true,
-              tooltip: { show: false },
-            };
-          }),
-        ];
-
   const line: ChartOption = {
     color: [ledgerColors.primary],
     grid: { left: 5, top: 16, bottom: 3, right: 14, containLabel: true },
@@ -331,7 +311,7 @@ export function Dashboard({
       },
       splitLine: { lineStyle: { type: "dashed", color: ledgerColors.border } },
     },
-    series: trendSeries,
+    series: [equityLine],
   };
 
   const symbols = symbolAllocation(overview);
@@ -473,9 +453,39 @@ export function Dashboard({
                 </time>
               </p>
             )}
-            <strong className="worth">
-              {usd(overview?.totalUsd ?? overview?.pricedSubtotalUsd ?? null)}
-            </strong>
+            <div className="worth-row">
+              <strong className="worth">
+                {usd(overview?.totalUsd ?? overview?.pricedSubtotalUsd ?? null)}
+              </strong>
+              <button
+                type="button"
+                className="amount-visibility"
+                title={visibilityAction}
+                aria-label={visibilityAction}
+                onClick={() => setAmountsHidden(!hidden)}
+              >
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  {hidden ? (
+                    <path d="m3 3 18 18M10.6 5.1A12 12 0 0 1 22 12a17 17 0 0 1-3.2 4.2M6.4 6.4A17 17 0 0 0 2 12s3.6 7 10 7c1.6 0 3.1-.4 4.5-1.1" />
+                  ) : (
+                    <>
+                      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </>
+                  )}
+                </svg>
+              </button>
+            </div>
             {partialEquity && hasFallback && (
               <p className="hero-reason">含上次估值</p>
             )}
@@ -613,16 +623,18 @@ export function Dashboard({
               </p>
             )}
             <div className="metricTabs" role="group" aria-label="走势指标">
-              {metrics.map(({ label }, index) => (
-                <button
-                  key={label}
-                  aria-pressed={metric === index}
-                  className={metric === index ? "active" : ""}
-                  onClick={() => setMetric(index)}
-                >
-                  {label}
-                </button>
-              ))}
+              {metrics.map(({ label, key }, index) =>
+                hidden && key !== "returnRate" ? null : (
+                  <button
+                    key={label}
+                    aria-pressed={metric === index}
+                    className={metric === index ? "active" : ""}
+                    onClick={() => setMetric(index)}
+                  >
+                    {label}
+                  </button>
+                ),
+              )}
               <span>{view.key === "returnRate" ? "%" : "USD"}</span>
             </div>
             <div className="line">
@@ -754,11 +766,11 @@ export function Dashboard({
           <div className="sectionHead">
             <h2>每日盈亏日历</h2>
             <Segmented
-              aria-label="日历指标"
+              aria-label="每日盈亏显示方式"
               size="small"
-              value={calendarMode}
+              value={hidden ? "百分比" : calendarMode}
               onChange={setCalendarMode}
-              options={["每日盈亏", "资产变化"]}
+              options={hidden ? ["百分比"] : ["金额", "百分比"]}
             />
           </div>
           <div className="monthbar">
@@ -783,12 +795,14 @@ export function Dashboard({
                 ›
               </Button>
             </div>
-            <span>
-              已记录日合计{" "}
-              <strong className={numberClass(monthly)}>
-                {signedUsd(monthly)}
-              </strong>
-            </span>
+            {showAmount && (
+              <span>
+                已记录日合计{" "}
+                <strong className={numberClass(monthly)}>
+                  {signedUsd(monthly)}
+                </strong>
+              </span>
+            )}
           </div>
           <div
             className="days"
@@ -805,14 +819,18 @@ export function Dashboard({
               <div key={"blank" + index} />
             ))}
             {calendarDays.map(({ date, row }, index) => {
-              const amount = row?.[calendarMetric] ?? null;
+              const value =
+                (showAmount ? row?.pnlUsd : row?.returnRate) ?? null;
+              const displayValue = showAmount
+                ? signedAmount(value)
+                : percent(value);
               const inProgress = date === latestDate;
               return (
                 <button
                   key={date}
                   data-date={date}
                   className={
-                    "day " + (amount === null ? "empty" : numberClass(amount))
+                    "day " + (value === null ? "empty" : numberClass(value))
                   }
                   disabled={!row}
                   tabIndex={date === tabbableDay ? 0 : -1}
@@ -822,15 +840,19 @@ export function Dashboard({
                   aria-label={
                     date +
                     " " +
-                    calendarMode +
+                    (showAmount ? "每日盈亏" : "当日收益率") +
                     " " +
-                    (amount === null ? "无数据" : signedUsd(amount)) +
+                    (value === null
+                      ? "无数据"
+                      : showAmount
+                        ? signedUsd(value)
+                        : displayValue) +
                     (inProgress ? " 进行中" : "")
                   }
                 >
                   <span>{index + 1}</span>
                   {inProgress && <span className="today-status">进行中</span>}
-                  <b>{signedAmount(amount)}</b>
+                  <b>{displayValue}</b>
                 </button>
               );
             })}
@@ -996,13 +1018,23 @@ function SummaryItem({
   format: (value: Amount) => string;
   missing: string | null;
 }) {
+  const hidden = useAmountsHidden();
+  const displayValue = format(value);
   return (
     <div className="period">
       <dt>{label}</dt>
       <dd>
-        <strong className={numberClass(value)}>{format(value)}</strong>
+        <strong
+          className={
+            displayValue === MASKED_AMOUNT ? undefined : numberClass(value)
+          }
+        >
+          {displayValue}
+        </strong>
         {value === null && missing && (
-          <p className="metric-reason">{missing}</p>
+          <p className="metric-reason">
+            {hidden ? maskDiagnostic(missing) : missing}
+          </p>
         )}
       </dd>
     </div>
@@ -1037,6 +1069,7 @@ function DailyDetail({
   inProgress: boolean;
   preview: boolean;
 }) {
+  const hidden = useAmountsHidden();
   const { usd, signedAmount } = useDashboardAmounts();
   const missing =
     missingDailyReturn(daily, inProgress) ??
@@ -1067,10 +1100,14 @@ function DailyDetail({
       {values.map(([label, value, tone]) => (
         <div className="kv" key={label}>
           <span>{label}</span>
-          <b className={tone}>{value}</b>
+          <b className={value === MASKED_AMOUNT ? undefined : tone}>{value}</b>
         </div>
       ))}
-      {missing && <p className="modalNote">{missing}</p>}
+      {missing && (
+        <p className="modalNote">
+          {hidden ? maskDiagnostic(missing) : missing}
+        </p>
+      )}
     </>
   );
 }

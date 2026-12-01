@@ -1,3 +1,4 @@
+import { MASKED_AMOUNT, useAmountsHidden } from "../../shared/amountPrivacy";
 import { useAmountFormatters } from "../../shared/AmountFormattersContext";
 import type { Amount } from "./model";
 
@@ -12,6 +13,7 @@ function decimals(digits: number) {
 }
 
 export function useDashboardAmounts() {
+  const hidden = useAmountsHidden();
   const { assetAmount } = useAmountFormatters();
 
   function usdAmount(value: Amount | undefined) {
@@ -33,7 +35,18 @@ export function useDashboardAmounts() {
     return value === null ? signedAmount(value) : `${signedAmount(value)} USD`;
   }
 
-  return { usdAmount, usd, signedAmount, signedUsd };
+  function masked(value: Amount | undefined) {
+    return value == null ? usdAmount(null) : MASKED_AMOUNT;
+  }
+
+  return hidden
+    ? {
+        usdAmount: masked,
+        usd: masked,
+        signedAmount: masked,
+        signedUsd: masked,
+      }
+    : { usdAmount, usd, signedAmount, signedUsd };
 }
 
 export function percent(amount: Amount, digits = 2, sign = true) {

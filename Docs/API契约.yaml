@@ -1260,7 +1260,7 @@ components:
           description: 北京时间自然日；对应快照区间为当日 00:00（含）至次日 00:00（不含）。
         equityScopeChanged:
           type: boolean
-          description: 当日权益走势范围相较前一日变化时为 true；前端保留权益点并在跨范围处断开连线。
+          description: 当日权益走势范围相较前一日变化时为 true；走势提示标明范围变化，相邻两日权益完整时仍然连线。
         newAccountIds:
           type: array
           description: 因新绑定而等待可比权益的所选账号 ID。绑定日及此后尚无相邻两日同钱包范围完整估值的日期持续列出。已有可比权益的账号发生缺口时，继续按原范围完整性规则处理。

@@ -140,10 +140,10 @@ try {
   assert.deepEqual(
     segments.map((xs) => xs.map((x) => Math.round(x))),
     [
-      [0, 1],
-      [2, 3],
+      [0, 1, 2, 3],
+      [4, 5],
     ].map((pair) => pair.map((i) => Math.round(points[i].x))),
-    "Equity lines connect only adjacent days within the same scope",
+    "Equity lines bridge scope changes and break at missing dates",
   );
 
   await page.mouse.move(points[1].x, points[1].y);
@@ -181,7 +181,7 @@ try {
   await changes.press("End");
   assert.match(await changes.getByRole("status").innerText(), /采集范围不同/);
   console.log(
-    "Equity chart preserves points and tooltips while breaking lines across collection scopes.",
+    "Equity chart connects adjacent known values across collection scopes and preserves gaps and scope tooltips.",
   );
 } finally {
   await browser.close();

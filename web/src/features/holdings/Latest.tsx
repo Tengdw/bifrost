@@ -7,6 +7,11 @@ import { latest, RequestError } from "../../api/snapshots";
 import type { Account, Group } from "../../api/snapshots";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
 import {
+  MASKED_AMOUNT,
+  maskDiagnostic,
+  useAmountsHidden,
+} from "../../shared/amountPrivacy";
+import {
   accountLabel,
   orderedScopes,
   scopeLabel,
@@ -44,6 +49,14 @@ const balanceComponents = new Set([
   "loanAmt",
   "pendingAmt",
   "earnings",
+]);
+const publicComponents = new Set([
+  "mode",
+  "product",
+  "status",
+  "earnShadowAsset",
+  "autoLendStatus",
+  "principalSource",
 ]);
 const positionScopes = new Set(["usdm", "trading"]);
 function displayEquitySymbols(text: string) {
@@ -87,10 +100,16 @@ export function Latest({
   accountNames?: Account[];
   onBatchChange?: (batchId: string | null) => void;
 }) {
+  const amountsHidden = useAmountsHidden();
   const formats = useProviderAmountFormatters();
   const { assetAmount } = formats();
   const usdAmount = (value: string | null | undefined) =>
-    assetAmount(value, "USD");
+    amountsHidden && value != null ? MASKED_AMOUNT : assetAmount(value, "USD");
+  const usdPrice = (value: string) => assetAmount(value, "USD");
+  const diagnosticText = (reasons: string[]) =>
+    displayEquitySymbols(
+      (amountsHidden ? reasons.map(maskDiagnostic) : reasons).join("；"),
+    );
   const [state, setState] = useState<State>({ kind: "loading" });
   const [attempt, retry] = useState(0);
   const [mode, setMode] = useState("按钱包");
@@ -245,12 +264,14 @@ export function Latest({
     quantity: string,
     provider?: string,
   ) {
+    if (amountsHidden) return MASKED_AMOUNT;
     const source = providerOf(id, provider, wallet);
     const f = formats(source);
     return source === "okx"
       ? f.holdingQuantity(quantity, asset)
       : f.assetAmount(quantity, asset);
   }
+
   return (
     <>
       <section
@@ -285,16 +306,12 @@ export function Latest({
           </div>
         </dl>
         {notices.length > 0 && (
-          <Alert
-            type="warning"
-            showIcon
-            message={displayEquitySymbols(notices.join("；"))}
-          />
+          <Alert type="warning" showIcon message={diagnosticText(notices)} />
         )}
         {diagnostics.length > 0 && (
           <details>
             <summary>采集诊断</summary>
-            <div>{displayEquitySymbols(diagnostics.join("；"))}</div>
+            <div>{diagnosticText(diagnostics)}</div>
           </details>
         )}
       </section>
@@ -344,12 +361,8 @@ export function Latest({
             {
               title: "说明",
               render: (_: unknown, r: Group) =>
-                displayEquitySymbols(
-                  coverageMessages(
-                    r.coverage.reasons,
-                    accounts,
-                    true,
-                  ).notices.join("；"),
+                diagnosticText(
+                  coverageMessages(r.coverage.reasons, accounts, true).notices,
                 ) || (r.coverage.quality === "complete" ? "完整" : "部分覆盖"),
             },
           ]}
@@ -452,7 +465,7 @@ export function Latest({
                   <dd>
                     {row.price
                       ? [
-                          usdAmount(row.price.priceUsd) + " USD",
+                          usdPrice(row.price.priceUsd) + " USD",
                           row.price.source,
                           displayTime(row.price.pricedAt),
                           row.price.path,
@@ -460,32 +473,37 @@ export function Latest({
                             "交易日 " + row.price.tradingDay,
                           row.price.verifiedClose && "已核验收盘价",
                           row.price.bidPrice &&
-                            "买 " + usdAmount(row.price.bidPrice),
+                            "买 " + usdPrice(row.price.bidPrice),
                           row.price.askPrice &&
-                            "卖 " + usdAmount(row.price.askPrice),
+                            "卖 " + usdPrice(row.price.askPrice),
                         ]
                           .filter(Boolean)
                           .join(" · ")
-                      : displayEquitySymbols(row.coverage.reasons.join("；")) ||
-                        "—"}
+                      : diagnosticText(row.coverage.reasons) || "—"}
                   </dd>
                 </div>
                 <div>
                   <dt>组成</dt>
                   <dd>
                     {Object.entries(row.components || {})
-                      .map(
-                        ([key, value]) =>
-                          key +
-                          ": " +
+                      .map(([key, value]) => {
+                        const label = key + ": ";
+                        if (!value) return label + "—";
+                        if (key === "valuationBlockedReason")
+                          return label + diagnosticText([value]);
+                        if (amountsHidden && !publicComponents.has(key))
+                          return label + MASKED_AMOUNT;
+                        return (
+                          label +
                           (balanceComponents.has(key)
                             ? holdingFormats(
                                 row.accountId,
                                 row.provider,
                                 row.wallet,
-                              ).assetAmount(value || null, row.asset)
-                            : displayEquitySymbols(value ?? "")),
-                      )
+                              ).assetAmount(value, row.asset)
+                            : displayEquitySymbols(value))
+                        );
+                      })
                       .join("；") || "—"}
                   </dd>
                 </div>
@@ -572,7 +590,12 @@ export function Latest({
                 dataIndex: "valueUsd",
                 render: usdAmount,
               },
-              { title: "原因", dataIndex: "reason" },
+              {
+                title: "原因",
+                dataIndex: "reason",
+                render: (reason: string | null) =>
+                  amountsHidden && reason ? maskDiagnostic(reason) : reason,
+              },
               {
                 title: "持仓",
                 render: (_: unknown, r: (typeof o.staleWallets)[number]) =>
@@ -611,18 +634,27 @@ export function Latest({
                         undefined,
                         r.wallet,
                       );
-                      const amount = trading
-                        ? format.positionQuantity(
-                            quantity,
-                            symbol,
-                            quantityUnit,
-                          )
-                        : format.marketQuantity(quantity, symbol, "usdm");
-                      const value = trading
-                        ? notional === null
+                      const amount = amountsHidden
+                        ? MASKED_AMOUNT
+                        : trading
+                          ? format.positionQuantity(
+                              quantity,
+                              symbol,
+                              quantityUnit,
+                            )
+                          : format.marketQuantity(quantity, symbol, "usdm");
+                      const value =
+                        notional === null
                           ? "—"
-                          : usdAmount(notional) + " USD"
-                        : format.marketQuoteAmount(notional, symbol, "usdm");
+                          : amountsHidden
+                            ? MASKED_AMOUNT
+                            : trading
+                              ? usdAmount(notional) + " USD"
+                              : format.marketQuoteAmount(
+                                  notional,
+                                  symbol,
+                                  "usdm",
+                                );
                       return symbol + " " + amount + " · 名义价值 " + value;
                     })
                     .join("；"),

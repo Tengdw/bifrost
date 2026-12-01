@@ -13,6 +13,11 @@ import type {
 import { RequestError } from "../../api/snapshots";
 import type { Account } from "../../api/snapshots";
 import { useAmountFormatters } from "../../shared/AmountFormattersContext";
+import {
+  MASKED_AMOUNT,
+  maskDiagnostic,
+  useAmountsHidden,
+} from "../../shared/amountPrivacy";
 import { shanghaiDate, shiftDate } from "../dashboard/model";
 
 const sides: Record<string, string> = {
@@ -50,14 +55,15 @@ function interval(from: string, to: string, today: string) {
   };
 }
 
-type TimelineEntry =
+type TimelineEntry = { key: string } & (
   | {
       kind: "order";
       phase: "placed" | "opening" | "updated";
       at: string;
       data: ReplayDetail["orders"][number];
     }
-  | { kind: "fill"; at: string; data: ReplayDetail["fills"][number] };
+  | { kind: "fill"; at: string; data: ReplayDetail["fills"][number] }
+);
 
 export function Replay({
   account,
@@ -286,14 +292,21 @@ function ReplayResult({
   data: ReplayDetail;
   query: ReplayQuery;
 }) {
+  const amountsHidden = useAmountsHidden();
   const { assetAmount, marketPrice, marketQuantity } = useAmountFormatters();
   const { coverage } = data;
   const timeline: TimelineEntry[] = [];
   const placements = new Set<string>();
+  const orderVersions = new Map<string, number>();
   const from = Date.parse(query.from);
   const to = Date.parse(query.to);
   for (const order of data.orders) {
     const id = order.symbol + "/" + order.id;
+    const version = [id, order.updatedAt, order.status].join("/");
+    // 同一时间及状态可能有多份成交量快照，行键用序号区分以免暴露成交量。
+    const ordinal = (orderVersions.get(version) ?? 0) + 1;
+    orderVersions.set(version, ordinal);
+    const key = version + "/" + ordinal;
     const created = Date.parse(order.createdAt);
     const updated = Date.parse(order.updatedAt);
     if (
@@ -303,6 +316,7 @@ function ReplayResult({
       !placements.has(id)
     ) {
       timeline.push({
+        key: "placed/" + key,
         kind: "order",
         at: order.createdAt,
         phase: "placed",
@@ -312,6 +326,7 @@ function ReplayResult({
     }
     if (updated < from && order.preexisting) {
       timeline.push({
+        key: "opening/" + key,
         kind: "order",
         at: coverage.startedAt ?? query.from,
         phase: "opening",
@@ -323,6 +338,7 @@ function ReplayResult({
       (updated !== created || order.status !== "NEW")
     ) {
       timeline.push({
+        key: "updated/" + key,
         kind: "order",
         at: order.updatedAt,
         phase: "updated",
@@ -331,13 +347,25 @@ function ReplayResult({
     }
   }
   for (const fill of data.fills)
-    timeline.push({ kind: "fill", at: fill.at, data: fill });
+    timeline.push({
+      key: ["fill", fill.symbol, fill.id].join("/"),
+      kind: "fill",
+      at: fill.at,
+      data: fill,
+    });
   timeline.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
 
   function formatPositionQuantity(value: string | null | undefined) {
+    if (amountsHidden && value != null) return MASKED_AMOUNT;
     return query.wallet === "spot"
       ? assetAmount(value, query.asset)
       : marketQuantity(value, query.asset, query.wallet);
+  }
+
+  function formatTradeQuantity(value: string, symbol: string) {
+    return amountsHidden
+      ? MASKED_AMOUNT
+      : marketQuantity(value, symbol, query.wallet);
   }
 
   return (
@@ -394,7 +422,9 @@ function ReplayResult({
         <Alert
           className="replay-alert"
           type="warning"
-          message={coverage.reason}
+          message={
+            amountsHidden ? maskDiagnostic(coverage.reason) : coverage.reason
+          }
         />
       )}
       <p className="bf-panel-note">
@@ -404,18 +434,7 @@ function ReplayResult({
       <Table
         scroll={{ x: 910 }}
         size="small"
-        rowKey={(row) =>
-          row.kind === "fill"
-            ? ["fill", row.data.symbol, row.data.id].join("/")
-            : [
-                row.phase,
-                row.data.symbol,
-                row.data.id,
-                row.data.updatedAt,
-                row.data.status,
-                row.data.executedQuantity,
-              ].join("/")
-        }
+        rowKey="key"
         dataSource={timeline}
         locale={{
           emptyText:
@@ -469,7 +488,7 @@ function ReplayResult({
             title: "数量",
             align: "right",
             render: (_value: unknown, row: TimelineEntry) =>
-              marketQuantity(row.data.quantity, row.data.symbol, query.wallet),
+              formatTradeQuantity(row.data.quantity, row.data.symbol),
           },
           {
             title: "状态 / 成交价",
@@ -480,19 +499,20 @@ function ReplayResult({
                   ? row.data.type
                   : (orderStates[row.data.status] ?? row.data.status) +
                     " · 已成交 " +
-                    marketQuantity(
+                    formatTradeQuantity(
                       row.data.executedQuantity,
                       row.data.symbol,
-                      query.wallet,
                     ),
           },
           {
             title: "手续费",
             render: (_value: unknown, row: TimelineEntry) =>
               row.kind === "fill"
-                ? assetAmount(row.data.fee, row.data.feeAsset) +
-                  " " +
-                  row.data.feeAsset
+                ? amountsHidden
+                  ? MASKED_AMOUNT
+                  : assetAmount(row.data.fee, row.data.feeAsset) +
+                    " " +
+                    row.data.feeAsset
                 : "—",
           },
           {

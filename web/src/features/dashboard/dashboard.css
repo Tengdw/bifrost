@@ -158,9 +158,31 @@
   margin-bottom: 5px;
   font-size: 12px;
 }
-.worth {
-  display: block;
+.worth-row {
+  display: flex;
+  align-items: center;
   margin-top: 6px;
+}
+.amount-visibility {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--bf-muted);
+  cursor: pointer;
+}
+.amount-visibility:hover,
+.amount-visibility:focus-visible {
+  background: var(--bf-paper);
+  color: var(--bf-primary);
+}
+.worth {
+  min-width: 0;
   color: var(--bf-ink);
   font-size: clamp(32px, 4vw, 50px);
   font-weight: 650;

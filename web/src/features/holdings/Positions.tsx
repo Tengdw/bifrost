@@ -4,6 +4,11 @@ import { positions } from "../../api/snapshots";
 import type { Account, Position } from "../../api/snapshots";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
 import { accountLabel, scopeLabel } from "../../shared/accountScopes";
+import {
+  MASKED_AMOUNT,
+  maskDiagnostic,
+  useAmountsHidden,
+} from "../../shared/amountPrivacy";
 
 const positionSides: Record<string, string> = {
   long: "多仓",
@@ -37,6 +42,7 @@ export function Positions({
   unobservedScopes: PositionCoverageGap[];
   uncollectedAccountIds: ReadonlySet<string>;
 }) {
+  const amountsHidden = useAmountsHidden();
   const formats = useProviderAmountFormatters();
   const [data, setData] = useState<Awaited<ReturnType<typeof positions>>>();
   const [failed, setFailed] = useState(false);
@@ -110,7 +116,8 @@ export function Positions({
           message={[
             renderAccount(accountId),
             scopeLabel(wallet),
-            reason || "仓位明细不完整",
+            (amountsHidden && reason ? maskDiagnostic(reason) : reason) ||
+              "仓位明细不完整",
           ].join(" · ")}
         />
       ))}
@@ -167,6 +174,7 @@ export function Positions({
               dataIndex: "quantity",
               align: "right",
               render: (_, row) => {
+                if (amountsHidden) return MASKED_AMOUNT;
                 const id = provider(row);
                 const format = formats(id);
                 return id === "binance"
@@ -184,16 +192,20 @@ export function Positions({
               dataIndex: "unrealized",
               align: "right",
               render: (_, row) =>
-                formats(provider(row)).assetAmount(
-                  row.unrealized,
-                  row.marginAsset,
-                ),
+                amountsHidden && row.unrealized !== null
+                  ? MASKED_AMOUNT
+                  : formats(provider(row)).assetAmount(
+                      row.unrealized,
+                      row.marginAsset,
+                    ),
             },
             {
               title: "名义价值",
               dataIndex: "notional",
               align: "right",
               render: (_, row) => {
+                if (amountsHidden && row.notional !== null)
+                  return MASKED_AMOUNT;
                 const id = provider(row);
                 const format = formats(id);
                 return id === "okx"
