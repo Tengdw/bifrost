@@ -182,6 +182,7 @@ export function Workspace({
     rows: SyncStatus[];
   }>();
   const [tasks, setTasks] = useState<string[]>([]);
+  const [manualBatchIds, setManualBatchIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const refreshAccounts = enabledSelection(items, selected);
@@ -211,10 +212,15 @@ export function Workspace({
   const batchStatuses = selectedStatuses(
     latestStatuses?.batchId === latestBatchId ? latestStatuses.rows : [],
   );
-  // 当前跟踪的采集结果应保留，最新持仓快照可能仍指向其他批次。
+  // 手动采集结果或未完成任务应继续显示，最新持仓快照可能指向其他批次。
+  const keepTrackedStatuses = selectedTrackedStatuses.some(
+    ({ batchId, state }) =>
+      manualBatchIds.includes(batchId) ||
+      (state !== "succeeded" && state !== "running"),
+  );
   const visibleStatuses = activeStatuses.length
     ? activeStatuses
-    : selectedTrackedStatuses.length
+    : keepTrackedStatuses || !batchStatuses.length
       ? selectedTrackedStatuses
       : batchStatuses;
 
@@ -328,6 +334,8 @@ export function Workspace({
       const result = await refresh(ids, selectedScopes ?? undefined);
       if (!result.length) setError("本次选择没有可采集的钱包。");
       else {
+        const batchIds = result.map((row) => row.batchId);
+        setManualBatchIds(batchIds);
         setStatuses(
           result.map((row) => ({
             ...row,
@@ -336,9 +344,7 @@ export function Workspace({
             reason: null,
           })),
         );
-        setTasks((current) => [
-          ...new Set([...current, ...result.map((row) => row.batchId)]),
-        ]);
+        setTasks((current) => [...new Set([...current, ...batchIds])]);
         if (result.some((r) => r.state === "already_running"))
           setError(reusedMessage);
       }

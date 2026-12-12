@@ -1505,6 +1505,13 @@ try {
   assert.equal(await fundingTask.count(), 0);
 
   await page.reload();
+  const successDetails = page
+    .getByRole("region", { name: "采集范围" })
+    .locator("summary")
+    .filter({ hasText: "1 项采集成功" });
+  await successDetails.waitFor();
+  assert.equal(await syncTable.isVisible(), false);
+  await successDetails.click();
   await spotTask.getByText("采集成功", { exact: true }).waitFor();
   await spotTask.getByRole("cell", { name: "0", exact: true }).waitFor();
 

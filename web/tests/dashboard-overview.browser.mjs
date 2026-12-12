@@ -206,17 +206,17 @@ try {
           },
         });
       }
+      const today = days.at(-1);
       return route.fulfill({
-        json: {
-          ...days.at(-1),
-          openingUsd:
-            todayChange === "-289.39"
-              ? "1289.39"
-              : "123456789012345678902234.56",
-          assetChangeUsd: todayChange,
-          pnlUsd: todayChange,
-          returnRate: null,
-        },
+        json: longTodayChange
+          ? {
+              ...today,
+              openingUsd: "123456789012345678902234.56",
+              assetChangeUsd: longTodayChange,
+              pnlUsd: longTodayChange,
+              returnRate: null,
+            }
+          : today,
       });
     }
     if (pathname.startsWith("/api/")) return route.fulfill({ status: 404 });
