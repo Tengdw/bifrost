@@ -299,6 +299,10 @@ try {
     .getByText("合成主账号 · 币安", { exact: true })
     .click();
   await account.press("Escape");
+  // The dropdown portal retains its desktop alignment during its exit motion.
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .waitFor({ state: "hidden" });
   await total.filter({ hasText: /^1,050\.00$/ }).waitFor();
   const before = requestsFor("overview").length;
   const timestamp = page.locator("header time").first();
