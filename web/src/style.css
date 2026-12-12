@@ -1,3 +1,29 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source("./");
+
+/* 资产分析页面迁移时移除内嵌旧页眉。 */
+.bf-workspace-shell > .masthead {
+  display: none;
+}
+
+.bf-workspace-shell main:focus {
+  outline: none;
+}
+
+.bf-workspace-shell .secondary-page > h1 {
+  font-size: 28px;
+  line-height: 1.32;
+  letter-spacing: -0.015em;
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .bf-workspace-shell .secondary-page > h1 {
+    font-size: 23px;
+  }
+}
+
 .secondary-page {
   color: var(--bf-ink);
   max-width: 1180px;

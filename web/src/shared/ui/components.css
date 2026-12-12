@@ -1,0 +1,143 @@
+.bf-topbar {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 10;
+  background: var(--bf-surface);
+  border-bottom: 1px solid var(--bf-border);
+}
+
+.bf-topbar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 1280px;
+  margin-inline: auto;
+  padding-inline: 24px;
+}
+
+.bf-topbar nav {
+  display: flex;
+  gap: 32px;
+}
+
+.bf-topbar nav a {
+  display: inline-flex;
+  align-items: center;
+  padding: 17px 0 14px;
+  border-bottom: 3px solid transparent;
+  color: var(--bf-ink);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.bf-topbar nav a:is(:hover, [aria-current="page"]) {
+  color: var(--bf-primary);
+  border-color: currentColor;
+}
+
+.bf-ui-panel,
+:where(.bf-preview) .panel {
+  min-width: 0;
+  background: var(--bf-surface);
+  border: 1px solid var(--bf-border);
+  border-radius: 10px;
+}
+
+.bf-ui-padded,
+:where(.bf-preview) .padded {
+  padding: 24px;
+}
+
+.bf-ui-button {
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--bf-control-border);
+  border-radius: 6px;
+  background: var(--bf-surface);
+  color: var(--bf-ink);
+  font: inherit;
+  font-weight: 500;
+}
+
+.bf-ui-button:hover:not(:disabled) {
+  color: var(--bf-primary);
+  border-color: var(--bf-primary);
+}
+
+.bf-ui-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.bf-ui-button[data-variant="primary"],
+:where(.bf-preview) button.primary {
+  background: var(--bf-primary);
+  border-color: var(--bf-primary);
+  color: var(--bf-surface);
+}
+
+.bf-ui-button[data-variant="primary"]:hover:not(:disabled),
+:where(.bf-preview) button.primary:hover:not(:disabled) {
+  background: var(--bf-primary-hover);
+  color: var(--bf-surface);
+}
+
+.bf-ui-button[data-variant="link"],
+:where(.bf-preview) button.link {
+  padding: 0;
+  border: 0;
+  color: var(--bf-primary);
+  background: transparent;
+  min-height: 0;
+}
+
+.bf-ui-button[data-variant="link"]:hover:not(:disabled),
+:where(.bf-preview) button.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.bf-ui-badge,
+:where(.bf-preview) .badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--bf-badge-bg);
+  font-size: 12px;
+}
+
+.bf-ui-badge[data-tone="positive"],
+:where(.bf-preview) .badge.positive {
+  background: var(--bf-positive-bg);
+  color: var(--bf-positive);
+}
+
+.bf-ui-badge[data-tone="negative"],
+:where(.bf-preview) .badge.negative {
+  background: var(--bf-negative-bg);
+  color: var(--bf-negative);
+}
+
+@media (max-width: 760px) {
+  .bf-topbar-inner {
+    padding-inline: 14px;
+  }
+
+  .bf-topbar nav {
+    gap: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .bf-topbar nav a {
+    padding: 14px 0 11px;
+  }
+
+  .bf-ui-padded,
+  :where(.bf-preview) .padded {
+    padding: 16px;
+  }
+}

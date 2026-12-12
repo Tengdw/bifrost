@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AmountFormattersContext } from "../../web/src/shared/AmountFormattersContext";
 import { createAmountFormatters } from "../../web/src/shared/displayAmount";
 import { allAccounts } from "../../web/src/features/dashboard/model";
+import { Button, Panel, TopBar } from "../../web/src/shared/ui/components";
 import "./base.css";
 import { Overview } from "./Overview";
 import { Collection } from "./Collection";
@@ -24,7 +25,10 @@ const pages = {
   login: "登录工作区",
 };
 type Page = keyof typeof pages;
-const navigation = ["dashboard", "holdings", "accounts", "security"] as const;
+const navigation = (["dashboard", "holdings", "accounts", "security"] as const).map((key) => ({
+  href: "#/" + key,
+  label: pages[key],
+}));
 const scenarios = {
   complete: "完整",
   "missing-price": "缺价",
@@ -86,46 +90,39 @@ function App() {
   return (
     <AmountFormattersContext.Provider value={previewAmounts}>
       {page !== "login" && (
-        <header className="topbar">
-          <div className="frame flex flex-wrap items-center justify-between">
-            <nav aria-label="工作台导航" className="flex">
-              {navigation.map((key) => (
-                <a href={"#/" + key} key={key} aria-current={active === key ? "page" : undefined}>
-                  {pages[key]}
-                </a>
-              ))}
-            </nav>
-            {identity ? (
+        <TopBar
+          items={navigation}
+          activeHref={"#/" + active}
+          end={identity ? (
+            <small className="muted">离线示例</small>
+          ) : (
+            <div className="scenarios flex items-center" role="group" aria-label="示例场景">
               <small className="muted">离线示例</small>
-            ) : (
-              <div className="scenarios flex items-center" role="group" aria-label="示例场景">
-                <small className="muted">离线示例</small>
-                {(Object.keys(scenarios) as Scenario[]).map((key) => (
-                  <button key={key} aria-pressed={scenario === key} onClick={() => setScenario(key)}>
-                    {scenarios[key]}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </header>
+              {(Object.keys(scenarios) as Scenario[]).map((key) => (
+                <button key={key} aria-pressed={scenario === key} onClick={() => setScenario(key)}>
+                  {scenarios[key]}
+                </button>
+              ))}
+            </div>
+          )}
+        />
       )}
       <main className={page === "login" ? "login-frame" : "frame workspace"}>
         {page === "dashboard" &&
           (scenario === "empty" || scenario === "error" ? (
             <>
               <h1>资产分析</h1>
-              <div className="panel padded blank-state" role="status">
+              <Panel as="div" className="blank-state" role="status">
                 <h2>{scenario === "empty" ? "暂无采集快照" : "本次采集失败"}</h2>
                 <p className="muted">
                   {scenario === "empty"
                     ? "首次采集后即可查看资产和历史走势。"
                     : "暂时无法读取钱包数据，请重新采集。"}
                 </p>
-                <button className="primary" onClick={() => setScenario("complete")}>
+                <Button variant="primary" onClick={() => setScenario("complete")}>
                   {scenario === "empty" ? "模拟首次采集" : "重新采集"}
-                </button>
-              </div>
+                </Button>
+              </Panel>
             </>
           ) : (
             <Overview

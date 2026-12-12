@@ -1,5 +1,6 @@
 import type { ThemeConfig } from "antd";
 import palette from "./ledger.module.css";
+import { chartColors } from "./shared/ui/chartColors";
 
 export const ledgerColors = {
   primary: palette.primary,
@@ -11,7 +12,7 @@ export const ledgerColors = {
   positive: palette.positive,
   negative: palette.negative,
   gold: palette.gold,
-  tones: [palette.primary, "#c39951", "#7ca391", "#acb8ae"],
+  tones: chartColors,
 };
 
 export const bifrostTheme: ThemeConfig = {

@@ -1,12 +1,17 @@
-@value paper: #f5f5ef;
+@value paper: #f8f8f8;
 @value surface: #ffffff;
-@value ink: #20382f;
-@value muted: #596d62;
-@value border: #d9dfd6;
-@value primary: #285f4d;
-@value positive: #216944;
-@value negative: #9f4237;
+@value ink: #171717;
+@value muted: #62626d;
+@value border: #e4e4e7;
+@value primary: #3564c5;
+@value positive: #15803d;
+@value negative: #dc2626;
 @value gold: #8b682e;
+@value chartTeal: #219b94;
+@value chartAmber: #e6aa42;
+@value chartViolet: #9074c8;
+@value chartBlue: #7691cb;
+@value chartOther: #a1a1aa;
 
 :global(:root) {
   --bf-paper: paper;
@@ -18,22 +23,28 @@
   --bf-positive: positive;
   --bf-negative: negative;
   --bf-gold: gold;
+  --bf-control-border: #d4d4d8;
+  --bf-primary-hover: #2852a8;
+  --bf-focus: #87a6f0;
+  --bf-badge-bg: #f4f4f5;
+  --bf-positive-bg: #ecfdf3;
+  --bf-negative-bg: #fef2f2;
   font-family:
-    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
-    sans-serif;
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
   color: ink;
   background: paper;
   font-variant-numeric: tabular-nums;
 }
 
-* {
+:global(*) {
   box-sizing: border-box;
 }
 
 :global(body) {
   margin: 0;
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 :global(button) {
@@ -45,8 +56,7 @@
   cursor: default;
 }
 
-:global(a:focus-visible),
-:global(button:focus-visible) {
-  outline: 2px solid var(--bf-gold);
+:global(:focus-visible) {
+  outline: 3px solid var(--bf-focus);
   outline-offset: 2px;
 }

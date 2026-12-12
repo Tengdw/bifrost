@@ -1,85 +1,82 @@
-import { StrictMode, useCallback, useEffect, useState } from "react";
-import type { MouseEvent } from "react";
+import {
+  StrictMode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
-import { Alert, Button, ConfigProvider } from "antd";
+import { ConfigProvider } from "antd";
 import { Workspace } from "./features/holdings/Workspace";
 import { Latest } from "./features/holdings/Latest";
 import { AccountsPage } from "./features/accounts/AccountsPage";
 import { Login, LoginSecurity } from "./features/auth/Auth";
 import { WorkspaceAmountFormats } from "./features/auth/WorkspaceAmountFormats";
 import { DashboardPage } from "./features/dashboard/DashboardPage";
-import { bifrostTheme, Masthead } from "./features/dashboard/Dashboard";
+import { Badge, Button, Panel, TopBar } from "./shared/ui/components";
+import { bifrostTheme } from "./theme";
+import {
+  followWorkspaceLink,
+  useWorkspaceLocation,
+} from "./workspaceNavigation";
 import "./style.css";
 
 type Mode =
   "loading" | "login" | "error" | "readonly" | "synthetic" | "snapshot";
 
 const pages = [
-  { path: "/", name: "资产分析" },
-  { path: "/latest", name: "最新采集" },
-  { path: "/accounts", name: "账号管理" },
-  { path: "/security", name: "登录安全" },
+  { href: "/", label: "资产分析" },
+  { href: "/latest", label: "最新采集" },
+  { href: "/accounts", label: "账号管理" },
+  { href: "/security", label: "登录安全" },
 ];
+const snapshotPages = pages.filter(
+  ({ href }) => href === "/latest" || href === "/security",
+);
 
 function App() {
   const [mode, setMode] = useState<Mode>("loading");
   const [revision, setRevision] = useState(0);
-  const [pathname, setPathname] = useState(() => window.location.pathname);
-  const reload = () => {
+  const location = useWorkspaceLocation();
+  const pathname = location.split(/[?#]/, 1)[0].replace(/\/$/, "") || "/";
+  const authorized =
+    mode === "readonly" || mode === "synthetic" || mode === "snapshot";
+  const visiblePages = mode === "snapshot" ? snapshotPages : pages;
+  const current =
+    visiblePages.find(({ href }) => href === pathname) ?? visiblePages[0];
+  const currentPath = authorized ? current.href : null;
+  const workspace = useRef<HTMLDivElement>(null);
+  const previousPath = useRef<string | null>(null);
+
+  const reload = useCallback(() => {
     setMode("loading");
     setRevision((n) => n + 1);
-  };
-  const onUnauthorized = useCallback(() => setMode("login"), []);
-  const currentPath = pathname.replace(/\/$/, "") || "/";
-
-  useEffect(() => {
-    const syncPathname = () => setPathname(window.location.pathname);
-    window.addEventListener("popstate", syncPathname);
-    return () => window.removeEventListener("popstate", syncPathname);
   }, []);
+  const onUnauthorized = useCallback(() => setMode("login"), []);
 
-  function navigate(event: MouseEvent<HTMLAnchorElement>, path: string) {
+  useLayoutEffect(() => {
     if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    )
-      return;
-
-    event.preventDefault();
-    if (path === currentPath) return;
-    window.history.pushState(null, "", path);
-    setPathname(path);
-    window.scrollTo(0, 0);
-  }
-
-  const visiblePages =
-    mode === "snapshot"
-      ? pages.filter(({ path }) => path === "/latest" || path === "/security")
-      : pages;
-  const current =
-    visiblePages.find((page) => page.path === currentPath) ?? visiblePages[0];
-  const navigation = (
-    <nav aria-label="工作台导航" className="mast-nav">
-      {visiblePages.map(({ path, name }) => (
-        <a
-          href={path}
-          onClick={(event) => navigate(event, path)}
-          aria-current={path === current.path ? "page" : undefined}
-          key={path}
-        >
-          {name}
-        </a>
-      ))}
-    </nav>
-  );
+      currentPath &&
+      previousPath.current &&
+      currentPath !== previousPath.current
+    ) {
+      const main = workspace.current?.querySelector("main");
+      if (main) {
+        main.tabIndex = -1;
+        main.focus({ preventScroll: true });
+      }
+      window.scrollTo(0, 0);
+    }
+    previousPath.current = currentPath;
+  }, [currentPath]);
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/v1/capabilities", { signal: controller.signal })
+    fetch("/api/v1/capabilities", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
       .then(async (response) => {
         if (controller.signal.aborted) return;
         if (response.status === 401) {
@@ -109,60 +106,68 @@ function App() {
     return () => controller.abort();
   }, [revision]);
 
-  if (mode === "login" || mode === "loading" || mode === "error")
+  useEffect(() => {
+    function revalidate(event: PageTransitionEvent) {
+      if (event.persisted) reload();
+    }
+    window.addEventListener("pageshow", revalidate);
+    return () => window.removeEventListener("pageshow", revalidate);
+  }, [reload]);
+
+  if (!authorized)
     return (
       <ConfigProvider theme={bifrostTheme}>
-        <Masthead />
         <main className="frame secondary-page">
           {mode === "login" ? (
             <Login onLogin={reload} />
-          ) : mode === "loading" ? (
-            <p role="status">正在读取工作区…</p>
           ) : (
-            <Alert
-              type="error"
-              showIcon
-              message="工作区读取失败"
-              action={
-                <Button size="small" onClick={reload}>
-                  重新读取
-                </Button>
-              }
-            />
+            <Panel padded className="flex flex-wrap items-center gap-3">
+              {mode === "loading" ? (
+                <Badge role="status">正在读取工作区…</Badge>
+              ) : (
+                <>
+                  <span role="alert">工作区读取失败</span>
+                  <Button variant="primary" onClick={reload}>
+                    重新读取
+                  </Button>
+                </>
+              )}
+            </Panel>
           )}
         </main>
       </ConfigProvider>
     );
 
-  const security = current.path === "/security";
-  const accounts = current.path === "/accounts" && mode !== "snapshot";
   return (
     <WorkspaceAmountFormats onUnauthorized={onUnauthorized}>
-      {current.path === "/" && mode !== "snapshot" ? (
-        <DashboardPage
-          navigation={navigation}
-          onUnauthorized={onUnauthorized}
-        />
-      ) : (
-        <ConfigProvider theme={bifrostTheme}>
-          <Masthead>{navigation}</Masthead>
-          <main className="frame secondary-page">
-            <h1>{security || accounts ? current.name : "最新采集"}</h1>
-            {security ? (
-              <LoginSecurity onLogout={onUnauthorized} />
-            ) : accounts ? (
-              <AccountsPage
-                onUnauthorized={onUnauthorized}
-                replayAvailable={mode === "readonly"}
-              />
-            ) : mode === "snapshot" ? (
-              <Latest />
-            ) : (
-              <Workspace />
-            )}
-          </main>
-        </ConfigProvider>
-      )}
+      <ConfigProvider theme={bifrostTheme}>
+        <div className="bf-workspace-shell" ref={workspace}>
+          <TopBar
+            items={visiblePages}
+            activeHref={current.href}
+            onLinkClick={followWorkspaceLink}
+          />
+          {current.href === "/" ? (
+            <DashboardPage navigation={null} onUnauthorized={onUnauthorized} />
+          ) : (
+            <main className="frame secondary-page">
+              <h1>{current.label}</h1>
+              {current.href === "/security" ? (
+                <LoginSecurity onLogout={onUnauthorized} />
+              ) : current.href === "/accounts" ? (
+                <AccountsPage
+                  onUnauthorized={onUnauthorized}
+                  replayAvailable={mode === "readonly"}
+                />
+              ) : mode === "snapshot" ? (
+                <Latest />
+              ) : (
+                <Workspace />
+              )}
+            </main>
+          )}
+        </div>
+      </ConfigProvider>
     </WorkspaceAmountFormats>
   );
 }
