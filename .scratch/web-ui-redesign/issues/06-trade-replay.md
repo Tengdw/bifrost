@@ -60,6 +60,10 @@ npm --prefix .bifrost/replay-06/reference/ui-preview run build
 - **工程检查**：正式 lint、格式、16 个单测及构建通过。新增重放浏览器脚本和既有持仓、账号管理旧入口、精度、离线预览回归通过。离线单文件在断网模式运行，正式产物无本票的离线样本和模拟提示。readonly 验收使用契约一致的合成响应。整站隔离服务冒烟及独立评审由 11 票验收。
 - **四档截图**：查看 `.bifrost/replay-06/screenshots/compare-{1440,1280,768,390}.png`，顺序为冻结原型、改版离线页、正式页。1440 和 1280 保持四列摘要及完整表头，768 查询项换行，390 单列卡片、双列摘要和整行提交按钮。四档页面均无横向溢出，窄表通过键盘或触控在容器内滚动。正式页保留覆盖状态、分开的起止观察时间、交易所精度和额外的订单状态行。两端使用原生日期控件，日期外观随浏览器区域设置变化。另有 `formal-{loading,partial,uncovered,no-fills,error}.png`。
 
+### 集成复核
+
+合入 05 时只处理了离线 `Collection.tsx` 的导入冲突。仓位专项脚本 `node web/tests/positions.browser.mjs` 在 390 px 测得页面宽度 427 px。以 `eeb1fba` 在本 worktree 内构建独立副本后，同一脚本在第 398 行复现相同结果，日志为 `.bifrost/replay-06/integration-positions.log`。06 的重放四档宽度检查通过，仓位溢出仍属集成验收项。
+
 ### 给 08 票的接口
 
 账号行可链接至 `/latest?tab=replay&accountId=<账号 UUID>`。此参数只在 readonly 的重放标签上应用，已知账号显示在共享账号筛选中，具备能力才加载资产目录。链接预选仅作用于重放标签。用户手动修改选区时，地址移除 `accountId`，浏览器后退可回到原链接预选。原账号管理入口继续可用，返回原账号行及焦点由 08 联动。
