@@ -15,106 +15,10 @@
   gap: 24px;
 }
 
-.overview h2 {
+.overview :is(.overview-trend, .overview-calendar, .overview-dialog) h2 {
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
-}
-
-.overview .overview-filters {
-  gap: 16px;
-  font-size: 13px;
-}
-
-.overview .overview-filters select {
-  appearance: none;
-  min-width: 138px;
-  padding: 0 14px;
-  cursor: pointer;
-}
-
-.overview .overview-filters > span {
-  border-left: 1px solid var(--border);
-  padding-left: 16px;
-}
-
-.overview .overview-panels {
-  display: grid;
-  grid-template-columns: minmax(0, 64fr) minmax(0, 36fr);
-  gap: 24px;
-}
-
-.overview .overview-equity,
-.overview .overview-distribution {
-  min-width: 0;
-  min-height: 492px;
-  display: flex;
-  flex-direction: column;
-}
-
-.overview .overview-equity-summary {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 18px 22px;
-}
-
-.overview .overview-worth-label {
-  margin-bottom: 6px;
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 20px;
-}
-
-.overview .overview-worth-row {
-  align-items: baseline;
-  gap: 8px;
-}
-
-.overview .worth {
-  color: var(--ink);
-  font-size: clamp(28px, 3vw, 34px);
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-}
-
-.overview .overview-worth-row > span {
-  font-size: 17px;
-}
-
-.overview :is(.overview-worth-row, .overview-metrics, .overview-legend, .overview-month) button {
-  height: auto;
-  min-height: 24px;
-  border: 0;
-  border-radius: 4px;
-  padding: 0 4px;
-  background: transparent;
-  color: var(--muted);
-}
-
-.overview
-  :is(.overview-worth-row, .overview-metrics, .overview-legend, .overview-month)
-  button:hover:not(:disabled) {
-  color: var(--primary);
-}
-
-.overview .overview-today {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px clamp(12px, 2vw, 28px);
-}
-
-.overview .overview-today dt {
-  margin-bottom: 4px;
-  font-size: 12px;
-}
-
-.overview .overview-today strong {
-  font-size: clamp(17px, 1.6vw, 20px);
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .overview .overview-note {
@@ -179,9 +83,23 @@
 }
 
 .overview .overview-segments input:focus-visible + span,
-.overview :is(button, select, .chart-interaction, .overview-account-table):focus-visible {
+.overview :is(button, select, .chart-interaction):focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
+}
+
+.overview :is(.overview-metrics, .overview-month) button {
+  height: auto;
+  min-height: 24px;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.overview :is(.overview-metrics, .overview-month) button:hover:not(:disabled) {
+  color: var(--primary);
 }
 
 .overview .overview-metrics {
@@ -206,7 +124,7 @@
   margin: 6px 0 12px;
 }
 
-.overview :is(.overview-line, .overview-ring) :is(.chart, .chart-interaction) {
+.overview .overview-line :is(.chart, .chart-interaction) {
   position: absolute;
   inset: 0;
   min-width: 0;
@@ -233,112 +151,6 @@
 .overview .overview-returns > div {
   display: flex;
   gap: 5px;
-}
-
-.overview .overview-distribution {
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.overview .overview-distribution > .overview-note {
-  margin-top: 0;
-}
-
-.overview .overview-ring {
-  position: relative;
-  flex: 0 0 auto;
-  width: 176px;
-  height: 176px;
-  align-self: center;
-}
-
-.overview .overview-ring-total {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  font-size: 11px;
-  pointer-events: none;
-}
-
-.overview .overview-ring-total strong {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.overview :is(.overview-legend, .overview-other) {
-  display: grid;
-  gap: 10px;
-  padding: 0;
-  list-style: none;
-}
-
-.overview .overview-legend {
-  font-size: 14px;
-}
-
-.overview .overview-legend-entry {
-  display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) max-content minmax(76px, max-content);
-  align-items: center;
-  gap: 8px 10px;
-}
-
-.overview .overview-legend-entry i {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
-.overview .overview-legend-entry em {
-  font-style: normal;
-}
-
-.overview .overview-legend-entry b {
-  font-weight: 500;
-  text-align: right;
-}
-
-.overview .overview-legend-entry button {
-  justify-self: start;
-  min-height: 0;
-  padding: 0;
-  color: var(--primary);
-  font-size: inherit;
-}
-
-.overview .overview-legend-entry button:hover {
-  text-decoration: underline;
-}
-
-.overview .overview-other {
-  grid-column: 2 / -1;
-  border-left: 1px solid var(--border);
-  padding-left: 10px;
-  font-size: 13px;
-}
-
-.overview .overview-other[hidden] {
-  display: none;
-}
-
-.overview .overview-other .overview-legend-entry {
-  grid-template-columns: minmax(0, 1fr) max-content minmax(76px, max-content);
-}
-
-.overview .overview-detail-link {
-  display: flex;
-  justify-content: flex-end;
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
-}
-
-.overview .overview-detail-link .link {
-  height: 24px;
-  padding: 0;
 }
 
 .overview .overview-calendar-head,
@@ -440,10 +252,6 @@
   color: var(--ink);
 }
 
-.overview .overview-dialog-wide {
-  width: min(820px, calc(100% - 32px));
-}
-
 .overview .overview-dialog::backdrop {
   background: rgb(23 23 23 / 30%);
 }
@@ -452,20 +260,8 @@
   min-width: 0;
 }
 
-.overview :is(.overview-account-table, .overview-daily-detail) {
+.overview .overview-daily-detail {
   margin-top: 16px;
-}
-
-.overview .overview-account-table table {
-  width: 100%;
-}
-
-.overview .overview-account-table :is(th, td) {
-  white-space: nowrap;
-}
-
-.overview .overview-account-table :is(th, td):not(:first-child) {
-  text-align: right;
 }
 
 .overview .overview-daily-detail > div {
@@ -477,37 +273,9 @@
   font-weight: 600;
 }
 
-@media (max-width: 1023px) {
-  .overview .overview-panels {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .overview :is(.overview-equity, .overview-distribution) {
-    min-height: 0;
-  }
-}
-
 @media (max-width: 560px) {
-  .overview :is(.overview-equity, .overview-distribution, .overview-dialog-content) {
+  .overview .overview-dialog-content {
     padding: 16px;
-  }
-
-  .overview .overview-filters {
-    gap: 8px;
-    font-size: 12px;
-  }
-
-  .overview .overview-filters select {
-    min-width: 0;
-    padding-inline: 9px;
-  }
-
-  .overview .overview-filters > span {
-    padding-left: 8px;
-  }
-
-  .overview .overview-today {
-    width: 100%;
   }
 
   .overview .overview-trend {

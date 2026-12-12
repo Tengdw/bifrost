@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { graphic } from "echarts/core";
-import { symbolAllocation } from "../../web/src/features/dashboard/allocation";
+import { Panel } from "../../web/src/shared/ui/components";
+import { OverviewDistribution } from "../../web/src/features/dashboard/OverviewDistribution";
+import { OverviewHeading, OverviewSummary } from "../../web/src/features/dashboard/OverviewSummary";
 import { Chart } from "../../web/src/features/dashboard/Chart";
 import type { ChartOption } from "../../web/src/features/dashboard/Chart";
 import { numberClass, percent, useDashboardAmounts } from "../../web/src/features/dashboard/format";
@@ -10,25 +12,21 @@ import type {
   Amount,
   Calendar,
   Daily,
-  Overview as OverviewData,
   Performance,
 } from "../../web/src/features/dashboard/model";
-import { orderedScopes, scopeLabel } from "../../web/src/shared/accountScopes";
 import {
   MASKED_AMOUNT,
   maskDiagnostic,
-  setAmountsHidden,
   useAmountsHidden,
 } from "../../web/src/shared/amountPrivacy";
 import { displayTime } from "../../web/src/shared/displayTime";
 import { accounts, latestDate, minMonth, previewData } from "./data";
 import type { PreviewScenario } from "./data";
-import { chartColors, groupColor } from "./chartColors";
+import { chartColors } from "./chartColors";
 import "./overview.css";
 
 const latestMonth = latestDate.slice(0, 7);
 const ranges = [7, 30, 90] as const;
-const allocationModes = ["按标的", "按钱包"] as const;
 const calendarModes = ["金额", "收益率"] as const;
 
 const calendarSteps: Record<string, number> = {
@@ -218,133 +216,6 @@ function Trend({
   );
 }
 
-function Distribution({
-  data,
-  expanded,
-  onExpand,
-  onDetails,
-}: {
-  data: OverviewData;
-  expanded: boolean;
-  onExpand: () => void;
-  onDetails: () => void;
-}) {
-  const { usd, usdAmount } = useDashboardAmounts();
-  const [mode, setMode] = useState<(typeof allocationModes)[number]>("按标的");
-  const smallListId = useId();
-  const symbols = symbolAllocation(data);
-  const bySymbol = mode === "按标的";
-  const pricedOnly = bySymbol && symbols.pricedOnly;
-  const groups = bySymbol ? symbols.groups : data.wallets;
-  const entries = groups.map((group) => ({
-    ...group,
-    color:
-      group !== symbols.other && group.share !== null
-        ? groupColor(bySymbol ? group.name : group.key, bySymbol)
-        : "#A1A1AA",
-  }));
-  const slices = entries.filter(({ share }) => share !== null);
-  const anyNegative = entries.some(({ share, valueUsd }) =>
-    [share, valueUsd].some((value) => numberClass(value) === "negative"),
-  );
-  const drawable =
-    !anyNegative &&
-    (pricedOnly || slices.length === groups.length) &&
-    slices.some(({ share }) => numberClass(share) === "positive");
-  const donut: ChartOption = {
-    tooltip: {
-      trigger: "item",
-      renderMode: "richText",
-      confine: true,
-      formatter: (params) => {
-        const slice = slices[Array.isArray(params) ? params[0]?.dataIndex : params.dataIndex];
-        return slice ? `${slice.name}\n${usd(slice.valueUsd)} · ${percent(slice.share, 2, false)}` : "";
-      },
-    },
-    series: [
-      {
-        type: "pie",
-        radius: ["63%", "88%"],
-        label: { show: false },
-        itemStyle: { borderWidth: 1, borderColor: "#FFFFFF" },
-        data: slices.map(({ key, name, share, color }) => ({
-          id: key,
-          name,
-          value: Number(share),
-          itemStyle: { color },
-        })),
-      },
-    ],
-  };
-
-  return (
-    <article className="panel padded overview-distribution">
-      <div className="between">
-        <h2>资产分布</h2>
-        <Segments label="持仓维度切换" options={allocationModes} value={mode} onChange={setMode} />
-      </div>
-      {pricedOnly && (
-        <p className="overview-note muted">按已估值范围 · 本批小计 {usd(data.pricedSubtotalUsd)}</p>
-      )}
-      <div className="overview-ring">
-        {drawable ? (
-          <>
-            <Chart option={donut} label={pricedOnly ? "按标的的已估值范围占比" : `${mode}的美元估值占比`} />
-            <div className="overview-ring-total">
-              <span className="muted">{pricedOnly ? "已估值范围" : "持仓总额"}</span>
-              <strong>{usdAmount(pricedOnly ? data.pricedSubtotalUsd : data.totalUsd)}</strong>
-              <span className="muted">USD</span>
-            </div>
-          </>
-        ) : (
-          <p className="overview-empty muted">
-            {anyNegative
-              ? "含负值，见分组明细"
-              : !pricedOnly && data.totalUsd === null
-                ? "占比待完整估值"
-                : "暂无可绘制占比"}
-          </p>
-        )}
-      </div>
-      <ul className="overview-legend" role="list" aria-label="分组金额与占比">
-        {entries.map(({ key, name, valueUsd, share, color }) => {
-          const other = bySymbol && key === symbols.other?.key;
-          return (
-            <li key={key} className="overview-legend-entry">
-              <i aria-hidden="true" style={{ backgroundColor: color }} />
-              {other ? (
-                <button type="button" aria-expanded={expanded} aria-controls={smallListId} onClick={onExpand}>
-                  其他
-                </button>
-              ) : (
-                <span>{name}</span>
-              )}
-              <em className="muted">{percent(share, 2, false)}</em>
-              <b>{usdAmount(valueUsd)}</b>
-              {other && (
-                <ul id={smallListId} className="overview-other" hidden={!expanded}>
-                  {symbols.small.map((item) => (
-                    <li className="overview-legend-entry" key={item.key}>
-                      <span>{item.name}</span>
-                      <em className="muted">{percent(item.share, 2, false)}</em>
-                      <b>{usdAmount(item.valueUsd)}</b>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      <div className="overview-detail-link">
-        <button type="button" className="link" aria-label="查看账号分布" onClick={onDetails}>
-          查看账号明细
-        </button>
-      </div>
-    </article>
-  );
-}
-
 function PnlCalendar({
   calendar,
   onMonth,
@@ -483,12 +354,10 @@ function DetailDialog({
   title,
   onClose,
   children,
-  wide = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
-  wide?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -499,7 +368,7 @@ function DetailDialog({
 
   return (
     <dialog
-      className={wide ? "overview-dialog overview-dialog-wide" : "overview-dialog"}
+      className="overview-dialog"
       ref={dialog}
       aria-labelledby={titleId}
       onCancel={onClose}
@@ -527,45 +396,6 @@ function DetailDialog({
         {children}
       </div>
     </dialog>
-  );
-}
-
-function AccountDetails({ data }: { data: OverviewData }) {
-  const { usdAmount } = useDashboardAmounts();
-  const columns = orderedScopes(data.accounts.flatMap(({ wallets }) => wallets.map(({ key }) => key)));
-
-  return (
-    <div
-      className="table-scroll overview-account-table"
-      tabIndex={0}
-      role="region"
-      aria-label="各账号钱包明细"
-    >
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">账号</th>
-            {columns.map((key) => (
-              <th scope="col" key={key}>
-                {scopeLabel(key)}
-              </th>
-            ))}
-            <th scope="col">总值</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.accounts.map(({ id, name, wallets, totalUsd }) => (
-            <tr key={id}>
-              <th scope="row">{name}</th>
-              {columns.map((key) => (
-                <td key={key}>{usdAmount(wallets.find((wallet) => wallet.key === key)?.valueUsd)}</td>
-              ))}
-              <td>{usdAmount(totalUsd)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
@@ -625,11 +455,10 @@ export function Overview({
   onAccount: (account: string) => void;
 }) {
   const hidden = useAmountsHidden();
-  const { usd, signedAmount } = useDashboardAmounts();
+  const { signedAmount } = useDashboardAmounts();
   const [range, setRange] = useState<(typeof ranges)[number]>(30);
   const [month, setMonth] = useState(latestMonth);
   const [openDay, setOpenDay] = useState<string | null>(null);
-  const [showAccounts, setShowAccounts] = useState(false);
   const [otherExpanded, setOtherExpanded] = useState(false);
   const added = addedAccounts.find((item) => item.id === account);
   if (added)
@@ -648,8 +477,6 @@ export function Overview({
     );
   const { overview, today, performance, calendar } = previewData({ account, range, month }, scenario);
   const activeDay = calendar.days.find(({ date }) => date === openDay);
-  const partial = overview.totalUsd === null && overview.pricedSubtotalUsd !== null;
-  const action = hidden ? "显示" : "隐藏";
   const todayReason =
     today.returnMissingReason &&
     (hidden ? maskDiagnostic(today.returnMissingReason) : today.returnMissingReason);
@@ -657,55 +484,45 @@ export function Overview({
   return (
     <div className="overview">
       <div className="hero overview-top">
-        <div className="between overview-heading">
-          <h1>资产分析</h1>
-          <div className="row overview-filters">
-            <select
-              aria-label="账户范围"
-              value={account}
-              onChange={({ currentTarget }) => {
-                setOpenDay(null);
-                setOtherExpanded(false);
-                onAccount(currentTarget.value);
-              }}
+        <OverviewHeading>
+          <select
+            aria-label="账户范围"
+            value={account}
+            onChange={({ currentTarget }) => {
+              setOpenDay(null);
+              setOtherExpanded(false);
+              onAccount(currentTarget.value);
+            }}
+          >
+            {addedAccounts.map((item) => (
+              <option value={item.id} key={item.id}>
+                {item.name}
+              </option>
+            ))}
+            {accountOptions(accounts).map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          {overview.observedAt && (
+            <span className="muted">
+              北京时间 <time dateTime={overview.observedAt}>{displayTime(overview.observedAt)}</time>
+            </span>
+          )}
+        </OverviewHeading>
+        <div className="bf-overview-panels">
+          <Panel as="article" padded className="bf-overview-equity">
+            <OverviewSummary
+              overview={overview}
+              showObservedAt={false}
+              note={
+                <p className="bf-overview-note">
+                  今日进行中 · {todayReason ?? "示例外部资金流按日初计入。"}
+                </p>
+              }
             >
-              {addedAccounts.map((item) => (
-                <option value={item.id} key={item.id}>
-                  {item.name}
-                </option>
-              ))}
-              {accountOptions(accounts).map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            {overview.observedAt && (
-              <span className="muted">
-                北京时间 <time dateTime={overview.observedAt}>{displayTime(overview.observedAt)}</time>
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="overview-panels">
-          <article className="panel padded overview-equity" aria-label="最新采集摘要">
-            <div className="overview-equity-summary">
-              <div>
-                <h2 className="overview-worth-label muted">{partial ? "已估值小计" : "最新权益"}</h2>
-                <div className="row overview-worth-row">
-                  <strong className="worth">{usd(overview.totalUsd ?? overview.pricedSubtotalUsd)}</strong>
-                  <span className="muted">USD</span>
-                  <button
-                    type="button"
-                    aria-label={`${action}金额和数量`}
-                    aria-pressed={hidden}
-                    onClick={() => setAmountsHidden(!hidden)}
-                  >
-                    {action}
-                  </button>
-                </div>
-              </div>
-              <dl className="overview-today">
+              <dl className="bf-overview-today">
                 <Reading
                   label="今日资产变化"
                   amount={today.assetChangeUsd}
@@ -714,24 +531,18 @@ export function Overview({
                 <Reading label="净流入" amount={today.netFlowUsd} text={signedAmount(today.netFlowUsd)} />
                 <Reading label="今日盈亏" amount={today.pnlUsd} text={signedAmount(today.pnlUsd)} />
               </dl>
-            </div>
-            <p className="overview-note muted">今日进行中 · {todayReason ?? "示例外部资金流按日初计入。"}</p>
+            </OverviewSummary>
             <Trend performance={performance} range={range} onRange={setRange} />
-          </article>
-          <Distribution
-            data={overview}
+          </Panel>
+          <OverviewDistribution
+            overview={overview}
+            currencySymbol={false}
             expanded={otherExpanded}
             onExpand={() => setOtherExpanded(!otherExpanded)}
-            onDetails={() => setShowAccounts(true)}
           />
         </div>
       </div>
       <PnlCalendar calendar={calendar} onMonth={setMonth} onDay={setOpenDay} />
-      {showAccounts && (
-        <DetailDialog title="账号资产分布 · USD" wide onClose={() => setShowAccounts(false)}>
-          <AccountDetails data={overview} />
-        </DetailDialog>
-      )}
       {activeDay && (
         <DetailDialog title={`${activeDay.date} · 每日明细`} onClose={() => setOpenDay(null)}>
           <DailyDetails daily={activeDay} />
