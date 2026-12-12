@@ -8,7 +8,7 @@ export function OverviewDialog({
   onClose,
   wide = false,
 }: {
-  title: string;
+  title: ReactNode;
   children: ReactNode;
   onClose: () => void;
   wide?: boolean;
@@ -20,20 +20,28 @@ export function OverviewDialog({
     dialog.current?.showModal();
   }, []);
 
+  function close() {
+    dialog.current?.close();
+    onClose();
+  }
+
   return (
     <dialog
       className={wide ? "bf-overview-dialog wide" : "bf-overview-dialog"}
       ref={dialog}
       aria-labelledby={titleId}
-      onClose={onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) event.currentTarget.close();
+        if (event.target === event.currentTarget) close();
       }}
     >
       <div className="bf-overview-dialog-content">
         <div className="bf-overview-between">
           <h2 id={titleId}>{title}</h2>
-          <Button aria-label="Close" onClick={() => dialog.current?.close()}>
+          <Button aria-label="Close" onClick={close}>
             关闭
           </Button>
         </div>
