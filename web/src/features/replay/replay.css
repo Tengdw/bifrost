@@ -1,0 +1,252 @@
+.bf-replay {
+  display: grid;
+  gap: 24px;
+  min-width: 0;
+}
+
+.bf-replay-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.bf-replay .bf-replay-heading h2 {
+  margin: 0;
+  color: var(--bf-ink);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.bf-replay .bf-replay-muted {
+  margin: 0;
+  color: var(--bf-muted);
+}
+
+.bf-replay-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px 16px;
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bf-border);
+}
+
+.bf-replay-form label {
+  display: grid;
+  flex: 0 1 140px;
+  min-width: 0;
+  gap: 5px;
+  color: var(--bf-muted);
+}
+
+.bf-replay-form .bf-replay-asset {
+  flex-basis: 112px;
+}
+
+.bf-replay-form .bf-replay-date {
+  flex-basis: 200px;
+}
+
+.bf-replay-form input,
+.bf-replay-form select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--bf-control-border);
+  border-radius: 6px;
+  background: var(--bf-surface);
+  color: var(--bf-ink);
+  font: inherit;
+}
+
+.bf-replay-form select {
+  appearance: auto;
+}
+
+.bf-replay select:focus-visible,
+.bf-replay input:focus-visible,
+.bf-replay button:focus-visible,
+.bf-replay [role="region"]:focus-visible {
+  outline: 2px solid var(--bf-primary);
+  outline-offset: 2px;
+}
+
+.bf-replay .bf-replay-submit {
+  margin-left: auto;
+  padding-inline: 18px;
+}
+
+.bf-replay .bf-replay-submit[aria-disabled="true"] {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.bf-replay .bf-replay-message {
+  margin: 12px 0 0;
+}
+
+.bf-replay-error {
+  color: var(--bf-negative);
+}
+
+@media (max-width: 540px) {
+  .bf-replay-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bf-replay-form input,
+  .bf-replay-form select {
+    min-height: 42px;
+    padding-inline: 8px;
+  }
+
+  .bf-replay .bf-replay-submit {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 42px;
+  }
+}
+
+.bf-replay-card {
+  font-variant-numeric: tabular-nums;
+}
+
+.bf-replay-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 16px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--bf-border);
+}
+
+.bf-replay-metrics > div {
+  min-width: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--bf-border);
+  border-radius: 6px;
+  background: var(--collection-subtle, #f7f7f8);
+}
+
+.bf-replay-metrics dt,
+.bf-replay-metrics time {
+  color: var(--bf-muted);
+}
+
+.bf-replay-metrics dd {
+  margin: 5px 0 0;
+  text-align: right;
+}
+
+.bf-replay-metrics strong {
+  display: block;
+  font-size: 23px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.bf-replay-metrics time {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.bf-replay-mono,
+.bf-replay-metrics strong {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+.bf-replay-metrics dd[data-tone="positive"] {
+  color: var(--bf-positive);
+}
+
+.bf-replay-metrics dd[data-tone="negative"] {
+  color: var(--bf-negative);
+}
+
+.bf-replay-events-heading {
+  padding: 20px 24px 16px;
+}
+
+.bf-replay-table {
+  overflow-x: auto;
+  border-top: 1px solid var(--bf-border);
+  border-radius: 0 0 10px 10px;
+}
+
+.bf-replay .bf-replay-table:focus-visible {
+  outline-offset: -2px;
+}
+
+.bf-replay-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.bf-replay-table :is(th, td) {
+  padding: 10px 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.bf-replay-table th {
+  background: var(--collection-subtle, #f7f7f8);
+  color: var(--bf-muted);
+}
+
+.bf-replay-table td {
+  border-top: 1px solid var(--bf-border);
+  border-bottom: 0;
+}
+
+.bf-replay-table :is(th, td):nth-child(n + 6) {
+  text-align: right;
+}
+
+.bf-replay-table .bf-replay-empty {
+  padding: 24px;
+  color: var(--bf-muted);
+  text-align: center;
+  white-space: normal;
+}
+
+.bf-replay-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px;
+}
+
+@media (max-width: 700px) {
+  .bf-replay-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .bf-replay-metrics {
+    gap: 10px;
+  }
+
+  .bf-replay-metrics > div {
+    padding: 10px;
+  }
+
+  .bf-replay-metrics strong {
+    font-size: 18px;
+  }
+
+  .bf-replay-events-heading {
+    padding: 16px;
+  }
+}

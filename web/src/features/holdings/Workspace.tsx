@@ -16,6 +16,8 @@ import {
   scopeLabel,
 } from "../../shared/accountScopes";
 import { Latest } from "./Latest";
+import { Replay } from "../replay/Replay";
+import { navigateWorkspace } from "../../workspaceNavigation";
 import {
   collectionTabs,
   CollectionChip,
@@ -143,16 +145,27 @@ export function Workspace({
 }) {
   const managed = mode !== "snapshot";
   const tabs = workspaceTabs(mode);
-  const requestedTab = new URL(location, window.location.href).searchParams.get(
-    "tab",
-  );
+  const params = new URL(location, window.location.href).searchParams;
+  const requestedTab = params.get("tab");
   const tab =
     tabs.find(({ page }) => page === requestedTab)?.page ?? "holdings";
   const amountsHidden = useAmountsHidden();
   const diagnosticText = (text: string) =>
     amountsHidden ? maskDiagnostic(text) : text;
   const [items, setItems] = useState<Account[]>([]);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [accountsReady, setAccountsReady] = useState(false);
+  const [selection, setSelected] = useState<string[]>([]);
+  const replayAccountId = tab === "replay" ? params.get("accountId") : null;
+  const linkedAccount = items.find(({ id }) => id === replayAccountId);
+  const selected = replayAccountId
+    ? linkedAccount
+      ? [linkedAccount.id]
+      : []
+    : selection;
+  const replayAccount =
+    selected.length === 1
+      ? items.find(({ id }) => id === selected[0])
+      : undefined;
   const [wallets, setWallets] = useState<Wallet[] | null>(null);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
@@ -204,6 +217,7 @@ export function Workspace({
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
+    if (replayAccountId) navigateWorkspace("/latest?tab=replay");
     setLatestBatchId(null);
     if (!tasks.length) setStatuses([]);
     const scopes = new Set(
@@ -221,6 +235,7 @@ export function Workspace({
       .then((next) => {
         if (c.signal.aborted) return;
         setItems(next);
+        setAccountsReady(true);
         setError((current) =>
           current === "账号列表读取失败，请重试。" ? "" : current,
         );
@@ -452,14 +467,42 @@ export function Workspace({
       )}
     </CollectionToolbar>
   );
+  let replay;
+  if (tab === "replay") {
+    if (replayAccount?.features.tradeReplay) {
+      replay = (
+        <Replay
+          key={replayAccount.id}
+          account={replayAccount}
+          onUnauthorized={onUnauthorized}
+        />
+      );
+    } else {
+      let message = "交易重放需要选择单个账号。";
+      if (replayAccount) {
+        message =
+          replayAccount.provider === "okx"
+            ? "OKX 暂未接入交易重放。"
+            : "所选账号暂未接入交易重放。";
+      } else if (replayAccountId && accountsReady) {
+        message = "所选账号不可用，请重新选择。";
+      } else if (!accountsReady && !error) {
+        message = "正在读取账号…";
+      }
+      replay = (
+        <Panel padded className="collection-state" aria-live="polite">
+          <h2>交易重放</h2>
+          <p className="muted">{message}</p>
+        </Panel>
+      );
+    }
+  }
   return (
     <Latest
       tab={tab}
       tabs={tabs}
       controls={controls}
-      replay={
-        tab === "replay" && <Panel padded>交易重放可从账号管理进入。</Panel>
-      }
+      replay={replay}
       accountIds={selected}
       revision={version}
       accountNames={items}

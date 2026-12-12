@@ -1,11 +1,8 @@
 import { displayTime } from "../../shared/displayTime";
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
-import { Alert, AutoComplete, Button, Input, Select, Table } from "antd";
+import { Panel } from "../../shared/ui/components";
 import { replayDetail, replayOptions } from "../../api/replay";
 import type {
-  Direction,
-  Market,
   ReplayDetail,
   ReplayOptions,
   ReplayQuery,
@@ -19,16 +16,19 @@ import {
   useAmountsHidden,
 } from "../../shared/amountPrivacy";
 import { shanghaiDate, shiftDate } from "../dashboard/model";
+import { directionLabels, ReplayForm } from "./ReplayForm";
+import { ReplayResultView } from "./ReplayResultView";
+import type { ReplayEventRow } from "./ReplayResultView";
+import type { ReplayDraft } from "./ReplayForm";
+import { replayInterval } from "./replayDates";
 
 const sides: Record<string, string> = {
   BUY: "买入",
   SELL: "卖出",
-  BOTH: "净仓",
-  LONG: "多仓",
-  SHORT: "空仓",
+  ...directionLabels,
 };
 const states = {
-  pending: "待采集",
+  pending: "未覆盖",
   collecting: "采集中",
   covered: "已读取",
   partial: "覆盖不完整",
@@ -42,18 +42,6 @@ const orderStates: Record<string, string> = {
   EXPIRED: "已过期",
   EXPIRED_IN_MATCH: "撮合过期",
 };
-
-function interval(from: string, to: string, today: string) {
-  if (!from || !to || from > to || to > today || to > shiftDate(from, 89))
-    return null;
-  return {
-    from: from + "T00:00:00+08:00",
-    to:
-      to === today
-        ? new Date().toISOString()
-        : shiftDate(to, 1) + "T00:00:00+08:00",
-  };
-}
 
 type TimelineEntry = { key: string } & (
   | {
@@ -72,19 +60,22 @@ export function Replay({
 }: {
   account: Account;
   onUnauthorized: () => void;
-  onClose: () => void;
+  onClose?: () => void;
 }) {
   const today = shanghaiDate();
-  const [wallet, setWallet] = useState<Market>("spot");
-  const [asset, setAsset] = useState("");
-  const [positionSide, setPositionSide] = useState<Direction>("BOTH");
-  const [from, setFrom] = useState(shiftDate(today, -6));
-  const [to, setTo] = useState(today);
+  const [draft, setDraft] = useState<ReplayDraft>(() => ({
+    wallet: "spot",
+    asset: "",
+    positionSide: "BOTH",
+    from: shiftDate(today, -6),
+    to: today,
+  }));
+  const { wallet, from, to } = draft;
   const [catalog, setCatalog] = useState<{
     key: string;
     options: ReplayOptions;
   }>();
-  const [catalogError, setCatalogError] = useState(false);
+  const [failedCatalogKey, setFailedCatalogKey] = useState<string>();
   const [query, setQuery] = useState<ReplayQuery>();
   const [result, setResult] = useState<{
     query: ReplayQuery;
@@ -94,30 +85,30 @@ export function Replay({
     query: ReplayQuery;
     message: string;
   }>();
-  const [validation, setValidation] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const catalogKey = [wallet, from, to].join("/");
 
+  const isInline = Boolean(onClose);
   useEffect(() => {
-    heading.current?.focus();
-  }, []);
+    if (isInline) heading.current?.focus();
+  }, [isInline]);
 
   useEffect(() => {
-    const dates = interval(from, to, today);
+    const dates = replayInterval(from, to, today);
     if (!dates) return;
     const controller = new AbortController();
     replayOptions(controller.signal, account.id, wallet, dates)
       .then((options) => {
         if (!controller.signal.aborted) {
           setCatalog({ key: catalogKey, options });
-          setCatalogError(false);
+          setFailedCatalogKey(undefined);
         }
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         if (error instanceof RequestError && error.status === 401)
           onUnauthorized();
-        else setCatalogError(true);
+        else setFailedCatalogKey(catalogKey);
       });
     return () => controller.abort();
   }, [account.id, wallet, from, to, today, catalogKey, onUnauthorized]);
@@ -146,28 +137,15 @@ export function Replay({
     return () => controller.abort();
   }, [query, onUnauthorized]);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const code = asset.trim().toUpperCase();
-    if (!code) {
-      setValidation("请输入资产或合约交易对。");
-      return;
-    }
-    if (!/^[\p{L}\p{N}_.-]{1,50}$/u.test(code)) {
-      setValidation("请输入有效的资产或合约交易对。");
-      return;
-    }
-    const dates = interval(from, to, today);
-    if (!dates) {
-      setValidation("请选择有效的起止日期，最多连续 90 天。");
-      return;
-    }
-    setValidation("");
+  function submit(next: ReplayDraft) {
+    const dates = replayInterval(next.from, next.to, today);
+    if (!dates) return;
+    setDraft(next);
     setQuery({
       accountId: account.id,
-      wallet,
-      asset: code,
-      positionSide,
+      wallet: next.wallet,
+      asset: next.asset,
+      positionSide: next.positionSide,
       ...dates,
     });
   }
@@ -179,109 +157,29 @@ export function Replay({
   const querying = Boolean(query && !data && !failureMessage);
 
   return (
-    <section
-      className="bf-panel replay"
-      id="account-replay"
-      aria-labelledby="replay-title"
-    >
-      <div className="bf-panel-heading">
-        <div>
-          <h2 id="replay-title" ref={heading} tabIndex={-1}>
-            {account.alias} · 持仓变动
-          </h2>
-          <p>按北京时间选择日期，最多查询连续 90 天。</p>
-        </div>
-        <Button onClick={onClose}>关闭持仓变动</Button>
-      </div>
-      <form className="controls replay-controls" onSubmit={submit}>
-        <label>
-          钱包
-          <Select
-            aria-label="钱包"
-            value={wallet}
-            onChange={(next) => {
-              setWallet(next);
-              setAsset("");
-              setPositionSide("BOTH");
-              setQuery(undefined);
-              setValidation("");
-              setCatalogError(false);
-            }}
-            options={[
-              { value: "spot", label: "现货" },
-              { value: "usdm", label: "U 本位合约" },
-            ]}
-          />
-        </label>
-        <label>
-          {wallet === "spot" ? "资产" : "合约交易对"}
-          <AutoComplete
-            aria-label={wallet === "spot" ? "资产" : "合约交易对"}
-            value={asset}
-            onChange={setAsset}
-            options={[
-              ...new Set((options?.assets ?? []).map((item) => item.asset)),
-            ].map((value) => ({ value }))}
-            placeholder={wallet === "spot" ? "例如 BTC" : "例如 BTCUSDT"}
-            filterOption={(input, option) =>
-              option?.value.includes(input.toUpperCase()) ?? false
-            }
-          />
-        </label>
-        {wallet === "usdm" && (
-          <label>
-            仓位方向
-            <Select
-              aria-label="仓位方向"
-              value={positionSide}
-              onChange={setPositionSide}
-              options={(["BOTH", "LONG", "SHORT"] as const).map((value) => ({
-                value,
-                label: sides[value],
-              }))}
-            />
-          </label>
-        )}
-        <label>
-          开始日期{" "}
-          <Input
-            type="date"
-            required
-            max={to}
-            value={from}
-            onChange={(event) => setFrom(event.target.value)}
-          />
-        </label>
-        <label>
-          结束日期{" "}
-          <Input
-            type="date"
-            required
-            min={from}
-            max={today}
-            value={to}
-            onChange={(event) => setTo(event.target.value)}
-          />
-        </label>
-        <Button
-          type="primary"
-          htmlType="submit"
-          aria-label="查询持仓变动"
-          aria-busy={querying}
-          loading={querying}
-        >
-          查询持仓变动
-        </Button>
-      </form>
-      {catalogError && (
-        <p className="bf-panel-note" role="status">
-          资产目录读取失败，可直接输入资产查询。
-        </p>
+    <div className="bf-replay" id={onClose ? "account-replay" : undefined}>
+      <ReplayForm
+        title={account.alias + " · 持仓变动"}
+        today={today}
+        draft={draft}
+        assets={[...new Set(options?.assets.map(({ asset }) => asset))]}
+        catalogFailed={failedCatalogKey === catalogKey}
+        querying={querying}
+        heading={isInline ? heading : undefined}
+        onChange={(next) => {
+          setDraft(next);
+          setQuery(undefined);
+        }}
+        onQuery={submit}
+        onClose={onClose}
+      />
+      {failureMessage && (
+        <Panel padded className="bf-replay-card bf-replay-error" role="alert">
+          {failureMessage}
+        </Panel>
       )}
-      {validation && <Alert type="warning" message={validation} />}
-      {failureMessage && <Alert type="error" message={failureMessage} />}
-      {data && result && <ReplayResult data={data} query={result.query} />}
-    </section>
+      {data && query && <ReplayResult data={data} query={query} />}
+    </div>
   );
 }
 
@@ -294,6 +192,122 @@ function ReplayResult({
 }) {
   const amountsHidden = useAmountsHidden();
   const { assetAmount, marketPrice, marketQuantity } = useAmountFormatters();
+  const { coverage } = data;
+  const timeline = buildTimeline(data, query);
+
+  function formatPositionQuantity(value: string | null | undefined) {
+    if (amountsHidden && value != null) return MASKED_AMOUNT;
+    return query.wallet === "spot"
+      ? assetAmount(value, query.asset)
+      : marketQuantity(value, query.asset, query.wallet);
+  }
+
+  function formatMovement(value: string | null) {
+    const formatted = formatPositionQuantity(value);
+    if (amountsHidden || !/[1-9]/.test(formatted)) return { value: formatted };
+    const negative = formatted.startsWith("-");
+    return {
+      value: negative ? formatted : "+" + formatted,
+      tone: negative ? ("negative" as const) : ("positive" as const),
+    };
+  }
+
+  function formatTradeQuantity(value: string, symbol: string) {
+    return amountsHidden
+      ? MASKED_AMOUNT
+      : marketQuantity(value, symbol, query.wallet);
+  }
+
+  const rows = timeline.map((row): ReplayEventRow => {
+    const record = row.data;
+    const direction = [sides[record.side] ?? record.side];
+    if (record.positionSide)
+      direction.push(directionLabels[record.positionSide]);
+    const common = {
+      key: row.key,
+      at: row.at,
+      symbol: record.symbol,
+      direction: direction.join(" · "),
+      side: record.side,
+      quantity: formatTradeQuantity(record.quantity, record.symbol),
+    };
+    if (row.kind === "fill") {
+      const { orderId, price, fee, feeAsset, delta, balanceAfter, symbol } =
+        row.data;
+      return {
+        ...common,
+        isFill: true,
+        event: "成交",
+        orderId,
+        statusOrPrice: marketPrice(price, symbol, query.wallet),
+        fee: amountsHidden
+          ? MASKED_AMOUNT
+          : assetAmount(fee, feeAsset) + " " + feeAsset,
+        delta: formatPositionQuantity(delta),
+        balance: formatPositionQuantity(balanceAfter),
+      };
+    }
+    const { id, type, status, executedQuantity, symbol } = row.data;
+    return {
+      ...common,
+      isFill: false,
+      event: { opening: "起点时已挂单", placed: "下单", updated: "订单状态" }[
+        row.phase
+      ],
+      orderId: id,
+      statusOrPrice:
+        row.phase === "placed"
+          ? type
+          : (orderStates[status] ?? status) +
+            " · 已成交 " +
+            formatTradeQuantity(executedQuantity, symbol),
+      fee: "—",
+      delta: "—",
+      balance: "—",
+    };
+  });
+
+  const complete = coverage.state === "covered";
+  const messages = [];
+  if (coverage.reason)
+    messages.push(
+      amountsHidden ? maskDiagnostic(coverage.reason) : coverage.reason,
+    );
+  if (complete && data.fills.length === 0)
+    messages.push("所选时段没有已记录的成交。");
+  if (!data.opening || !data.closing)
+    messages.push("缺少起点或终点观察时，待核对差额留空。");
+  messages.push("核对基于真实采集，差额可能来自充提、划转或尚未覆盖的交易。");
+
+  const direction =
+    query.wallet === "usdm" ? " · " + directionLabels[query.positionSide] : "";
+  return (
+    <ReplayResultView
+      title={query.asset + " 持仓核对" + direction}
+      recordRange={`记录范围 ${displayTime(coverage.startedAt)} 至 ${displayTime(coverage.through)}（北京时间）`}
+      coverage={{ label: states[coverage.state], complete }}
+      opening={{
+        value: formatPositionQuantity(data.opening?.quantity),
+        observedAt: data.opening?.observedAt,
+      }}
+      closing={{
+        value: formatPositionQuantity(data.closing?.quantity),
+        observedAt: data.closing?.observedAt,
+      }}
+      explainedChange={formatMovement(data.explainedChange)}
+      difference={formatMovement(data.unexplainedDifference)}
+      messages={messages}
+      rows={rows}
+      empty={
+        complete
+          ? "所选时段没有已记录的订单或成交"
+          : "所选时段暂无可用的订单或成交"
+      }
+    />
+  );
+}
+
+function buildTimeline(data: ReplayDetail, query: ReplayQuery) {
   const { coverage } = data;
   const timeline: TimelineEntry[] = [];
   const placements = new Set<string>();
@@ -353,186 +367,7 @@ function ReplayResult({
       at: fill.at,
       data: fill,
     });
-  timeline.sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
-
-  function formatPositionQuantity(value: string | null | undefined) {
-    if (amountsHidden && value != null) return MASKED_AMOUNT;
-    return query.wallet === "spot"
-      ? assetAmount(value, query.asset)
-      : marketQuantity(value, query.asset, query.wallet);
-  }
-
-  function formatTradeQuantity(value: string, symbol: string) {
-    return amountsHidden
-      ? MASKED_AMOUNT
-      : marketQuantity(value, symbol, query.wallet);
-  }
-
-  return (
-    <div className="replay-result">
-      <div className="bf-panel-heading" aria-live="polite">
-        <div>
-          <h3>
-            {query.asset}
-            {query.wallet === "usdm" ? " · " + sides[query.positionSide] : ""} ·
-            持仓核对
-          </h3>
-          <p>
-            记录范围 {displayTime(coverage.startedAt)} 至{" "}
-            {displayTime(coverage.through)}
-          </p>
-        </div>
-        <span className="bf-status" data-state={coverage.state}>
-          {states[coverage.state]}
-        </span>
-      </div>
-      <dl className="replay-metrics">
-        <div>
-          <dt>起点持仓</dt>
-          <dd>
-            {formatPositionQuantity(data.opening?.quantity)}
-            {data.opening && (
-              <time dateTime={data.opening.observedAt}>
-                {displayTime(data.opening.observedAt)}
-              </time>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt>终点持仓</dt>
-          <dd>
-            {formatPositionQuantity(data.closing?.quantity)}
-            {data.closing && (
-              <time dateTime={data.closing.observedAt}>
-                {displayTime(data.closing.observedAt)}
-              </time>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt>已解释变化</dt>
-          <dd>{formatPositionQuantity(data.explainedChange)}</dd>
-        </div>
-        <div>
-          <dt>待核对差额</dt>
-          <dd>{formatPositionQuantity(data.unexplainedDifference)}</dd>
-        </div>
-      </dl>
-      {coverage.reason && (
-        <Alert
-          className="replay-alert"
-          type="warning"
-          message={
-            amountsHidden ? maskDiagnostic(coverage.reason) : coverage.reason
-          }
-        />
-      )}
-      <p className="bf-panel-note">
-        核对基于真实采集。差额可能来自充提、划转或尚未覆盖的交易。
-      </p>
-      <h3 className="replay-timeline-heading">订单与成交</h3>
-      <Table
-        scroll={{ x: 910 }}
-        size="small"
-        rowKey="key"
-        dataSource={timeline}
-        locale={{
-          emptyText:
-            coverage.state === "covered"
-              ? "所选时段没有已记录的订单或成交"
-              : "所选时段暂无可用的订单或成交",
-        }}
-        columns={[
-          {
-            title: "时间",
-            render: (_value: unknown, row: TimelineEntry) =>
-              displayTime(row.at),
-          },
-          {
-            title: "事件",
-            render: (_value: unknown, row: TimelineEntry) => (
-              <span
-                className="bf-status"
-                data-state={row.kind === "fill" ? "covered" : undefined}
-              >
-                {row.kind === "fill"
-                  ? "成交"
-                  : row.phase === "opening"
-                    ? "起点时已挂单"
-                    : row.phase === "placed"
-                      ? "下单"
-                      : "订单状态"}
-              </span>
-            ),
-          },
-          {
-            title: "交易对",
-            render: (_value: unknown, row: TimelineEntry) => row.data.symbol,
-          },
-          {
-            title: "订单号",
-            render: (_value: unknown, row: TimelineEntry) =>
-              row.kind === "order" ? row.data.id : row.data.orderId,
-          },
-          {
-            title: "方向",
-            render: (_value: unknown, row: TimelineEntry) =>
-              [
-                sides[row.data.side] ?? row.data.side,
-                row.data.positionSide ? sides[row.data.positionSide] : null,
-              ]
-                .filter(Boolean)
-                .join(" · "),
-          },
-          {
-            title: "数量",
-            align: "right",
-            render: (_value: unknown, row: TimelineEntry) =>
-              formatTradeQuantity(row.data.quantity, row.data.symbol),
-          },
-          {
-            title: "状态 / 成交价",
-            render: (_value: unknown, row: TimelineEntry) =>
-              row.kind === "fill"
-                ? marketPrice(row.data.price, row.data.symbol, query.wallet)
-                : row.phase === "placed"
-                  ? row.data.type
-                  : (orderStates[row.data.status] ?? row.data.status) +
-                    " · 已成交 " +
-                    formatTradeQuantity(
-                      row.data.executedQuantity,
-                      row.data.symbol,
-                    ),
-          },
-          {
-            title: "手续费",
-            render: (_value: unknown, row: TimelineEntry) =>
-              row.kind === "fill"
-                ? amountsHidden
-                  ? MASKED_AMOUNT
-                  : assetAmount(row.data.fee, row.data.feeAsset) +
-                    " " +
-                    row.data.feeAsset
-                : "—",
-          },
-          {
-            title: "持仓变化",
-            align: "right",
-            render: (_value: unknown, row: TimelineEntry) =>
-              row.kind === "fill"
-                ? formatPositionQuantity(row.data.delta)
-                : "—",
-          },
-          {
-            title: "按成交推算持仓",
-            align: "right",
-            render: (_value: unknown, row: TimelineEntry) =>
-              row.kind === "fill"
-                ? formatPositionQuantity(row.data.balanceAfter)
-                : "—",
-          },
-        ]}
-      />
-    </div>
+  return timeline.sort(
+    (left, right) => Date.parse(left.at) - Date.parse(right.at),
   );
 }

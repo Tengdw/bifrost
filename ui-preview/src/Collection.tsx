@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
 import { MASKED_AMOUNT, useAmountsHidden } from "../../web/src/shared/amountPrivacy";
 import {
   CollectionChip as Chip,
@@ -13,6 +12,10 @@ import {
   HoldingsSummary,
   HoldingsTable,
 } from "../../web/src/features/holdings/HoldingsView";
+import { directionLabels, ReplayForm } from "../../web/src/features/replay/ReplayForm";
+import type { ReplayDraft } from "../../web/src/features/replay/ReplayForm";
+import { ReplayResultView } from "../../web/src/features/replay/ReplayResultView";
+import type { ReplayEventRow } from "../../web/src/features/replay/ReplayResultView";
 import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
@@ -702,21 +705,11 @@ function Holdings({
   );
 }
 
-type ReplayWallet = "spot" | "usdm";
-
-interface ReplayQuery {
-  wallet: ReplayWallet;
-  asset: string;
-  direction: Direction;
-  from: string;
-  to: string;
-}
-
 interface ReplayTrade {
   id: string;
-  wallet: ReplayWallet;
+  wallet: ReplayDraft["wallet"];
   asset: string;
-  direction: Direction;
+  positionSide: ReplayDraft["positionSide"];
   pair: string;
   base: string;
   opening: number;
@@ -728,10 +721,10 @@ interface ReplayTrade {
   fee: number;
 }
 
-const initialReplay: ReplayQuery = {
+const initialReplay: ReplayDraft = {
   wallet: "spot",
   asset: "BTC",
-  direction: "long",
+  positionSide: "LONG",
   from: startReplayDate,
   to: latestDate,
 };
@@ -740,7 +733,7 @@ const replayTrades: ReplayTrade[] = [
     id: "001",
     wallet: "spot",
     asset: "BTC",
-    direction: "long",
+    positionSide: "LONG",
     pair: "BTCUSDT",
     base: "BTC",
     opening: 1000,
@@ -755,7 +748,7 @@ const replayTrades: ReplayTrade[] = [
     id: "002",
     wallet: "spot",
     asset: "BNB",
-    direction: "long",
+    positionSide: "LONG",
     pair: "BNBUSDT",
     base: "BNB",
     opening: 600,
@@ -770,7 +763,7 @@ const replayTrades: ReplayTrade[] = [
     id: "003",
     wallet: "usdm",
     asset: "BTCUSDT",
-    direction: "long",
+    positionSide: "LONG",
     pair: "BTCUSDT",
     base: "BTC",
     opening: 5,
@@ -785,7 +778,7 @@ const replayTrades: ReplayTrade[] = [
     id: "004",
     wallet: "usdm",
     asset: "ETHUSDT",
-    direction: "short",
+    positionSide: "SHORT",
     pair: "ETHUSDT",
     base: "ETH",
     opening: 50,
@@ -798,23 +791,6 @@ const replayTrades: ReplayTrade[] = [
   },
 ];
 
-function replayDay(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
-  const day = Date.parse(value + "T00:00:00Z");
-  return Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === value ? day : NaN;
-}
-
-function replayValidation(query: ReplayQuery) {
-  if (!/^[A-Z0-9][A-Z0-9_.-]{0,49}$/.test(query.asset)) return "请输入有效的资产或合约交易对。";
-  const from = replayDay(query.from);
-  const to = replayDay(query.to);
-  if (!Number.isFinite(from) || !Number.isFinite(to)) return "请选择有效的起止日期。";
-  if (from > to) return "结束日期须在开始日期当天或之后。";
-  if ((to - from) / 86_400_000 + 1 > 90) return "按北京时间最多查询连续 90 天。";
-  if (query.to > latestDate) return "结束日期须在 " + latestDate + " 当天或之前。";
-  return "";
-}
-
 function Replay({
   account,
   scenario,
@@ -826,8 +802,8 @@ function Replay({
 }: {
   account: string;
   scenario: Scenario;
-  query: ReplayQuery;
-  onQuery: (query: ReplayQuery) => void;
+  query: ReplayDraft;
+  onQuery: (query: ReplayDraft) => void;
   onChooseMain: () => void;
   busy: boolean;
   amount: FormatAmount;
@@ -847,40 +823,22 @@ function Replay({
       </section>
     );
   }
-  return <ReplayForm scenario={scenario} query={query} onQuery={onQuery} amount={amount} />;
+  return <PreviewReplay scenario={scenario} query={query} onQuery={onQuery} amount={amount} />;
 }
 
-function ReplayForm({
+function PreviewReplay({
   scenario,
   query,
   onQuery,
   amount,
 }: {
   scenario: Scenario;
-  query: ReplayQuery;
-  onQuery: (query: ReplayQuery) => void;
+  query: ReplayDraft;
+  onQuery: (query: ReplayDraft) => void;
   amount: FormatAmount;
 }) {
   const hidden = useAmountsHidden();
   const [draft, setDraft] = useState(query);
-  const [error, setError] = useState("");
-
-  function update(changes: Partial<ReplayQuery>) {
-    setDraft((value) => ({ ...value, ...changes }));
-    setError("");
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const next = { ...draft, asset: draft.asset.trim().toUpperCase() };
-    const validation = replayValidation(next);
-    setError(validation);
-    if (!validation) {
-      setDraft(next);
-      onQuery(next);
-    }
-  }
-
   const trade =
     scenario === "empty" || scenario === "error"
       ? undefined
@@ -888,7 +846,7 @@ function ReplayForm({
           (entry) =>
             entry.wallet === query.wallet &&
             entry.asset === query.asset &&
-            (entry.wallet === "spot" || entry.direction === query.direction),
+            (entry.wallet === "spot" || entry.positionSide === query.positionSide),
         );
   const eventTrade = query.to === latestDate ? trade : undefined;
   // 演示观察在样本区间内每日保存。成交只发生在最后一日，区间外的起点留空。
@@ -897,196 +855,81 @@ function ReplayForm({
   const change = closing === null ? null : (eventTrade?.change ?? 0);
   const difference =
     opening === null || closing === null || change === null ? null : closing - opening - change;
-  const title =
-    query.asset +
-    " 持仓核对" +
-    (query.wallet === "usdm" ? (query.direction === "long" ? " · 多仓" : " · 空仓") : "");
+  const direction = query.wallet === "usdm" ? " · " + directionLabels[query.positionSide] : "";
+  const messages = [];
+  if (!trade || closing === null) messages.push("所选范围暂无持仓变动样本。");
+  if (closing !== null && opening === null)
+    messages.push("开始日期缺少起点观察，待核对差额留空。");
+
+  function metric(value: number | null, signed = false) {
+    return {
+      value: value === null ? "—" : amount(value / 1000, 3, signed) + " " + trade?.base,
+      tone: !hidden && signed && value
+        ? (value > 0 ? "positive" : "negative") as "positive" | "negative"
+        : undefined,
+    };
+  }
+
+  const rows: ReplayEventRow[] = eventTrade
+    ? [false, true].map((isFill) => {
+        const { id, pair, side, ordered, change, base, price, fee } = eventTrade;
+        const traded = Math.abs(change);
+        return {
+          key: id + (isFill ? "-fill" : "-order"),
+          at: latestDate + (isFill ? "T13:40:15" : "T13:40:12") + "+08:00",
+          event: isFill ? "成交" : "委托",
+          isFill,
+          symbol: pair,
+          orderId: "ORD-" + latestDate.replaceAll("-", "") + "-" + id,
+          direction: side === "buy" ? "买入" : "卖出",
+          side: side === "buy" ? "BUY" : "SELL",
+          quantity: amount((isFill ? traded : ordered) / 1000, 3) + " " + base,
+          statusOrPrice: (isFill || ordered === traded ? "已成交" : "部分成交") + " / " + numberText(price, 2),
+          fee: isFill ? amount(fee, 2) + " USDT（报价币）" : "—",
+          delta: isFill ? amount(change / 1000, 3, true) + " " + base : "—",
+          balance: isFill && opening !== null ? amount((opening + change) / 1000, 3) + " " + base : "—",
+        };
+      })
+    : [];
 
   return (
-    <>
-      <section className="panel padded">
-        <div className="between">
-          <h2>主账号 · 持仓变动</h2>
-          <span className="muted">北京时间最多连续 90 天</span>
-        </div>
-        <form className="collection-replay-form" onSubmit={submit} noValidate>
-          <label>
-            <span className="muted">钱包</span>
-            <select
-              value={draft.wallet}
-              onChange={(event) => {
-                const wallet = event.target.value as ReplayWallet;
-                update({ wallet, asset: wallet === "spot" ? "BTC" : "BTCUSDT", direction: "long" });
-              }}
-            >
-              <option value="spot">现货</option>
-              <option value="usdm">U 本位合约</option>
-            </select>
-          </label>
-          <label>
-            <span className="muted">{draft.wallet === "spot" ? "资产" : "合约交易对"}</span>
-            <input value={draft.asset} onChange={(event) => update({ asset: event.target.value })} />
-          </label>
-          {draft.wallet === "usdm" && (
-            <label>
-              <span className="muted">方向</span>
-              <select
-                value={draft.direction}
-                onChange={(event) => update({ direction: event.target.value as Direction })}
-              >
-                <option value="long">多仓</option>
-                <option value="short">空仓</option>
-              </select>
-            </label>
-          )}
-          <label>
-            <span className="muted">开始日期</span>
-            <input
-              className="collection-mono"
-              inputMode="numeric"
-              placeholder="年-月-日"
-              value={draft.from}
-              onChange={(event) => update({ from: event.target.value })}
-            />
-          </label>
-          <label>
-            <span className="muted">结束日期</span>
-            <input
-              className="collection-mono"
-              inputMode="numeric"
-              placeholder="年-月-日"
-              value={draft.to}
-              onChange={(event) => update({ to: event.target.value })}
-            />
-          </label>
-          <button className="primary collection-replay-submit" type="submit">
-            查询持仓变动
-          </button>
-        </form>
-        {error && (
-          <p className="negative collection-replay-message" role="alert">
-            {error}
-          </p>
-        )}
-      </section>
+    <div className="bf-replay">
+      <ReplayForm
+        title="主账号 · 持仓变动"
+        today={latestDate}
+        draft={draft}
+        onChange={(next) =>
+          setDraft(next.wallet === draft.wallet ? next : {
+            ...next,
+            asset: next.wallet === "spot" ? "BTC" : "BTCUSDT",
+            positionSide: "LONG",
+          })
+        }
+        onQuery={(next) => {
+          setDraft(next);
+          onQuery(next);
+        }}
+      />
       {scenario === "error" ? (
         <section className="panel padded collection-state" role="alert">
           <h2>持仓变动读取失败</h2>
           <p className="muted">请重新查询。</p>
         </section>
       ) : (
-        <>
-          <section className="panel padded">
-            <div className="between">
-              <h2>{title}</h2>
-              <span className="muted">
-                记录范围 {query.from} 至 {query.to}
-                {closing !== null &&
-                  " · 观察时间 北京时间 " + (eventTrade ? observationTime : query.to + " 14:30")}
-              </span>
-            </div>
-            <div className="collection-replay-metrics">
-              {[
-                { label: "起点", value: opening, signed: false },
-                { label: "终点", value: closing, signed: false },
-                { label: "已解释变化", value: change, signed: true },
-                { label: "待核对差额", value: difference, signed: true },
-              ].map(({ label, value, signed }) => (
-                <div key={label}>
-                  <span className="muted">{label}</span>
-                  <strong
-                    className={
-                      "collection-mono " +
-                      (!hidden && signed && value ? (value > 0 ? "positive" : "negative") : "")
-                    }
-                  >
-                    {value === null ? "—" : amount(value / 1000, 3, signed) + " " + trade?.base}
-                  </strong>
-                </div>
-              ))}
-            </div>
-            {(!trade || closing === null) && (
-              <p className="muted collection-replay-message">所选范围暂无持仓变动样本。</p>
-            )}
-            {closing !== null && opening === null && (
-              <p className="muted collection-replay-message">开始日期缺少起点观察，待核对差额留空。</p>
-            )}
-          </section>
-          <section className="panel collection-table-panel collection-events">
-            <div className="padded between collection-table-heading">
-              <div>
-                <h2>订单与成交</h2>
-                <p className="muted">仅成交计入持仓变化，只读记录。</p>
-              </div>
-              <span className="muted">共 {eventTrade ? 2 : 0} 项</span>
-            </div>
-            <CollectionTable
-              title="订单与成交"
-              columns={[
-                "时间",
-                "事件",
-                "交易对",
-                "订单号",
-                "方向",
-                "数量",
-                "状态 / 成交价",
-                "手续费",
-                "持仓变化",
-                "按成交推算持仓",
-              ]}
-              numeric={[5, 6, 7, 8, 9]}
-              empty="所选范围暂无订单或成交记录"
-            >
-              {eventTrade
-                ? [false, true].map((isFill) => {
-                    return (
-                      <tr key={eventTrade.id + (isFill ? "-fill" : "-order")}>
-                        <td className="muted collection-mono">
-                          {latestDate} 13:40:{isFill ? "15" : "12"}
-                        </td>
-                        <td>
-                          <Chip tone={isFill ? "info" : "neutral"}>{isFill ? "成交" : "委托"}</Chip>
-                        </td>
-                        <td>
-                          <strong>{eventTrade.pair}</strong>
-                        </td>
-                        <td className="muted collection-mono">
-                          ORD-{latestDate.replaceAll("-", "")}-{eventTrade.id}
-                        </td>
-                        <td>
-                          <Chip tone={eventTrade.side === "buy" ? "good" : "bad"}>
-                            {eventTrade.side === "buy" ? "买入" : "卖出"}
-                          </Chip>
-                        </td>
-                        <td className="collection-mono">
-                          {amount((isFill ? Math.abs(eventTrade.change) : eventTrade.ordered) / 1000, 3)}{" "}
-                          {eventTrade.base}
-                        </td>
-                        <td>
-                          {isFill || eventTrade.ordered === Math.abs(eventTrade.change)
-                            ? "已成交"
-                            : "部分成交"}{" "}
-                          / <span className="collection-mono">{numberText(eventTrade.price, 2)}</span>
-                        </td>
-                        <td className="muted collection-mono">
-                          {isFill ? amount(eventTrade.fee, 2) + " USDT（报价币）" : "—"}
-                        </td>
-                        <td className={"collection-mono " + (!hidden && isFill ? "positive" : "muted")}>
-                          {isFill ? amount(eventTrade.change / 1000, 3, true) + " " + eventTrade.base : "—"}
-                        </td>
-                        <td className="collection-mono">
-                          {isFill && opening !== null
-                            ? amount((opening + eventTrade.change) / 1000, 3) + " " + eventTrade.base
-                            : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })
-                : []}
-            </CollectionTable>
-          </section>
-        </>
+        <ReplayResultView
+          key={[query.wallet, query.asset, query.positionSide, query.from, query.to].join("/")}
+          title={query.asset + " 持仓核对" + direction}
+          recordRange={`记录范围 ${query.from} 至 ${query.to}` +
+            (closing !== null ? " · 观察时间 北京时间 " + (eventTrade ? observationTime : query.to + " 14:30") : "")}
+          opening={metric(opening)}
+          closing={metric(closing)}
+          explainedChange={metric(change, true)}
+          difference={metric(difference, true)}
+          messages={messages}
+          rows={rows}
+          empty="所选范围暂无订单或成交记录"
+        />
       )}
-    </>
+    </div>
   );
 }
