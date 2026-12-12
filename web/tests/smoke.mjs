@@ -221,6 +221,18 @@ try {
 
   await nav("最新采集").press("Enter");
   assert.equal(await nav("最新采集").getAttribute("aria-current"), "page");
+  const collectionViews = page.getByRole("navigation", {
+    name: "最新采集视图",
+  });
+  const holdingsTab = collectionViews.getByRole("link", {
+    name: "持仓明细",
+    exact: true,
+  });
+  const positionsTab = collectionViews.getByRole("link", {
+    name: "合约仓位",
+    exact: true,
+  });
+  assert.equal(await holdingsTab.getAttribute("aria-current"), "page");
   const select = page.getByRole("combobox", { name: "账号范围", exact: true });
   for (const alias of aliases) {
     await chooseOption(select, alias + " · 币安");
@@ -249,17 +261,31 @@ try {
   const fundingUSDT = page
     .getByRole("region", { name: "同批持仓明细" })
     .getByRole("row")
-    .filter({ has: page.getByRole("cell", { name: "USDT", exact: true }) })
-    .filter({ has: page.getByRole("cell", { name: "资金钱包", exact: true }) });
+    .filter({
+      has: page.getByRole("cell").filter({
+        has: page.getByText("USDT", { exact: true }),
+      }),
+    })
+    .filter({
+      has: page.getByRole("cell", {
+        name: aliases[0] + " · 币安 资金钱包",
+        exact: true,
+      }),
+    });
   await fundingUSDT
     .getByRole("cell", { name: "100.00", exact: true })
     .waitFor();
+  await positionsTab.press("Enter");
+  await page.waitForURL("**/latest?tab=positions");
+  assert.equal(await positionsTab.getAttribute("aria-current"), "page");
   await page
     .getByRole("region", { name: "合约仓位" })
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: "BTCUSDT", exact: true }) })
     .getByRole("cell", { name: "20,000.00", exact: true })
     .waitFor();
+  await holdingsTab.press("Enter");
+  await latestTotal.filter({ hasText: /^9,044\.40$/ }).waitFor();
   assert.deepEqual(
     await dayClose(firstAccount.id),
     beforeRefresh,
@@ -272,8 +298,13 @@ try {
     .locator(".ant-select-selection-item-remove");
   await removeB.click();
   await latestTotal.filter({ hasText: /^8,794\.40$/ }).waitFor();
-  await page.getByText("按资产类别", { exact: true }).click();
-  await page.getByRole("columnheader", { name: "类别总额（USD）" }).waitFor();
+  const byCategory = page.getByRole("button", {
+    name: "按资产类别",
+    exact: true,
+  });
+  await byCategory.click();
+  await page.getByRole("region", { name: "按类别明细", exact: true }).waitFor();
+  assert.equal(await byCategory.getAttribute("aria-pressed"), "true");
   assert.equal(await latestTotal.textContent(), "8,794.40");
 
   let runningOnce = true;
@@ -534,7 +565,8 @@ try {
       await dialog.getByLabel("Passphrase", { exact: true }).count(),
       0,
     );
-    await chooseOption(dialog.getByRole("combobox", { name: "交易所" }), "OKX");
+    await dialog.getByRole("combobox", { name: "交易所" }).press("Enter");
+    await dialog.getByRole("option", { name: "OKX", exact: true }).click();
     const region = dialog.getByRole("combobox", { name: "API 地区" });
     await region.waitFor();
     assert.equal(await region.inputValue(), "global");
@@ -564,7 +596,9 @@ try {
     has: page.getByLabel("别名 " + okxAccount.alias, { exact: true }),
   });
   async function rotateOKX(region) {
-    await okxRow.getByRole("button", { name: "更换密钥" }).click();
+    await okxRow
+      .getByRole("button", { name: "轮换凭据（更换密钥）", exact: true })
+      .click();
     const rotation = page.getByRole("dialog", {
       name: "轮换 " + okxAccount.alias + " 的只读凭据",
     });
@@ -684,9 +718,18 @@ try {
   );
   await passkey.click();
   assert.equal((await signedIn).status(), 204);
-  await page.getByText(/最近使用/).waitFor();
+  const lastUsed = page
+    .getByRole("region", { name: "Passkey 列表", exact: true })
+    .getByRole("row")
+    .filter({ has: page.getByRole("button", { name: "移除", exact: true }) })
+    .getByRole("cell")
+    .nth(2);
+  const timestamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+  await lastUsed.filter({ hasText: timestamp }).waitFor();
+  const lastUsedAt = await lastUsed.textContent();
   await page.reload();
-  await page.getByText(/最近使用/).waitFor();
+  await lastUsed.filter({ hasText: lastUsedAt }).waitFor();
+  assert.equal(await lastUsed.textContent(), lastUsedAt);
 
   await page.getByRole("button", { name: "移除", exact: true }).click();
   await page.getByRole("button", { name: "确认移除" }).click();

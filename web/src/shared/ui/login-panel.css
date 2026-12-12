@@ -1,4 +1,4 @@
-.secondary-page:has(> .bf-login-layout) {
+.frame.secondary-page:has(> .bf-login-layout) {
   width: 100%;
   max-width: none;
   padding: 0;

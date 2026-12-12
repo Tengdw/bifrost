@@ -3,7 +3,6 @@ import { MASKED_AMOUNT, useAmountsHidden } from "../../web/src/shared/amountPriv
 import {
   CollectionChip as Chip,
   CollectionLayout,
-  CollectionTable,
   CollectionToolbar,
   collectionTabs,
 } from "../../web/src/features/holdings/CollectionLayout";
@@ -12,6 +11,8 @@ import {
   HoldingsSummary,
   HoldingsTable,
 } from "../../web/src/features/holdings/HoldingsView";
+import { PositionsView } from "../../web/src/features/holdings/PositionsView";
+import type { PositionDirection } from "../../web/src/features/holdings/PositionsView";
 import { directionLabels, ReplayForm } from "../../web/src/features/replay/ReplayForm";
 import type { ReplayDraft } from "../../web/src/features/replay/ReplayForm";
 import { ReplayResultView } from "../../web/src/features/replay/ReplayResultView";
@@ -160,7 +161,7 @@ export function Collection({
     null,
   );
   const [distribution, setDistribution] = useState<"wallet" | "category">("wallet");
-  const [direction, setDirection] = useState<"all" | Direction>("all");
+  const [direction, setDirection] = useState<PositionDirection>("all");
   const [replay, setReplay] = useState(initialReplay);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountIndices: AccountIndex[] = account === "0" ? [0] : account === "1" ? [1] : [0, 1];
@@ -310,12 +311,20 @@ export function Collection({
           busy={pending !== null}
           amount={formatAmount}
         />
+      ) : page === "positions" ? (
+        <Positions
+          indices={accountIndices}
+          batch={batch}
+          failed={scenario === "error"}
+          direction={direction}
+          onDirection={setDirection}
+        />
       ) : scenario === "error" ? (
         <section className="panel padded collection-state" role="alert">
-          <h2>{page === "holdings" ? "持仓明细读取失败" : "合约仓位读取失败"}</h2>
+          <h2>持仓明细读取失败</h2>
           <p className="muted">请重新读取示例批次。</p>
         </section>
-      ) : page === "holdings" ? (
+      ) : (
         <Holdings
           indices={accountIndices}
           wallets={availableWallets}
@@ -324,15 +333,6 @@ export function Collection({
           amount={formatAmount}
           distribution={distribution}
           onDistribution={setDistribution}
-        />
-      ) : (
-        <Positions
-          indices={accountIndices}
-          batch={batch}
-          empty={false}
-          amount={formatAmount}
-          direction={direction}
-          onDirection={setDirection}
         />
       )}
     </CollectionLayout>
@@ -398,99 +398,55 @@ const contractPositions = [
 function Positions({
   indices,
   batch,
-  empty,
-  amount,
+  failed,
   direction,
   onDirection,
 }: {
   indices: AccountIndex[];
   batch: Batch;
-  empty: boolean;
-  amount: FormatAmount;
-  direction: "all" | Direction;
-  onDirection: (direction: "all" | Direction) => void;
+  failed: boolean;
+  direction: PositionDirection;
+  onDirection: (direction: PositionDirection) => void;
 }) {
-  const hidden = useAmountsHidden();
+  if (failed) {
+    return (
+      <PositionsView
+        state={{ kind: "error", message: "合约仓位读取失败，请重新读取示例批次。" }}
+        direction={direction}
+        onDirection={onDirection}
+      />
+    );
+  }
   const observed = indices.filter((index) => wasCollected(batch, index, index === 0 ? "usdm" : "trading"));
-  const missing = indices.filter((index) => !observed.includes(index));
-  const rows = empty
-    ? []
-    : contractPositions.filter(
-        (row) => observed.includes(row.index) && (direction === "all" || row.direction === direction),
-      );
+  const notices = indices.filter((index) => !observed.includes(index)).map((index) => ({
+    id: String(index),
+    text: accounts[index].name + " · " +
+      (wasAccountCollected(batch, index) ? "本批未采集合约仓位" : "本批未采集"),
+  }));
+  const rows = contractPositions.filter((row) => observed.includes(row.index)).map((row) => ({
+    id: row.index + row.symbol + row.direction,
+    account: accounts[row.index].name,
+    symbol: row.symbol,
+    side: row.direction,
+    mode: row.mode,
+    marginMode: row.margin,
+    quantity: numberText(row.quantity / 1000, 3) + " " + row.base,
+    marginAsset: "USDT",
+    unrealized: numberText(row.pnl, 2, true) + " USDT",
+    pnlSign: Math.sign(row.pnl),
+    notional: numberText(row.notional, 2) + " USDT",
+  }));
   return (
-    <section className="panel collection-table-panel">
-      <div className="padded between collection-table-heading">
-        <div className="row">
-          <h2>合约仓位</h2>
-          <span className="muted">仓位名义价值单列，不计入组合权益。</span>
-        </div>
-        <div className="row">
-          <select
-            aria-label="仓位方向"
-            value={direction}
-            onChange={(event) => onDirection(event.target.value as "all" | Direction)}
-          >
-            <option value="all">全部方向</option>
-            <option value="long">仅看多仓</option>
-            <option value="short">仅看空仓</option>
-          </select>
-          <span className="muted">共 {rows.length} 项</span>
-        </div>
-      </div>
-      {missing.length > 0 && (
-        <div className="collection-table-note muted">
-          {missing.map((index) => (
-            <div key={index}>
-              {accounts[index].name} ·{" "}
-              {wasAccountCollected(batch, index) ? "本批未采集合约仓位" : "本批未采集"}
-            </div>
-          ))}
-        </div>
-      )}
-      <CollectionTable
-        title="合约仓位"
-        columns={[
-          "账号",
-          "合约",
-          "方向",
-          "账户模式",
-          "保证金模式",
-          "数量",
-          "保证金币",
-          "未实现盈亏",
-          "名义价值",
-        ]}
-        numeric={[5, 7, 8]}
-        empty={
-          observed.length ? (empty ? "已确认无合约仓位" : "所选方向暂无合约仓位") : "本批暂无合约仓位数据"
-        }
-      >
-        {rows.map((row) => (
-          <tr key={row.index + row.symbol + row.direction}>
-            <td>{accounts[row.index].name}</td>
-            <td>
-              <strong>{row.symbol}</strong>
-            </td>
-            <td>
-              <Chip tone={row.direction === "long" ? "good" : "bad"}>
-                {row.direction === "long" ? "多" : "空"}
-              </Chip>
-            </td>
-            <td className="muted">{row.mode}</td>
-            <td className="muted">{row.margin}</td>
-            <td className="collection-mono">
-              {amount(row.quantity / 1000, 3)} {row.base}
-            </td>
-            <td className="muted">USDT</td>
-            <td className={"collection-mono " + (hidden ? "" : row.pnl > 0 ? "positive" : "negative")}>
-              <strong>{amount(row.pnl, 2, true)} USDT</strong>
-            </td>
-            <td className="collection-mono">{amount(row.notional, 2)} USDT</td>
-          </tr>
-        ))}
-      </CollectionTable>
-    </section>
+    <PositionsView
+      state={{
+        kind: "ready",
+        rows,
+        notices,
+        empty: observed.length ? "已确认无合约仓位" : "本批暂无合约仓位数据",
+      }}
+      direction={direction}
+      onDirection={onDirection}
+    />
   );
 }
 

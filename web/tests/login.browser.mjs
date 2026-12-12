@@ -201,7 +201,14 @@ try {
   );
   await capture(page, "formal-capabilities-error");
   capabilityResult = { status: 200, json: { mode: "snapshot" } };
+  await page.route(
+    (url) =>
+      url.pathname === "/api/v1/overview" &&
+      url.searchParams.get("basis") === "latest",
+    (route) => route.fulfill(problem(404, "no_snapshot")),
+  );
   await button("重新读取").click();
+  await page.getByText("暂无已采集批次", { exact: true }).waitFor();
   await navigation.getByRole("link", { name: "最新采集" }).waitFor();
   assert.deepEqual(await navigation.getByRole("link").allTextContents(), [
     "最新采集",

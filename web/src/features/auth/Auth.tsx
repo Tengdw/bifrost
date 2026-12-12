@@ -2,6 +2,7 @@ import { displayTime } from "../../shared/displayTime";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./auth.css";
 import { LoginPanel } from "../../shared/ui/LoginPanel";
+import { LoginSecurityPanel } from "../../shared/ui/LoginSecurityPanel";
 
 const authPath = "/api/v1/auth";
 
@@ -49,19 +50,6 @@ async function usePasskey() {
   if (!(credential instanceof PublicKeyCredential))
     throw new Error("Missing passkey");
   await request("/login/passkey", "POST", credential.toJSON());
-}
-
-async function createPasskey() {
-  const response = await request("/passkeys/options", "POST");
-  const options: { publicKey: PublicKeyCredentialCreationOptionsJSON } =
-    await response.json();
-  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(
-    options.publicKey,
-  );
-  const created = await navigator.credentials.create({ publicKey });
-  if (!(created instanceof PublicKeyCredential))
-    throw new Error("Missing passkey");
-  await request("/passkeys", "POST", created.toJSON());
 }
 
 export function Login({ onLogin }: { onLogin: () => void }) {
@@ -153,14 +141,39 @@ interface Passkey {
   lastUsedAt: string | null;
 }
 
+async function createPasskey(signal: AbortSignal) {
+  const response = await request(
+    "/passkeys/options",
+    "POST",
+    undefined,
+    signal,
+  );
+  const options: { publicKey: PublicKeyCredentialCreationOptionsJSON } =
+    await response.json();
+  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(
+    options.publicKey,
+  );
+  const created = await navigator.credentials.create({ publicKey, signal });
+  if (!(created instanceof PublicKeyCredential))
+    throw new Error("Missing passkey");
+  await request("/passkeys", "POST", created.toJSON(), signal);
+}
+
 export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
   const supported = passkeySupported();
   const [items, setItems] = useState<Passkey[] | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [readError, setReadError] = useState(false);
-  const [removeID, setRemoveID] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  const lifetime = useRef<AbortController | null>(null);
+  const updating = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -180,14 +193,27 @@ export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
     return () => controller.abort();
   }, [revision, onLogout]);
 
-  async function update(run: () => Promise<unknown>) {
+  async function update(
+    run: (signal: AbortSignal) => Promise<unknown>,
+    logout = false,
+  ) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || updating.current) return false;
+    updating.current = true;
     setPending(true);
     setError("");
     try {
-      await run();
-      setRemoveID(null);
-      setRevision((value) => value + 1);
+      await run(signal);
+      if (logout) {
+        onLogout();
+      } else if (!signal.aborted) {
+        setItems(null);
+        setReadError(false);
+        setRevision((value) => value + 1);
+      }
+      return true;
     } catch (e) {
+      if (signal.aborted && !logout) return false;
       if (e instanceof AuthError && e.status === 401) {
         onLogout();
       } else if (e instanceof AuthError && e.status === 428) {
@@ -197,126 +223,45 @@ export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
       } else {
         setError("操作未能完成，请重试。");
       }
+      return false;
     } finally {
-      setPending(false);
+      updating.current = false;
+      if (!signal.aborted) setPending(false);
     }
   }
 
   return (
-    <div className="bf-auth bf-login-security">
-      {error && (
-        <p className="bf-auth-error" role="alert">
-          {error}
-        </p>
-      )}
-      <section className="bf-panel" aria-labelledby="passkeys-title">
-        <div className="bf-panel-heading">
-          <div>
-            <h2 id="passkeys-title">Passkey</h2>
-            <p>使用设备的屏幕锁或安全密钥登录。</p>
-          </div>
-          {supported && (
-            <button
-              className="bf-auth-primary"
-              disabled={pending}
-              onClick={() => void update(createPasskey)}
-            >
-              添加 Passkey
-            </button>
-          )}
-        </div>
-        {!supported && (
-          <p className="bf-panel-note">
-            请在支持 Passkey 的浏览器中添加 Passkey。
-          </p>
-        )}
-        {readError && (
-          <div className="bf-auth-actions">
-            <p className="bf-auth-error" role="alert">
-              无法读取已绑定的 Passkey。
-            </p>
-            <button
-              onClick={() => {
-                setReadError(false);
-                setRevision((value) => value + 1);
-              }}
-            >
-              重新读取
-            </button>
-          </div>
-        )}
-        {items === null && !readError && (
-          <p className="bf-list-empty" role="status">
-            正在读取 Passkey…
-          </p>
-        )}
-        {items?.length === 0 && !readError && (
-          <p className="bf-list-empty">尚未绑定 Passkey。</p>
-        )}
-        {items && items.length > 0 && (
-          <ul>
-            {items.map((item) => (
-              <li key={item.id}>
-                <div>
-                  <strong>Passkey</strong>
-                  <p>
-                    添加于 {displayTime(item.createdAt)}
-                    {item.lastUsedAt &&
-                      ` · 最近使用 ${displayTime(item.lastUsedAt)}`}
-                  </p>
-                </div>
-                {removeID === item.id ? (
-                  <div className="bf-auth-actions">
-                    <button
-                      className="bf-auth-danger"
-                      disabled={pending}
-                      onClick={() =>
-                        void update(() =>
-                          request(
-                            "/passkeys/" + encodeURIComponent(item.id),
-                            "DELETE",
-                          ),
-                        )
-                      }
-                    >
-                      确认移除
-                    </button>
-                    <button
-                      disabled={pending}
-                      onClick={() => setRemoveID(null)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    disabled={pending}
-                    onClick={() => setRemoveID(item.id)}
-                  >
-                    移除
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section className="bf-panel" aria-labelledby="session-title">
-        <div className="bf-panel-heading bf-panel-heading-last">
-          <h2 id="session-title">当前会话</h2>
-          <button
-            disabled={pending}
-            onClick={() =>
-              void update(async () => {
-                await request("/logout", "POST");
-                onLogout();
-              })
-            }
-          >
-            退出登录
-          </button>
-        </div>
-      </section>
-    </div>
+    <LoginSecurityPanel
+      items={
+        items?.map((item) => ({
+          id: item.id,
+          name: "Passkey",
+          addedOn: displayTime(item.createdAt),
+          lastUsedAt: item.lastUsedAt ? displayTime(item.lastUsedAt) : null,
+        })) ?? null
+      }
+      error={error}
+      pending={pending}
+      readError={readError}
+      onRetry={() => {
+        setReadError(false);
+        setRevision((value) => value + 1);
+      }}
+      onAdd={supported ? () => void update(createPasskey) : undefined}
+      onRemove={(id) =>
+        update((signal) =>
+          request(
+            "/passkeys/" + encodeURIComponent(id),
+            "DELETE",
+            undefined,
+            signal,
+          ),
+        )
+      }
+      onLogout={() => {
+        // 注销响应即使在用户切页后到达，也要撤销工作区会话。
+        void update(() => request("/logout", "POST"), true);
+      }}
+    />
   );
 }

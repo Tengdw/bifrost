@@ -1,31 +1,27 @@
 import { useEffect, useState } from "react";
-import { Alert, Table } from "antd";
 import { positions } from "../../api/snapshots";
-import type { Account, Position } from "../../api/snapshots";
+import type { Account } from "../../api/snapshots";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
 import { accountLabel, scopeLabel } from "../../shared/accountScopes";
-import {
-  MASKED_AMOUNT,
-  maskDiagnostic,
-  useAmountsHidden,
-} from "../../shared/amountPrivacy";
+import { compareDecimal } from "../../shared/decimal";
+import { PositionsView } from "./PositionsView";
+import type { PositionDirection, PositionsViewState } from "./PositionsView";
 
-const positionSides: Record<string, string> = {
-  long: "多仓",
-  short: "空仓",
-  net: "净仓",
-};
-
-const marginModes: Record<string, string> = {
-  cross: "全仓",
-  isolated: "逐仓",
-};
+const marginModes = new Map([
+  ["cross", "全仓"],
+  ["isolated", "逐仓"],
+]);
 
 export interface PositionCoverageGap {
   accountId: string;
   wallet: string;
   reason: string | null;
 }
+
+type PositionResult = Awaited<ReturnType<typeof positions>>;
+type PositionRead =
+  | { key: string; kind: "error" }
+  | { key: string; kind: "ready"; data: PositionResult };
 
 export function Positions({
   accountIds,
@@ -42,182 +38,154 @@ export function Positions({
   unobservedScopes: PositionCoverageGap[];
   uncollectedAccountIds: ReadonlySet<string>;
 }) {
-  const amountsHidden = useAmountsHidden();
   const formats = useProviderAmountFormatters();
-  const [data, setData] = useState<Awaited<ReturnType<typeof positions>>>();
-  const [failed, setFailed] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const accounts = new Map(
-    accountNames.map((account) => [account.id, account]),
-  );
-  const renderAccount = (id: string) => {
-    const account = accounts.get(id);
-    return account ? accountLabel(account) : id;
-  };
-  const rows = data?.items ?? [];
-  const reportedScopes = new Set(
-    data?.coverage?.map(({ accountId, wallet }) => accountId + "/" + wallet),
-  );
-  const positionGaps = data
-    ? [
-        ...(data.coverage?.filter(({ quality }) => quality !== "complete") ??
-          []),
-        ...unobservedScopes.filter(
-          ({ accountId, wallet }) =>
-            !reportedScopes.has(accountId + "/" + wallet),
-        ),
-      ]
-    : [];
-  const problems = positionGaps.filter(
-    ({ accountId }) => !uncollectedAccountIds.has(accountId),
-  );
-  const confirmed =
-    positionGaps.length === 0 && (data?.coverage !== undefined || complete);
-  const onlyUncollectedGaps =
-    problems.length === 0 &&
-    (positionGaps.length > 0 ||
-      (data?.coverage === undefined && uncollectedAccountIds.size > 0));
-  const provider = (row: Position) =>
-    row.provider ??
-    accounts.get(row.accountId)?.provider ??
-    (row.wallet === "trading" || row.positionId ? "okx" : "binance");
+  const [direction, setDirection] = useState<PositionDirection>("all");
+  const [attempt, setAttempt] = useState(0);
+  const [read, setRead] = useState<PositionRead>();
+  const accountKey = accountIds.join(",");
+  const queryKey = [batchId, accountKey, attempt].join("/");
+
   useEffect(() => {
-    const c = new AbortController();
-    setFailed(false);
-    setLoading(true);
-    setData(undefined);
-    positions(c.signal, accountIds, batchId)
+    const controller = new AbortController();
+    positions(
+      controller.signal,
+      accountKey ? accountKey.split(",") : [],
+      batchId,
+    )
       .then((data) => {
-        if (!c.signal.aborted) {
-          setData(data);
-          setLoading(false);
-        }
+        if (!controller.signal.aborted)
+          setRead({ key: queryKey, kind: "ready", data });
       })
       .catch(() => {
-        if (!c.signal.aborted) {
-          setFailed(true);
-          setLoading(false);
-        }
+        if (!controller.signal.aborted)
+          setRead({ key: queryKey, kind: "error" });
       });
-    return () => c.abort();
-  }, [accountIds.join(","), batchId]);
+    return () => controller.abort();
+  }, [accountKey, batchId, queryKey]);
+
+  let state: PositionsViewState = { kind: "loading" };
+  if (read?.key === queryKey && read.kind === "error") {
+    state = {
+      kind: "error",
+      message: "仓位读取失败",
+      retry: () => setAttempt((previous) => previous + 1),
+    };
+  }
+  if (read?.key === queryKey && read.kind === "ready") {
+    const { items, coverage } = read.data;
+    const accounts = new Map(
+      accountNames.map((account) => [account.id, account]),
+    );
+    const renderAccount = (id: string) => {
+      const account = accounts.get(id);
+      return account ? accountLabel(account) : id;
+    };
+    const reportedScopes = new Set(
+      coverage?.map(({ accountId, wallet }) => accountId + "/" + wallet),
+    );
+    const gaps = [
+      ...(coverage ?? []).flatMap(
+        ({ accountId, wallet, quality, reason, observedAt }) =>
+          quality === "complete"
+            ? []
+            : [
+                {
+                  accountId,
+                  wallet,
+                  reason:
+                    reason ||
+                    (quality === "unavailable" && observedAt === null
+                      ? "本批未观察仓位"
+                      : "仓位明细不完整"),
+                },
+              ],
+      ),
+      ...unobservedScopes.filter(
+        ({ accountId, wallet }) =>
+          !reportedScopes.has(accountId + "/" + wallet),
+      ),
+    ];
+    const problems = gaps.filter(
+      ({ accountId }) => !uncollectedAccountIds.has(accountId),
+    );
+    const hasUncollected = uncollectedAccountIds.size > 0;
+    const confirmed =
+      problems.length === 0 &&
+      !hasUncollected &&
+      (coverage !== undefined || complete);
+
+    state = {
+      kind: "ready",
+      empty: confirmed
+        ? "没有合约仓位"
+        : problems.length === 0 && hasUncollected
+          ? "本批暂无可展示的合约仓位"
+          : "本批未确认合约仓位，请核对钱包状态",
+      notices: problems.map(({ accountId, wallet, reason }) => ({
+        id: accountId + "/" + wallet,
+        text: [
+          renderAccount(accountId),
+          scopeLabel(wallet),
+          reason || "仓位明细不完整",
+        ].join(" · "),
+      })),
+      rows: items.map((row) => {
+        const provider =
+          row.provider ??
+          accounts.get(row.accountId)?.provider ??
+          (row.wallet === "trading" || row.positionId ? "okx" : "binance");
+        const format = formats(provider);
+        const side = row.side.toLowerCase();
+        return {
+          id: [
+            row.accountId,
+            row.wallet,
+            row.symbol,
+            row.side,
+            row.positionId,
+          ].join("/"),
+          account: renderAccount(row.accountId),
+          symbol: row.symbol,
+          side:
+            side === "both"
+              ? "net"
+              : side === "long" || side === "short" || side === "net"
+                ? side
+                : row.side,
+          mode: row.mode,
+          marginMode:
+            row.marginMode &&
+            (marginModes.get(row.marginMode) ?? row.marginMode),
+          quantity:
+            provider === "binance"
+              ? format.marketQuantity(row.quantity, row.symbol, "usdm")
+              : format.positionQuantity(
+                  row.quantity,
+                  row.symbol,
+                  row.quantityUnit,
+                ),
+          marginAsset: row.marginAsset,
+          unrealized:
+            row.unrealized === null
+              ? null
+              : format.assetAmount(row.unrealized, row.marginAsset),
+          pnlSign:
+            row.unrealized === null ? 0 : compareDecimal(row.unrealized, "0"),
+          notional:
+            row.notional === null
+              ? null
+              : provider === "okx"
+                ? format.assetAmount(row.notional, "USD") + " USD"
+                : format.marketQuoteAmount(row.notional, row.symbol, "usdm"),
+        };
+      }),
+    };
+  }
   return (
-    <section className="bf-panel" aria-labelledby="positions-title">
-      <div className="bf-panel-heading">
-        <div>
-          <h2 id="positions-title">合约仓位</h2>
-          <p>仓位名义价值单列，不计入组合权益。</p>
-        </div>
-      </div>
-      {problems.map(({ accountId, wallet, reason }) => (
-        <Alert
-          key={accountId + "/" + wallet}
-          type="warning"
-          message={[
-            renderAccount(accountId),
-            scopeLabel(wallet),
-            (amountsHidden && reason ? maskDiagnostic(reason) : reason) ||
-              "仓位明细不完整",
-          ].join(" · ")}
-        />
-      ))}
-      {failed ? (
-        <Alert type="error" message="仓位读取失败" />
-      ) : (
-        <Table
-          size="small"
-          rowKey={(row) =>
-            [
-              row.accountId,
-              row.wallet,
-              row.symbol,
-              row.side,
-              row.positionId,
-            ].join("/")
-          }
-          dataSource={rows}
-          loading={loading}
-          scroll={{ x: 650 }}
-          pagination={false}
-          locale={{
-            emptyText: confirmed
-              ? "没有合约仓位"
-              : onlyUncollectedGaps
-                ? "本批暂无可展示的合约仓位"
-                : "本批未确认合约仓位，请核对钱包状态",
-          }}
-          columns={[
-            {
-              title: "账号",
-              dataIndex: "accountId",
-              render: renderAccount,
-            },
-            { title: "合约", dataIndex: "symbol" },
-            {
-              title: "方向",
-              dataIndex: "side",
-              render: (side: string) => positionSides[side] ?? side,
-            },
-            { title: "账户模式", dataIndex: "mode" },
-            ...(rows.some(({ marginMode }) => marginMode)
-              ? [
-                  {
-                    title: "保证金模式",
-                    dataIndex: "marginMode",
-                    render: (mode?: string) =>
-                      mode ? (marginModes[mode] ?? mode) : "—",
-                  },
-                ]
-              : []),
-            {
-              title: "数量",
-              dataIndex: "quantity",
-              align: "right",
-              render: (_, row) => {
-                if (amountsHidden) return MASKED_AMOUNT;
-                const id = provider(row);
-                const format = formats(id);
-                return id === "binance"
-                  ? format.marketQuantity(row.quantity, row.symbol, "usdm")
-                  : format.positionQuantity(
-                      row.quantity,
-                      row.symbol,
-                      row.quantityUnit,
-                    );
-              },
-            },
-            { title: "保证金币", dataIndex: "marginAsset" },
-            {
-              title: "未实现盈亏",
-              dataIndex: "unrealized",
-              align: "right",
-              render: (_, row) =>
-                amountsHidden && row.unrealized !== null
-                  ? MASKED_AMOUNT
-                  : formats(provider(row)).assetAmount(
-                      row.unrealized,
-                      row.marginAsset,
-                    ),
-            },
-            {
-              title: "名义价值",
-              dataIndex: "notional",
-              align: "right",
-              render: (_, row) => {
-                if (amountsHidden && row.notional !== null)
-                  return MASKED_AMOUNT;
-                const id = provider(row);
-                const format = formats(id);
-                return id === "okx"
-                  ? row.notional === null
-                    ? "—"
-                    : format.assetAmount(row.notional, "USD") + " USD"
-                  : format.marketQuoteAmount(row.notional, row.symbol, "usdm");
-              },
-            },
-          ]}
-        />
-      )}
-    </section>
+    <PositionsView
+      state={state}
+      direction={direction}
+      onDirection={setDirection}
+    />
   );
 }

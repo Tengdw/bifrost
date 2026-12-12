@@ -1,0 +1,58 @@
+.collection-preview .positions-heading,
+.collection-preview .positions-status {
+  padding: 24px;
+}
+
+.collection-preview .positions-heading select {
+  min-height: 36px;
+  border: 1px solid var(--bf-border);
+  border-radius: 8px;
+  background-color: var(--bf-surface);
+  font: inherit;
+  appearance: auto;
+}
+
+.collection-preview .positions-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--bf-border);
+}
+
+.collection-preview .positions-status p[role="alert"],
+.collection-preview .positions-pnl-negative {
+  color: var(--bf-negative);
+}
+
+.collection-preview .positions-notices {
+  background: var(--collection-subtle);
+  color: var(--bf-muted);
+}
+
+.collection-preview .positions-notices p + p {
+  margin-top: 4px;
+}
+
+.collection-preview .positions-pnl-positive {
+  color: var(--bf-positive);
+}
+
+@media (max-width: 540px) {
+  .collection-preview .positions-heading,
+  .collection-preview .positions-status {
+    padding: 16px;
+  }
+
+  .collection-preview .positions-heading > .row:first-child {
+    gap: 8px;
+  }
+
+  .collection-preview .positions-view .collection-table-scroll :is(th, td) {
+    padding-inline: 12px;
+  }
+
+  .collection-preview .positions-heading select {
+    min-height: 44px;
+  }
+}
