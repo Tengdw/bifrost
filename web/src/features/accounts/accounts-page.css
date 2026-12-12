@@ -18,8 +18,7 @@ main.secondary-page:has(> .bf-accounts-page) {
   letter-spacing: -0.02em;
 }
 
-.bf-accounts-page > .bf-accounts-list,
-.bf-accounts-replay {
+.bf-accounts-page > .bf-accounts-list {
   grid-column: 1 / -1;
   min-width: 0;
 }

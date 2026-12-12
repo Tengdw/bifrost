@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { accountProviders, accounts, RequestError } from "../../api/snapshots";
 import type { Account } from "../../api/snapshots";
 import { Button } from "../../shared/ui/components";
-import { Replay } from "../replay/Replay";
 import { Accounts } from "./Accounts";
 import "./accounts-page.css";
 
@@ -75,11 +74,6 @@ export function AccountsPage({
 }) {
   const accountList = useAccountList(accounts, onUnauthorized);
   const providerList = useAccountList(accountProviders, onUnauthorized);
-  const [selected, setSelected] = useState<string>();
-  const replayTrigger = useRef<HTMLElement>(null);
-  const target = accountList.items?.find(
-    (account) => account.id === selected && account.features.tradeReplay,
-  );
 
   function updateAccount(updated: Account) {
     accountList.reload((items) =>
@@ -114,15 +108,7 @@ export function AccountsPage({
         providers={providerList.items ?? []}
         onChange={updateAccount}
         onUnauthorized={onUnauthorized}
-        expandedAccountId={selected}
-        onReplay={
-          replayAvailable
-            ? (account, trigger) => {
-                replayTrigger.current = trigger;
-                setSelected(account.id);
-              }
-            : undefined
-        }
+        replayAvailable={replayAvailable}
         feedback={
           (accountFeedback || providerFeedback) && (
             <>
@@ -132,19 +118,6 @@ export function AccountsPage({
           )
         }
       />
-      {target && (
-        <div className="bf-accounts-replay">
-          <Replay
-            key={target.id}
-            account={target}
-            onUnauthorized={onUnauthorized}
-            onClose={() => {
-              setSelected(undefined);
-              replayTrigger.current?.focus();
-            }}
-          />
-        </div>
-      )}
     </div>
   );
 }

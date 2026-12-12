@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import type { FormEvent, Ref } from "react";
+import type { FormEvent } from "react";
 import type { Direction, Market } from "../../api/replay";
 import { Button, Panel } from "../../shared/ui/components";
 import { validateReplayDates } from "./replayDates";
@@ -33,10 +33,8 @@ export function ReplayForm({
   assets = [],
   catalogFailed = false,
   querying = false,
-  heading,
   onChange,
   onQuery,
-  onClose,
 }: {
   title: string;
   today: string;
@@ -44,10 +42,8 @@ export function ReplayForm({
   assets?: string[];
   catalogFailed?: boolean;
   querying?: boolean;
-  heading?: Ref<HTMLHeadingElement>;
   onChange: (draft: ReplayDraft) => void;
   onQuery: (draft: ReplayDraft) => void;
-  onClose?: () => void;
 }) {
   const titleId = useId();
   const assetsId = useId();
@@ -74,11 +70,8 @@ export function ReplayForm({
   return (
     <Panel padded className="bf-replay-card" aria-labelledby={titleId}>
       <div className="bf-replay-heading">
-        <h2 id={titleId} tabIndex={heading ? -1 : undefined} ref={heading}>
-          {title}
-        </h2>
+        <h2 id={titleId}>{title}</h2>
         <p className="bf-replay-muted">北京时间最多连续 90 天</p>
-        {onClose && <Button onClick={onClose}>关闭持仓变动</Button>}
       </div>
       <form
         className="bf-replay-form"

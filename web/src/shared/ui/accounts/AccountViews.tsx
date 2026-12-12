@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef } from "react";
-import type { FormEventHandler, ReactNode } from "react";
+import type { FormEventHandler, MouseEventHandler, ReactNode } from "react";
 import { Badge, Button, Panel } from "../components";
 import "./accounts.css";
 
@@ -19,6 +19,43 @@ export function AccountToolbar({
         绑定只读账号
       </Button>
     </div>
+  );
+}
+
+export function AccountReplayLink({
+  href,
+  onClick,
+  restoreFocus = false,
+  children = "持仓变动",
+}: {
+  href: string;
+  onClick?: MouseEventHandler<HTMLAnchorElement>;
+  restoreFocus?: boolean;
+  children?: ReactNode;
+}) {
+  const link = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    const element = link.current;
+    const active = document.activeElement;
+    if (
+      restoreFocus &&
+      element &&
+      (active === document.body || active === element.closest("main"))
+    ) {
+      element.focus();
+    }
+  }, [restoreFocus]);
+
+  return (
+    <a
+      ref={link}
+      className="bf-ui-button bf-account-replay-link"
+      data-variant="link"
+      href={href}
+      onClick={onClick}
+    >
+      {children}
+    </a>
   );
 }
 

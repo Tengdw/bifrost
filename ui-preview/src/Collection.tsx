@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { MASKED_AMOUNT, useAmountsHidden } from "../../web/src/shared/amountPrivacy";
 import {
@@ -36,6 +37,7 @@ interface CollectionProps {
   scenario: Scenario;
   account: string;
   onAccount: (account: string) => void;
+  replayReturn?: ReactNode;
 }
 
 interface Batch {
@@ -149,6 +151,7 @@ export function Collection({
   scenario,
   account,
   onAccount,
+  replayReturn,
   disabled,
   addedAccounts,
   onCollected,
@@ -237,6 +240,7 @@ export function Collection({
       }
       tabs={tabs}
       activeTab={page}
+      replayReturn={replayReturn}
       controls={
         <CollectionToolbar
           canRead={pending === null && !added}

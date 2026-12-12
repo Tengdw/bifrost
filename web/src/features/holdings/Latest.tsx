@@ -104,6 +104,7 @@ export function Latest({
   tabs,
   controls,
   replay,
+  replayReturn,
   onUnauthorized,
   accountNames = [],
   onBatchChange,
@@ -114,6 +115,7 @@ export function Latest({
   tabs: ComponentProps<typeof CollectionLayout>["tabs"];
   controls?: ReactNode;
   replay?: ReactNode;
+  replayReturn?: ReactNode;
   onUnauthorized: () => void;
   accountNames?: Account[];
   onBatchChange?: (batchId: string | null) => void;
@@ -188,6 +190,7 @@ export function Latest({
       tabs={tabs}
       activeTab={tab}
       controls={controls}
+      replayReturn={replayReturn}
       onLinkClick={followWorkspaceLink}
     >
       {children}

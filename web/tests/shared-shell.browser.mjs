@@ -165,7 +165,7 @@ try {
     await heading(name).waitFor();
     assert.equal(await link(name).getAttribute("aria-current"), "page");
     if (path === "/accounts")
-      await page.getByRole("button", { name: "持仓变动" }).waitFor();
+      await page.getByRole("link", { name: "持仓变动" }).waitFor();
   }
 
   const [opened] = await Promise.all([
@@ -207,7 +207,7 @@ try {
     await navigation.getByRole("link").allTextContents(),
     pages.map(([, name]) => name),
   );
-  assert.equal(await page.getByRole("button", { name: "持仓变动" }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "持仓变动" }).count(), 0);
   await page.goto(origin + "/latest?tab=replay");
   await page.getByRole("button", { name: "立即采集" }).waitFor();
   assert(!requests.some(([, path]) => /replay|trades/.test(path)));

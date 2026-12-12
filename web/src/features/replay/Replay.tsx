@@ -1,5 +1,5 @@
 import { displayTime } from "../../shared/displayTime";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Panel } from "../../shared/ui/components";
 import { replayDetail, replayOptions } from "../../api/replay";
 import type {
@@ -56,11 +56,9 @@ type TimelineEntry = { key: string } & (
 export function Replay({
   account,
   onUnauthorized,
-  onClose,
 }: {
   account: Account;
   onUnauthorized: () => void;
-  onClose?: () => void;
 }) {
   const today = shanghaiDate();
   const [draft, setDraft] = useState<ReplayDraft>(() => ({
@@ -85,13 +83,7 @@ export function Replay({
     query: ReplayQuery;
     message: string;
   }>();
-  const heading = useRef<HTMLHeadingElement>(null);
   const catalogKey = [wallet, from, to].join("/");
-
-  const isInline = Boolean(onClose);
-  useEffect(() => {
-    if (isInline) heading.current?.focus();
-  }, [isInline]);
 
   useEffect(() => {
     const dates = replayInterval(from, to, today);
@@ -157,7 +149,7 @@ export function Replay({
   const querying = Boolean(query && !data && !failureMessage);
 
   return (
-    <div className="bf-replay" id={onClose ? "account-replay" : undefined}>
+    <div className="bf-replay">
       <ReplayForm
         title={account.alias + " · 持仓变动"}
         today={today}
@@ -165,13 +157,11 @@ export function Replay({
         assets={[...new Set(options?.assets.map(({ asset }) => asset))]}
         catalogFailed={failedCatalogKey === catalogKey}
         querying={querying}
-        heading={isInline ? heading : undefined}
         onChange={(next) => {
           setDraft(next);
           setQuery(undefined);
         }}
         onQuery={submit}
-        onClose={onClose}
       />
       {failureMessage && (
         <Panel padded className="bf-replay-card bf-replay-error" role="alert">
