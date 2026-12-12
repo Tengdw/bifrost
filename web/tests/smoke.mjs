@@ -54,9 +54,7 @@ async function apiJSON(path) {
 }
 
 async function dismissWithEscape(dialog) {
-  await page.waitForFunction(() =>
-    Boolean(document.activeElement?.closest('[role="dialog"]')),
-  );
+  await dialog.locator(":focus").waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 }
@@ -279,7 +277,8 @@ try {
   await page.waitForURL("**/latest?tab=positions");
   assert.equal(await positionsTab.getAttribute("aria-current"), "page");
   await page
-    .getByRole("region", { name: "合约仓位" })
+    .getByRole("region", { name: "合约仓位", exact: true })
+    .getByRole("region", { name: "仓位列表", exact: true })
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: "BTCUSDT", exact: true }) })
     .getByRole("cell", { name: "20,000.00", exact: true })
@@ -425,9 +424,18 @@ try {
     "Latest overview includes symbol allocation",
   );
   await legend.getByText(latestA.symbols[0].symbol, { exact: true }).waitFor();
-  const range = page.getByText("7 天", { exact: true });
-  await range.click();
-  await page.getByText("近 7 天收益额", { exact: true }).waitFor();
+  const trendSection = page.getByRole("region", {
+    name: "资产走势",
+    exact: true,
+  });
+  await trendSection
+    .getByRole("group", { name: "时间范围", exact: true })
+    .getByText("7 天", { exact: true })
+    .click();
+  await trendSection
+    .getByLabel("近 7 天收益摘要", { exact: true })
+    .getByText("区间盈亏", { exact: true })
+    .waitFor();
   await assertLatest(latestA);
   const allocation = page.getByText("按钱包", { exact: true });
   await allocation.click();
@@ -460,6 +468,7 @@ try {
   await distributions.waitFor({ state: "hidden" });
 
   const dates = page
+    .getByRole("article", { name: "每日盈亏日历", exact: true })
     .getByRole("button", { name: /^\d{4}-\d{2}-\d{2} 每日盈亏/ })
     .and(page.locator(":enabled"));
   const firstDay = dates.first();
