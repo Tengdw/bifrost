@@ -75,6 +75,7 @@ const days = [
 
 const requests = [];
 const failedPaths = new Set();
+let accountsGate;
 let calendarGate;
 let scopeChanged = true;
 
@@ -151,6 +152,9 @@ try {
       calendarGate
     ) {
       await calendarGate.promise;
+    }
+    if (pathname === "/api/v1/accounts" && accountsGate) {
+      await accountsGate.promise;
     }
     if (failedPaths.has(pathname)) {
       return route.fulfill({ status: 503, json: { code: "read_failed" } });
@@ -612,6 +616,39 @@ try {
   await page.keyboard.press("Escape");
   await todayButton.and(page.locator(":focus")).waitFor();
   await calendarFailure.waitFor();
+
+  const accountsPath = "/api/v1/accounts";
+  failedPaths.delete(calendarPath);
+  failedPaths.add(accountsPath);
+  accountsGate = Promise.withResolvers();
+  const accountsRequest = page.waitForRequest(origin + accountsPath);
+  await page.reload();
+  await accountsRequest;
+  await page.getByText("正在读取看板…", { exact: true }).waitFor();
+  const currentDay = calendarGrid.getByRole("button", {
+    name: new RegExp("^" + today + " "),
+  });
+  await currentDay.waitFor();
+  assert.equal(await currentDay.isDisabled(), true, "Accounts still loading");
+
+  accountsGate.resolve();
+  accountsGate = undefined;
+  const accountsFailure = page
+    .getByRole("alert")
+    .filter({ hasText: "账号列表读取失败" });
+  await accountsFailure.waitFor();
+  await todayButton.waitFor();
+  assert.equal(await todayButton.isDisabled(), true, "Accounts read failed");
+  assert.equal(await dialog.count(), 0);
+
+  failedPaths.delete(accountsPath);
+  await accountsFailure.getByRole("button", { name: "重新读取" }).click();
+  await accountsFailure.waitFor({ state: "hidden" });
+  await todayButton.click();
+  await todayDialog.getByText("$301.38", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  console.log("账号列表等待和读取失败时禁用今日格，重试成功后恢复明细。");
 
   const preview = await browser.newPage({ offline: true });
   preview.setDefaultTimeout(8000);

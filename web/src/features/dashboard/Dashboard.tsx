@@ -47,6 +47,7 @@ interface Props {
   overviewMissing?: boolean;
   excludedAccountNames?: string[];
   today: Daily | null;
+  todayDetailDisabled?: boolean;
   historicalSummaries?: boolean;
   performance: Performance | null;
   calendar: Calendar | null;
@@ -67,6 +68,7 @@ export function Dashboard({
   overviewMissing = false,
   excludedAccountNames = [],
   today,
+  todayDetailDisabled,
   historicalSummaries = false,
   performance,
   calendar,
@@ -166,6 +168,7 @@ export function Dashboard({
           calendar={calendar}
           historicalSummary={historicalSummaries}
           today={today}
+          todayDetailDisabled={todayDetailDisabled}
           month={month}
           minMonth={minMonth}
           latestDate={latestDate}

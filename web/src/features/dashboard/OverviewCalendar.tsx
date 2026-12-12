@@ -25,6 +25,7 @@ const calendarSteps: Record<string, number> = {
 interface Props {
   calendar: Calendar | null;
   today?: Daily | null;
+  todayDetailDisabled?: boolean;
   historicalSummary?: boolean;
   month: string;
   minMonth: string;
@@ -41,6 +42,7 @@ interface Props {
 export function OverviewCalendar({
   calendar,
   today,
+  todayDetailDisabled = false,
   historicalSummary = false,
   month,
   minMonth,
@@ -86,7 +88,8 @@ export function OverviewCalendar({
   }
   const latestObservation = daysByDate.get(latestDate)?.observedAt;
   const detailDates = new Set(daysByDate.keys());
-  if (todayNotice && month === latestMonth) detailDates.add(latestDate);
+  if (todayDetailDisabled) detailDates.delete(latestDate);
+  else if (todayNotice && month === latestMonth) detailDates.add(latestDate);
   const tabbableDay =
     focusedDay && detailDates.has(focusedDay)
       ? focusedDay
@@ -102,7 +105,10 @@ export function OverviewCalendar({
   const previous = selectedDay ? shiftDate(selectedDay, -1) : null;
   const next = selectedDay ? shiftDate(selectedDay, 1) : null;
   const canGoBack = previous !== null && previous >= minMonth + "-01";
-  const canGoForward = next !== null && next <= latestDate;
+  const canGoForward =
+    next !== null &&
+    next <= latestDate &&
+    !(next === latestDate && todayDetailDisabled);
   const showAmount = !hidden && mode === "金额";
   const monthly = calendar?.recordedPnlSumUsd ?? null;
 

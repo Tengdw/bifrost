@@ -282,9 +282,8 @@ export function DashboardPage({
     .map(([, label]) => label);
   const pending =
     !currentAccounts || !currentOverview || currentOverview.state === "running";
-  const historyAvailable =
-    currentAccounts?.state !== "error" &&
-    (Boolean(ids) || currentAccounts?.state !== "ready");
+  const historyAvailable = currentAccounts?.state === "ready" && Boolean(ids);
+  const historyWaiting = historyAvailable || !currentAccounts;
 
   return (
     <Dashboard
@@ -330,6 +329,7 @@ export function DashboardPage({
       excludedAccountNames={excludedAccountIds.map(accountName)}
       historicalSummaries={overviewSettled && !batchId}
       today={data(currentToday)}
+      todayDetailDisabled={!historyAvailable}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}
       todayNotice={historyNotice(
@@ -341,13 +341,13 @@ export function DashboardPage({
       performanceNotice={historyNotice(
         currentPerformance,
         "收益走势",
-        historyAvailable,
+        historyWaiting,
         () => retryPerformance((value) => value + 1),
       )}
       calendarNotice={historyNotice(
         currentCalendar,
         "日历",
-        historyAvailable,
+        historyWaiting,
         () => retryCalendar((value) => value + 1),
       )}
       minMonth={minMonth}
