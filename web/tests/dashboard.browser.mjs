@@ -959,8 +959,12 @@ try {
 
   await page.getByRole("link", { name: "最新采集", exact: true }).click();
   const holdings = page.getByRole("region", { name: "同批持仓明细" });
+  const assetCell = (symbol) =>
+    page.getByRole("cell").filter({
+      has: page.getByText(symbol, { exact: true }),
+    });
   const hkdRow = holdings.getByRole("row").filter({
-    has: page.getByRole("cell", { name: "HKD", exact: true }),
+    has: assetCell("HKD"),
   });
   await hkdRow.waitFor();
   assert.equal(
@@ -968,7 +972,9 @@ try {
     2,
   );
   assert.doesNotMatch(await hkdRow.textContent(), /100|12\.50/);
-  await hkdRow.getByRole("button", { name: "Expand row", exact: true }).click();
+  await hkdRow
+    .getByRole("button", { name: "展开 HKD 持仓", exact: true })
+    .click();
   await holdings.getByText(/^0\.13 USD · 合成报价 · .*HKD\/USD$/).waitFor();
   await holdings
     .getByText(`free: ${privacyMask}；locked: ${privacyMask}`, { exact: true })
@@ -1096,35 +1102,29 @@ try {
   await page.getByRole("link", { name: "最新采集", exact: true }).click();
   await hkdRow.getByRole("cell", { name: "100", exact: true }).waitFor();
   await hkdRow.getByRole("cell", { name: "12.50", exact: true }).waitFor();
-  await hkdRow.getByRole("button", { name: "Expand row", exact: true }).click();
-  await holdings.getByText("free: 75；locked: 25", { exact: true }).waitFor();
-  await holdings.getByRole("combobox", { name: "持仓类别" }).press("Enter");
-  await page
-    .locator(".ant-select-dropdown:visible")
-    .getByText("股票", { exact: true })
+  await hkdRow
+    .getByRole("button", { name: "展开 HKD 持仓", exact: true })
     .click();
-  await holdings
-    .getByRole("cell", { name: "0005 · XHKG", exact: true })
-    .waitFor();
-  await holdings
-    .getByRole("cell", { name: "0005 · XSES", exact: true })
-    .waitFor();
-  assert.equal(
-    await holdings.getByRole("cell", { name: "HKD", exact: true }).count(),
-    0,
-  );
+  await holdings.getByText("free: 75；locked: 25", { exact: true }).waitFor();
+  await page
+    .getByRole("combobox", { name: "持仓类别" })
+    .selectOption({ label: "股票" });
+  await assetCell("0005 · XHKG").waitFor();
+  await assetCell("0005 · XSES").waitFor();
+  assert.equal(await assetCell("HKD").count(), 0);
   assert.equal(
     await holdings.getByRole("cell", { name: "2 股", exact: true }).count(),
     2,
   );
   await page
-    .getByRole("region", { name: "合约仓位" })
-    .getByText(/合成仓位明细读取失败/)
-    .waitFor();
-  await page
     .getByRole("region", { name: "本批资产" })
     .getByText("1,100.00", { exact: true })
     .first()
+    .waitFor();
+  await page.getByRole("link", { name: "合约仓位", exact: true }).click();
+  await page
+    .getByRole("region", { name: "合约仓位" })
+    .getByText(/合成仓位明细读取失败/)
     .waitFor();
   omitPositionScope = true;
   await page.getByRole("button", { name: "重新读取", exact: true }).click();
@@ -1232,7 +1232,9 @@ try {
 
   coverageScenario = true;
   await page.getByRole("link", { name: "最新采集", exact: true }).click();
-  const batchSummary = page.getByRole("region", { name: "本批资产" });
+  const batchStatus = page.getByRole("region", {
+    name: "采集状态与估值完整性",
+  });
   const earnNotice = "合成 OKX 主账户 · OKX 赚币 已采集，部分资产待核对";
   const earnDetail = "合成 OKX 主账户 · OKX 赚币 BETH 余额归属待核对";
   const expectedSummary = [
@@ -1241,23 +1243,31 @@ try {
     ),
     earnNotice,
   ].join("；");
-  await batchSummary.getByText(expectedSummary, { exact: true }).waitFor();
-  const batchDiagnostic = batchSummary.getByText(earnDetail, { exact: true });
+  await batchStatus.getByText(expectedSummary, { exact: true }).waitFor();
+  const batchDiagnostic = batchStatus.getByText(earnDetail, { exact: true });
   await batchDiagnostic.waitFor({ state: "hidden" });
-  await batchSummary.getByText("采集诊断", { exact: true }).click();
+  await batchStatus.getByText("采集诊断", { exact: true }).click();
   await batchDiagnostic.waitFor();
   const allocation = page.getByRole("region", { name: "资产分布" });
-  await allocation
-    .getByRole("cell", { name: "部分覆盖", exact: true })
+  const walletDetails = page.getByRole("region", { name: "按钱包明细" });
+  await walletDetails.getByText("部分覆盖", { exact: true }).waitFor();
+  await walletDetails
+    .getByText("部分覆盖；" + earnNotice, { exact: true })
     .waitFor();
-  await allocation
-    .getByRole("cell", { name: "部分覆盖；" + earnNotice, exact: true })
-    .waitFor();
+  assert.doesNotMatch(
+    await walletDetails.innerText(),
+    /本批未采集|同名测试账号/,
+  );
   await allocation.getByText("按资产类别", { exact: true }).click();
-  await allocation
-    .getByRole("cell", { name: "部分覆盖；" + earnNotice, exact: true })
+  const categoryDetails = page.getByRole("region", { name: "按类别明细" });
+  await categoryDetails
+    .getByText("部分覆盖；" + earnNotice, { exact: true })
     .waitFor();
-  assert.doesNotMatch(await allocation.innerText(), /本批未采集|同名测试账号/);
+  assert.doesNotMatch(
+    await categoryDetails.innerText(),
+    /本批未采集|同名测试账号/,
+  );
+  await page.getByRole("link", { name: "合约仓位", exact: true }).click();
   await positions
     .getByText("本批暂无可展示的合约仓位", { exact: true })
     .waitFor();

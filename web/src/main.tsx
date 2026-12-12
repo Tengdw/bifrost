@@ -9,7 +9,6 @@ import {
 import { createRoot } from "react-dom/client";
 import { ConfigProvider } from "antd";
 import { Workspace } from "./features/holdings/Workspace";
-import { Latest } from "./features/holdings/Latest";
 import { AccountsPage } from "./features/accounts/AccountsPage";
 import { Login, LoginSecurity } from "./features/auth/Auth";
 import { WorkspaceAmountFormats } from "./features/auth/WorkspaceAmountFormats";
@@ -149,20 +148,24 @@ function App() {
           />
           {current.href === "/" ? (
             <DashboardPage navigation={null} onUnauthorized={onUnauthorized} />
+          ) : current.href === "/latest" ? (
+            <main className="frame secondary-page collection-page">
+              <Workspace
+                mode={mode}
+                location={location}
+                onUnauthorized={onUnauthorized}
+              />
+            </main>
           ) : (
             <main className="frame secondary-page">
               <h1>{current.label}</h1>
               {current.href === "/security" ? (
                 <LoginSecurity onLogout={onUnauthorized} />
-              ) : current.href === "/accounts" ? (
+              ) : (
                 <AccountsPage
                   onUnauthorized={onUnauthorized}
                   replayAvailable={mode === "readonly"}
                 />
-              ) : mode === "snapshot" ? (
-                <Latest />
-              ) : (
-                <Workspace />
               )}
             </main>
           )}

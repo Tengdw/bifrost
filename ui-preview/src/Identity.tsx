@@ -1,5 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Dispatch, FormEvent, ReactNode, SetStateAction } from "react";
+import {
+  AccountDialog,
+  AccountList,
+  AccountToolbar,
+} from "../../web/src/shared/ui/accounts/AccountViews";
+import { Button } from "../../web/src/shared/ui/components";
 import "./identity.css";
 import { LoginPanel } from "../../web/src/shared/ui/LoginPanel";
 import { LoginSecurityPanel } from "../../web/src/shared/ui/LoginSecurityPanel";
@@ -170,99 +176,74 @@ function Accounts({ accounts, setAccounts, onReplay }: AccountsProps) {
     setAction(undefined);
   }
 
+  useEffect(() => {
+    const closeOnNavigation = () => setAction(undefined);
+    window.addEventListener("hashchange", closeOnNavigation);
+    return () => window.removeEventListener("hashchange", closeOnNavigation);
+  }, []);
+
   return (
     <>
-      <div className="between identity-heading">
-        <h1>账号管理</h1>
-        <button type="button" className="primary" onClick={() => setAction({ kind: "bind" })}>
-          绑定只读账号
-        </button>
-      </div>
-      <section className="panel identity-list" aria-labelledby="identity-accounts-title">
-        <div className="identity-list-heading">
-          <h2 id="identity-accounts-title">交易所账号</h2>
-          <p className="muted">仅用于演示只读资产采集，停用账号将保留历史快照与核对记录。</p>
-        </div>
-        <div className="table-scroll" role="region" aria-label="交易所账号列表" tabIndex={0}>
-          <table className="identity-accounts-table">
-            <thead>
-              <tr>
-                <th scope="col">别名</th>
-                <th scope="col">交易所</th>
-                <th scope="col">启用状态</th>
-                <th scope="col">采集范围</th>
-                <th scope="col">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {accounts.map((account) => (
-                <tr key={account.id}>
-                  <td>
-                    <span className="identity-item-name">{account.name}</span>
-                    {account.rotatedAt && (
-                      <small className="muted identity-rotation">已轮换 · {account.rotatedAt}</small>
-                    )}
-                  </td>
-                  <td>{account.exchange}</td>
-                  <td>
-                    <Status active={account.enabled}>{account.enabled ? "已启用" : "已停用"}</Status>
-                  </td>
-                  <td className="muted">{accountScopes[account.exchange]}</td>
-                  <td>
-                    <div className="identity-table-actions">
-                      {account.id === accountsInitial[0].id && (
-                        <button type="button" className="link" onClick={onReplay}>
-                          持仓变动
-                        </button>
-                      )}
-                      {account.enabled && (
-                        <>
-                          <button
-                            type="button"
-                            className="link"
-                            onClick={() => setAction({ kind: "rotate", account })}
-                          >
-                            轮换凭据
-                          </button>
-                          <button
-                            type="button"
-                            className="link muted"
-                            onClick={() => setAction({ kind: "disable", account })}
-                          >
-                            停用
-                          </button>
-                        </>
-                      )}
-                      {!account.enabled && account.id !== accountsInitial[0].id && (
-                        <span className="muted">—</span>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <AccountToolbar title="账号管理" canBind onBind={() => setAction({ kind: "bind" })} />
+      <AccountList
+        description="仅用于演示只读资产采集，停用账号将保留历史快照与核对记录。"
+        rows={accounts.map((account) => {
+          const canReplay = account.id === accountsInitial[0].id;
+          return {
+            id: account.id,
+            alias: (
+              <>
+                {account.name}
+                {account.rotatedAt && (
+                  <small className="bf-accounts-muted">已轮换 · {account.rotatedAt}</small>
+                )}
+              </>
+            ),
+            exchange: account.exchange,
+            enabled: account.enabled,
+            scopes: accountScopes[account.exchange],
+            actions: (
+              <>
+                {canReplay && <Button variant="link" onClick={onReplay}>持仓变动</Button>}
+                {account.enabled && (
+                  <>
+                    <Button variant="link" onClick={() => setAction({ kind: "rotate", account })}>
+                      轮换凭据
+                    </Button>
+                    <Button
+                      variant="link"
+                      className="bf-accounts-muted"
+                      onClick={() => setAction({ kind: "disable", account })}
+                    >
+                      停用
+                    </Button>
+                  </>
+                )}
+                {!account.enabled && !canReplay && <span className="bf-accounts-muted">—</span>}
+              </>
+            ),
+          };
+        })}
+      />
       {action?.kind === "bind" && (
-        <ConfirmDialog
+        <AccountDialog
           title="绑定只读账号"
           description="选择交易所，添加一个预设的演示账号。"
           actionLabel="确认绑定"
           onCancel={() => setAction(undefined)}
-          onConfirm={confirmAction}
+          onSubmit={confirmAction}
         >
-          <label className="identity-field">
+          <label>
             交易所
             <select name="exchange" defaultValue="币安">
               <option>币安</option>
               <option>OKX</option>
             </select>
           </label>
-        </ConfirmDialog>
+        </AccountDialog>
       )}
       {action && action.kind !== "bind" && (
-        <ConfirmDialog
+        <AccountDialog
           title={action.kind === "rotate" ? "轮换凭据" : "停用账号"}
           description={
             action.kind === "rotate"
@@ -271,7 +252,7 @@ function Accounts({ accounts, setAccounts, onReplay }: AccountsProps) {
           }
           actionLabel={action.kind === "rotate" ? "确认轮换" : "确认停用"}
           onCancel={() => setAction(undefined)}
-          onConfirm={confirmAction}
+          onSubmit={confirmAction}
         />
       )}
       <Notice message={message} setMessage={setMessage} />

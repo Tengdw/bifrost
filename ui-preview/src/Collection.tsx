@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
 import { MASKED_AMOUNT, useAmountsHidden } from "../../web/src/shared/amountPrivacy";
-import { chartColors } from "./chartColors";
+import {
+  CollectionChip as Chip,
+  CollectionLayout,
+  CollectionTable,
+  CollectionToolbar,
+  collectionTabs,
+} from "../../web/src/features/holdings/CollectionLayout";
+import {
+  HoldingsDistribution,
+  HoldingsSummary,
+  HoldingsTable,
+} from "../../web/src/features/holdings/HoldingsView";
 import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
@@ -11,7 +22,6 @@ type Scenario = PreviewScenario | "empty" | "error";
 type AccountIndex = 0 | 1;
 type Wallet = "spot" | "funding" | "earn" | "usdm" | "trading";
 type Direction = "long" | "short";
-type Tone = "good" | "bad" | "info" | "neutral";
 type FormatAmount = (value: number | null, digits?: number, signed?: boolean) => string;
 
 interface CollectionProps {
@@ -42,11 +52,7 @@ const accountWallets: Wallet[][] = [
 ];
 const allWallets: Wallet[] = ["spot", "funding", "earn", "usdm", "trading"];
 const initialBatch: Batch = { accounts: [0, 1], wallets: allWallets };
-const tabs: { page: Page; label: string }[] = [
-  { page: "holdings", label: "持仓明细" },
-  { page: "positions", label: "合约仓位" },
-  { page: "replay", label: "交易重放" },
-];
+const tabs = collectionTabs.map((tab) => ({ ...tab, href: "#/" + tab.page }));
 const startReplayDate = "2026-11-06";
 const initialObservation = Date.parse(latestDate + "T14:30:00+08:00");
 const observationClock = new Intl.DateTimeFormat("sv-SE", {
@@ -64,10 +70,6 @@ function numberText(value: number, digits?: number, signed = false) {
 }
 
 const observationTime = observationClock.format(initialObservation);
-
-function Chip({ children, tone = "neutral" }: { children: ReactNode; tone?: Tone }) {
-  return <span className={"collection-chip is-" + tone}>{children}</span>;
-}
 
 function WalletPicker({
   available,
@@ -225,80 +227,69 @@ export function Collection({
           : "";
 
   return (
-    <div className="collection-preview">
-      <header>
-        <h1>最新采集</h1>
-        <p className="muted">
-          观察时间：
-          {scenario === "error" || scenario === "empty" || added ? "—" : "北京时间 " + observationTime}
-        </p>
-      </header>
-      <section className="panel collection-toolbar" aria-label="采集筛选">
-        <div className="between collection-toolbar-row">
-          <div className="row collection-filters">
-            <label className="collection-field collection-account">
-              <span className="muted">账号范围</span>
-              <select
-                value={account}
-                onChange={(event) => pickAccount(event.target.value)}
-                disabled={pending !== null}
-              >
-                <option value="all">全部账号（已有快照）</option>
-                {addedAccounts.map((item) => (
-                  <option value={item.id} key={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-                {accounts.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}（已选1）
-                  </option>
-                ))}
-              </select>
-            </label>
-            {!added && (
-              <WalletPicker
-                available={refreshWallets}
-                selected={selectedWallets}
-                onChange={setWalletSelection}
-                disabled={pending !== null || !enabled.length}
-              />
-            )}
-          </div>
-          <div className="row collection-actions">
-            <button type="button" disabled={pending !== null || !!added} onClick={() => refresh("read")}>
-              重新读取
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={pending !== null || !!added || !enabled.length || !selectedWallets.length}
-              onClick={() => refresh("collect")}
-            >
-              立即采集
-            </button>
-          </div>
-        </div>
-        <div
-          className={
-            scenario === "error" && !pending ? "negative collection-operation" : "muted collection-operation"
+    <CollectionLayout
+      observation={
+        scenario === "error" || scenario === "empty" || added ? "—" : "北京时间 " + observationTime
+      }
+      tabs={tabs}
+      activeTab={page}
+      controls={
+        <CollectionToolbar
+          canRead={pending === null && !added}
+          canCollect={!added && enabled.length > 0 && selectedWallets.length > 0}
+          busy={pending !== null}
+          onRead={() => refresh("read")}
+          onCollect={() => refresh("collect")}
+          filters={
+            <>
+              <label className="collection-field collection-account">
+                <span className="muted">账号范围</span>
+                <select
+                  value={account}
+                  onChange={(event) => pickAccount(event.target.value)}
+                  disabled={pending !== null}
+                >
+                  <option value="all">全部账号（已有快照）</option>
+                  {addedAccounts.map((item) => (
+                    <option value={item.id} key={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                  {accounts.map(({ id, name }) => (
+                    <option key={id} value={id}>
+                      {name}（已选1）
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!added && (
+                <WalletPicker
+                  available={refreshWallets}
+                  selected={selectedWallets}
+                  onChange={setWalletSelection}
+                  disabled={pending !== null || !enabled.length}
+                />
+              )}
+            </>
           }
-          role="status"
         >
-          {added
-            ? "新账号无预设采集数据。"
-            : !enabled.length
-              ? "账号已停用，仅可查看历史。"
-              : operationMessage}
-        </div>
-      </section>
-      <nav className="collection-tabs" aria-label="最新采集视图">
-        {tabs.map((tab) => (
-          <a key={tab.page} href={"#/" + tab.page} aria-current={page === tab.page ? "page" : undefined}>
-            {tab.label}
-          </a>
-        ))}
-      </nav>
+          <div
+            className={
+              scenario === "error" && !pending
+                ? "negative collection-operation"
+                : "muted collection-operation"
+            }
+            role="status"
+          >
+            {added
+              ? "新账号无预设采集数据。"
+              : !enabled.length
+                ? "账号已停用，仅可查看历史。"
+                : operationMessage}
+          </div>
+        </CollectionToolbar>
+      }
+    >
       {added || scenario === "empty" ? (
         <section className="panel blank-state">
           <h2>暂无采集快照</h2>
@@ -341,7 +332,7 @@ export function Collection({
           onDirection={setDirection}
         />
       )}
-    </div>
+    </CollectionLayout>
   );
 }
 
@@ -603,18 +594,6 @@ function Holdings({
             : []),
         ];
   const denominator = summary.subtotal ?? 0;
-  let angle = 0;
-  const stops = groups.flatMap(({ subtotal }, index) => {
-    if (!subtotal || denominator <= 0) return [];
-    const start = angle;
-    angle += (360 * subtotal) / denominator;
-    return [`${chartColors[index]} ${start}deg ${Math.min(angle, 360)}deg`];
-  });
-  const incompleteLabel = incompleteCoverage
-    ? "部分未采集"
-    : summary.missing.length
-      ? "部分缺价"
-      : "估值完整";
   const unobservedWallets = coverage
     .map(({ wallet, omitted }) => ({
       wallet,
@@ -624,46 +603,19 @@ function Holdings({
 
   return (
     <>
-      <div className="collection-holdings-grid">
-        <section className="panel padded collection-valuation">
-          <div className="between">
-            <h2>本批资产估值摘要</h2>
-            <Chip tone={summary.total === null ? "bad" : "good"}>{incompleteLabel}</Chip>
-          </div>
-          <div className="collection-valuation-totals">
-            <div>
-              <span className="muted">完整总额（USD）</span>
-              <div className="row collection-total-line">
-                <strong className="collection-total">{amount(summary.total, 2)}</strong>
-                {summary.missing.length > 0 && (
-                  <Chip tone="bad">{summary.missing.map(({ symbol }) => symbol).join("、")} 缺价</Chip>
-                )}
-              </div>
-              <p className="muted">
-                {incompleteCoverage
-                  ? "本批钱包覆盖不完整"
-                  : summary.missing.length
-                    ? "因存在未定价资产，完整总额暂不可计算"
-                    : "涵盖所选账号的全部钱包"}
-              </p>
-            </div>
-            <div>
-              <span className="muted">已估值小计（USD）</span>
-              <div className="collection-total-line">
-                <strong className="collection-total">{amount(summary.subtotal, 2)}</strong>
-              </div>
-              <p className="muted">仅统计已获取有效价格的持仓</p>
-            </div>
-          </div>
-        </section>
-        <section className="panel padded">
-          <div className="between">
-            <h2>采集状态与估值完整性</h2>
-            <strong className="collection-accent">
-              {indices.length === 1 ? accounts[indices[0]].name : "全部账号"}
-            </strong>
-          </div>
-          <div className="collection-status-list">
+      <HoldingsSummary
+        total={amount(summary.total, 2)}
+        subtotal={amount(summary.subtotal, 2)}
+        complete={summary.total !== null}
+        reason={
+          incompleteCoverage
+            ? "本批钱包覆盖不完整"
+            : summary.missing.length
+              ? "因存在未定价资产，完整总额暂不可计算"
+              : "涵盖所选账号的全部钱包"
+        }
+        status={
+          <>
             <div className="between collection-status-item">
               <div>
                 <span className="muted">采集状态</span>
@@ -706,181 +658,47 @@ function Holdings({
                 {summary.missing.length ? "缺价" : incompleteCoverage ? "待确认" : "完整"}
               </Chip>
             </div>
-          </div>
-        </section>
-      </div>
-      <div className="collection-holdings-grid collection-breakdown">
-        <section className="panel padded">
-          <div className="between">
-            <h2>资产分布</h2>
-            <div className="collection-switch" role="group" aria-label="资产分布维度">
-              <button
-                type="button"
-                aria-pressed={distribution === "wallet"}
-                onClick={() => onDistribution("wallet")}
-              >
-                钱包
-              </button>
-              <button
-                type="button"
-                aria-pressed={distribution === "category"}
-                onClick={() => onDistribution("category")}
-              >
-                类别
-              </button>
-            </div>
-          </div>
-          <p className="muted collection-chart-note">占比按已估值小计计算，缺价持仓不计入分母</p>
-          <div className="collection-chart">
-            <div
-              className="collection-ring"
-              style={{
-                background: stops.length ? "conic-gradient(" + stops.join(", ") + ")" : "var(--border)",
-              }}
-            >
-              <div>
-                <span className="muted">已估值</span>
-                <strong>{amount(summary.subtotal, 0)}</strong>
-              </div>
-            </div>
-            <ul className="collection-legend">
-              {groups.map((group, index) => (
-                <li key={group.key}>
-                  <span className="collection-legend-label">
-                    <span
-                      aria-hidden="true"
-                      style={{ background: group.subtotal ? chartColors[index] : "var(--border)" }}
-                    />
-                    {group.label}
-                  </span>
-                  {group.subtotal !== null && denominator > 0 ? (
-                    <span>{numberText((100 * group.subtotal) / denominator, 1)}%</span>
-                  ) : (
-                    <span className="muted">
-                      {group.missing.length ? "缺价" : group.unobserved ? "待确认" : "—"}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-        <section className="panel padded">
-          <div className="between">
-            <h2>{distribution === "wallet" ? "按钱包明细" : "按类别明细"}</h2>
-            <span className="muted">单位：USD</span>
-          </div>
-          <div className="collection-group-details">
-            {groups.map((group) => (
-              <div className="between collection-group-row" key={group.key}>
-                <div className="row">
-                  <strong>{group.label}</strong>
-                  {group.missing.length > 0 && <Chip tone="bad">{group.missing.length} 项缺价</Chip>}
-                </div>
-                {group.total === null ? (
-                  <div className="row collection-group-metrics">
-                    <div>
-                      <span className="muted">完整金额</span>
-                      <strong>—</strong>
-                    </div>
-                    <div>
-                      <span className="muted">已估值小计</span>
-                      <strong>{amount(group.subtotal, 2)}</strong>
-                    </div>
-                  </div>
-                ) : group.total === 0 ? (
-                  <Chip tone="good">已确认 {amount(0, 2)}</Chip>
-                ) : (
-                  <strong>{amount(group.total, 2)}</strong>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
-      <section className="panel collection-table-panel">
-        <div className="padded between collection-table-heading">
-          <h2>同批持仓明细</h2>
-          <span className="muted">共 {rows.length} 项</span>
-        </div>
-        <CollectionTable
-          title="同批持仓明细"
-          columns={["标的", "所属钱包", "数量", "估值（USD）", "状态 / 原因"]}
-          numeric={[2, 3, 4]}
-          empty={incompleteCoverage ? "本批暂无所选范围的持仓记录" : "本批已确认无持仓"}
-        >
-          {rows.map((row) => (
-            <tr key={row.index + row.wallet + row.symbol}>
-              <td>
-                <strong>{row.wallet === "trading" ? "净权益" : row.symbol}</strong>
-              </td>
-              <td>
-                <Chip>
-                  {accounts[row.index].name} {walletLabels[row.wallet]}
-                </Chip>
-              </td>
-              <td>
-                {amount(row.quantity)}
-                {row.symbol === "MU" ? " 股" : ""}
-              </td>
-              <td>
-                <strong>{amount(row.cents === null ? null : row.cents / 100, 2)}</strong>
-              </td>
-              <td>
-                <Chip tone={row.cents === null ? "bad" : "good"}>
-                  {row.cents === null ? "缺价" : "已估值"}
-                </Chip>
-              </td>
-            </tr>
-          ))}
-        </CollectionTable>
-      </section>
+          </>
+        }
+      />
+      <HoldingsDistribution
+        mode={distribution}
+        labels={{ wallet: "钱包", category: "类别" }}
+        onMode={onDistribution}
+        chartNote="占比按已估值小计计算，缺价持仓不计入分母"
+        chartAmount={amount(summary.subtotal, 0)}
+        groups={groups.map((group) => ({
+          key: group.key,
+          label: group.label,
+          total: group.total === null ? null : amount(group.total, 2),
+          subtotal: amount(group.subtotal, 2),
+          zero: group.total === 0 && amount(group.total, 2) !== MASKED_AMOUNT,
+          share: group.subtotal !== null && denominator > 0 ? String(group.subtotal / denominator) : null,
+          shareText:
+            group.subtotal !== null && denominator > 0
+              ? numberText((100 * group.subtotal) / denominator, 1) + "%"
+              : group.missing.length
+                ? "缺价"
+                : group.unobserved
+                  ? "待确认"
+                  : "—",
+          note: group.missing.length ? group.missing.length + " 项缺价" : undefined,
+        }))}
+      />
+      <HoldingsTable
+        empty={incompleteCoverage ? "本批暂无所选范围的持仓记录" : "本批已确认无持仓"}
+        rows={rows.map((row) => ({
+          key: [row.index, row.wallet, row.symbol].join("/"),
+          symbol: row.wallet === "trading" ? "净权益" : row.symbol,
+          account: accounts[row.index].name,
+          wallet: walletLabels[row.wallet],
+          quantity: amount(row.quantity) + (row.symbol === "MU" ? " 股" : ""),
+          value: amount(row.cents === null ? null : row.cents / 100, 2),
+          status: row.cents === null ? "缺价" : "已估值",
+          priced: row.cents !== null,
+        }))}
+      />
     </>
-  );
-}
-
-function CollectionTable({
-  title,
-  columns,
-  numeric,
-  empty,
-  children,
-}: {
-  title: string;
-  columns: string[];
-  numeric: number[];
-  empty: string;
-  children: ReactNode[];
-}) {
-  return (
-    <div className="table-scroll collection-table-scroll" tabIndex={0} role="region" aria-label={title}>
-      <table>
-        <thead>
-          <tr>
-            {columns.map((column, index) => (
-              <th
-                key={column}
-                scope="col"
-                className={numeric.includes(index) ? "collection-number" : undefined}
-              >
-                {column}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {children.length ? (
-            children
-          ) : (
-            <tr>
-              <td colSpan={columns.length} className="muted collection-table-empty">
-                {empty}
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

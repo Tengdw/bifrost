@@ -1,0 +1,303 @@
+.bf-accounts-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.bf-accounts-toolbar h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+}
+
+.bf-accounts-toolbar button,
+.bf-accounts-dialog button {
+  padding-inline: 16px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.bf-accounts-list {
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.bf-accounts-list-heading {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--bf-border);
+}
+
+.bf-accounts-list h2,
+.bf-accounts-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.bf-accounts-list-heading p {
+  margin: 4px 0 0;
+  color: var(--bf-muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.bf-accounts-scroll {
+  overflow: auto;
+}
+
+.bf-accounts-scroll:focus-visible {
+  outline-offset: -3px;
+}
+
+.bf-accounts-columns,
+.bf-accounts-row {
+  display: grid;
+  grid-template-columns:
+    minmax(88px, 18fr) minmax(58px, 13fr) minmax(72px, 15fr)
+    minmax(126px, 24fr) minmax(178px, 30fr);
+  align-items: center;
+  gap: 12px;
+  min-width: 652px;
+  padding-inline: 24px;
+}
+
+.bf-accounts-columns {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--bf-border);
+  color: var(--bf-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.bf-accounts-columns > :last-child {
+  text-align: right;
+}
+
+.bf-accounts-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bf-accounts-row {
+  min-height: 48px;
+  padding-block: 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.bf-accounts-row + .bf-accounts-row {
+  border-top: 1px solid var(--bf-border);
+}
+
+.bf-accounts-row:hover {
+  background: #f9fbff;
+}
+
+.bf-accounts-row .bf-ui-badge {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 14px;
+  background: #eeedf7;
+  color: var(--bf-muted);
+}
+
+.bf-accounts-row .bf-ui-badge[data-tone="positive"] {
+  background: #cef5f1;
+  color: var(--bf-positive);
+}
+
+.bf-accounts-alias {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.bf-accounts-alias input {
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
+.bf-accounts-alias input:is(:hover, :focus) {
+  box-shadow: inset 0 -1px var(--bf-primary);
+}
+
+.bf-accounts-alias small {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.bf-accounts-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+}
+
+.bf-accounts-row .bf-accounts-actions button {
+  min-height: 24px;
+  padding: 0;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 24px;
+  white-space: nowrap;
+}
+
+.bf-accounts-actions .bf-accounts-muted {
+  color: var(--bf-muted);
+}
+
+.bf-accounts-muted,
+.bf-accounts-empty,
+.bf-accounts-dialog p {
+  color: var(--bf-muted);
+}
+
+.bf-accounts-empty,
+.bf-accounts-feedback {
+  margin: 0;
+  padding: 16px 24px;
+}
+
+.bf-accounts-empty {
+  text-align: center;
+}
+
+.bf-accounts-feedback {
+  display: grid;
+  gap: 8px;
+}
+
+.bf-accounts-feedback > * {
+  margin: 0;
+}
+
+.bf-accounts-feedback button {
+  margin-inline-start: 12px;
+}
+
+.bf-accounts-dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 48px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 24px;
+  overflow: auto;
+  border: 1px solid var(--bf-border);
+  border-radius: 8px;
+  background: var(--bf-surface);
+  color: var(--bf-ink);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.bf-accounts-dialog::backdrop {
+  background: #1a1b2252;
+}
+
+.bf-accounts-dialog p {
+  margin: 8px 0 16px;
+}
+
+.bf-accounts-dialog [role="alert"] {
+  margin: 12px 0 0;
+  color: var(--bf-negative);
+}
+
+.bf-accounts-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.bf-accounts-fields p {
+  margin: 0;
+}
+
+.bf-accounts-fields label,
+.bf-accounts-provider-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.bf-accounts-fields :is(input:not(.ant-select input), select) {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--bf-control-border);
+  border-radius: 4px;
+  background: var(--bf-surface);
+  color: var(--bf-ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.bf-accounts-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+@media (max-width: 900px) {
+  .bf-accounts-columns,
+  .bf-accounts-row {
+    grid-template-columns:
+      minmax(93px, 18fr) minmax(65px, 13fr) minmax(79px, 15fr)
+      minmax(156px, 30fr) minmax(170px, 24fr);
+  }
+}
+
+@media (max-width: 599px) {
+  .bf-accounts-list-heading,
+  .bf-accounts-columns,
+  .bf-accounts-row,
+  .bf-accounts-feedback {
+    padding-inline: 16px;
+  }
+
+  .bf-accounts-row {
+    padding-block: 10px;
+  }
+
+  .bf-accounts-row .bf-accounts-actions button {
+    min-height: 36px;
+  }
+}
+
+@media (max-height: 650px) {
+  .bf-accounts-dialog {
+    padding-block: 16px;
+  }
+
+  .bf-accounts-dialog form > p {
+    margin-block: 4px 10px;
+  }
+
+  .bf-accounts-fields {
+    gap: 8px;
+  }
+
+  .bf-accounts-dialog-actions {
+    margin-top: 16px;
+  }
+}
