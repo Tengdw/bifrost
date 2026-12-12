@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { Dispatch, FormEvent, ReactNode, SetStateAction } from "react";
 import "./identity.css";
 import { LoginPanel } from "../../web/src/shared/ui/LoginPanel";
+import { LoginSecurityPanel } from "../../web/src/shared/ui/LoginSecurityPanel";
 
 type IdentityPage = "accounts" | "security" | "login";
 type Exchange = "币安" | "OKX";
@@ -282,108 +283,47 @@ interface SecurityProps {
   passkeys: Passkey[];
   session: Session | null;
   onAdd: () => void;
-  onRemove: (id: number) => void;
+  onRemove: (id: string) => void;
   onLogout: () => void;
 }
 
 function Security({ passkeys, session, onAdd, onRemove, onLogout }: SecurityProps) {
-  const [action, setAction] = useState<"add" | Passkey>();
+  const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState("");
-
-  function confirmAction(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (action === "add") {
-      onAdd();
-      setMessage("已添加演示 Passkey");
-    } else if (action) {
-      onRemove(action.id);
-      setMessage(`已移除「${action.name}」`);
-    }
-    setAction(undefined);
-  }
 
   return (
     <>
       <h1 className="identity-heading">登录安全</h1>
-      <section className="panel identity-list" aria-labelledby="identity-passkeys-title">
-        <div className="between identity-list-heading identity-passkeys-heading">
-          <div>
-            <h2 id="identity-passkeys-title">Passkey 管理</h2>
-            <p className="muted">使用硬件密钥或设备生物识别进行无密码登录。</p>
-          </div>
-          <button type="button" className="primary" onClick={() => setAction("add")}>
-            添加 Passkey
-          </button>
-        </div>
-        <div className="table-scroll" role="region" aria-label="Passkey 列表" tabIndex={0}>
-          <table className="identity-passkeys-table">
-            <thead>
-              <tr>
-                <th scope="col">设备名称</th>
-                <th scope="col">添加时间</th>
-                <th scope="col">最近使用</th>
-                <th scope="col">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {passkeys.map((passkey) => (
-                <tr key={passkey.id}>
-                  <td className="identity-item-name">{passkey.name}</td>
-                  <td className="muted identity-date">{passkey.addedOn}</td>
-                  <td className="muted identity-date">{passkey.lastUsedAt ?? "尚未使用"}</td>
-                  <td>
-                    <button type="button" className="link negative" onClick={() => setAction(passkey)}>
-                      移除
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {passkeys.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="muted identity-empty">
-                    暂无 Passkey
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <section className="panel padded identity-session" aria-labelledby="identity-session-title">
-        <div>
-          <h2 id="identity-session-title">当前会话</h2>
-          <dl className="identity-session-details">
-            <div>
-              <dt className="muted">登录方式</dt>
-              <dd>{session?.method ?? "—"}</dd>
-            </div>
-            <div>
-              <dt className="muted">登录时间</dt>
-              <dd className="identity-date">{session ? `北京时间 ${session.startedAt}` : "—"}</dd>
-            </div>
-            <div>
-              <dt className="muted">会话状态</dt>
-              <dd>
-                <Status active={session !== null}>{session ? "有效" : "已退出"}</Status>
-              </dd>
-            </div>
-          </dl>
-        </div>
-        <button type="button" onClick={onLogout}>
-          退出登录
-        </button>
-      </section>
-      {action && (
+      <LoginSecurityPanel
+        items={passkeys.map((item) => ({
+          id: String(item.id),
+          name: item.name,
+          addedOn: item.addedOn,
+          lastUsedAt: item.lastUsedAt ?? null,
+        }))}
+        sessionDetails={session ?? undefined}
+        onAdd={() => setAdding(true)}
+        onRemove={(id) => {
+          const passkey = passkeys.find((item) => String(item.id) === id);
+          if (!passkey) return false;
+          onRemove(id);
+          setMessage(`已移除「${passkey.name}」`);
+          return true;
+        }}
+        onLogout={onLogout}
+      />
+      {adding && (
         <ConfirmDialog
-          title={action === "add" ? "添加 Passkey" : "移除 Passkey"}
-          description={
-            action === "add"
-              ? "添加一个预设的演示设备，体验 Passkey 登录。"
-              : `移除「${action.name}」后，该设备将无法再用于 Passkey 登录。`
-          }
-          actionLabel={action === "add" ? "确认添加" : "确认移除"}
-          onCancel={() => setAction(undefined)}
-          onConfirm={confirmAction}
+          title="添加 Passkey"
+          description="添加一个预设的演示设备，体验 Passkey 登录。"
+          actionLabel="确认添加"
+          onCancel={() => setAdding(false)}
+          onConfirm={(event) => {
+            event.preventDefault();
+            onAdd();
+            setMessage("已添加演示 Passkey");
+            setAdding(false);
+          }}
         />
       )}
       <Notice message={message} setMessage={setMessage} />
@@ -453,7 +393,7 @@ export function Identity({ page, onReplay, accounts, setAccounts, onSession }: I
           passkeys={passkeys}
           session={session}
           onAdd={addPasskey}
-          onRemove={(id) => setPasskeys((previous) => previous.filter((entry) => entry.id !== id))}
+          onRemove={(id) => setPasskeys((previous) => previous.filter((entry) => String(entry.id) !== id))}
           onLogout={() => {
             setSession(null);
             onSession(false);
