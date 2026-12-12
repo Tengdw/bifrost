@@ -153,8 +153,10 @@ export interface AccountOption {
   providerName: string;
 }
 
+export type AccountSelection = string | string[];
+
 export interface DashboardSelection {
-  account: string;
+  account: AccountSelection;
   range: number;
   month: string;
 }
@@ -164,9 +166,10 @@ export const allAccounts = "all";
 const providerPrefix = "provider:";
 
 export function matchesAccount(
-  selection: string,
+  selection: AccountSelection,
   account: Pick<AccountOption, "id" | "provider">,
 ) {
+  if (Array.isArray(selection)) return selection.includes(account.id);
   return (
     selection === allAccounts ||
     selection === account.id ||
@@ -175,9 +178,10 @@ export function matchesAccount(
 }
 
 export function selectedAccountIds(
-  selection: string,
+  selection: AccountSelection,
   accounts: Pick<AccountOption, "id" | "provider">[] | null,
 ) {
+  if (Array.isArray(selection)) return selection;
   if (selection === allAccounts) return [];
   if (!selection.startsWith(providerPrefix)) return [selection];
   const ids = accounts

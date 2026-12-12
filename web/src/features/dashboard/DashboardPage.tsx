@@ -56,10 +56,9 @@ function data<T>(load: Load<T> | undefined) {
 }
 
 export function DashboardPage({
-  navigation,
   onUnauthorized,
 }: {
-  navigation: ReactNode;
+  navigation?: ReactNode;
   onUnauthorized: () => void;
 }) {
   const [latestDate, setLatestDate] = useState(shanghaiDate);
@@ -80,7 +79,7 @@ export function DashboardPage({
 
   const accountId = selection.account;
   const { range, month } = selection;
-  const dayKey = [accountId, latestDate, revision].join("/");
+  const dayKey = JSON.stringify([accountId, latestDate, revision]);
   const accountKey = String(revision);
   const performanceKey = [dayKey, range].join("/");
   const calendarKey = [dayKey, month].join("/");
@@ -257,7 +256,6 @@ export function DashboardPage({
 
   return (
     <Dashboard
-      navigation={navigation}
       notices={
         failed.length > 0 ? (
           <Alert

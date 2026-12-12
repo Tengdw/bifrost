@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Alert, Button, Modal, Select } from "antd";
+import type { ReactNode } from "react";
+import { useId, useRef, useState } from "react";
+import { Select } from "antd";
 import {
   bindAccount,
   rotateAccount,
@@ -9,12 +10,22 @@ import {
   okxRegions,
 } from "../../api/snapshots";
 import type { Account, AccountProvider, OkxRegion } from "../../api/snapshots";
+import {
+  AccountDialog,
+  AccountList,
+  AccountToolbar,
+} from "../../shared/ui/accounts/AccountViews";
+import { Button } from "../../shared/ui/components";
 import { scopeLabel } from "../../shared/accountScopes";
 
 const credentialLabels = {
   apiKey: "API Key",
   apiSecret: "API Secret",
   passphrase: "Passphrase",
+};
+const scopeSummaryLabels: Readonly<Record<string, string>> = {
+  usdm: "合约",
+  trading: "交易",
 };
 const regionLabels: Record<OkxRegion, string> = {
   global: "Global",
@@ -26,26 +37,38 @@ function failure(error: unknown) {
     ? "账号身份冲突：请核对新凭据是否属于同一交易所账号。"
     : "操作失败，请检查只读权限、连接和输入后重试。";
 }
+type AccountAction =
+  | { kind: "bind" }
+  | { kind: "rotate"; account: Account }
+  | { kind: "disable"; account: Account; focusAfter: HTMLInputElement | null };
+
 export function Accounts({
   items,
+  feedback,
   providers,
   onChange,
+  onUnauthorized,
   onReplay,
   expandedAccountId,
 }: {
-  items: Account[];
+  items?: Account[];
+  feedback?: ReactNode;
   providers: AccountProvider[];
-  onChange: () => void;
+  onChange: (account: Account) => void;
+  onUnauthorized: () => void;
   onReplay?: (account: Account, trigger: HTMLElement) => void;
   expandedAccountId?: string;
 }) {
-  const [target, setTarget] = useState<Account | null | undefined>(undefined);
+  const [action, setAction] = useState<AccountAction>();
   const [providerId, setProviderId] = useState<string>();
   const [region, setRegion] = useState<OkxRegion | "inherit">("global");
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [modal, confirmHolder] = Modal.useModal();
+  const providerSelectId = useId();
+  const submitting = useRef(false);
+  const renaming = useRef(new Set<string>());
+  const target = action && action.kind !== "bind" ? action.account : undefined;
   const provider = providers.find(
     (entry) => entry.provider === (target?.provider ?? providerId),
   );
@@ -54,193 +77,226 @@ export function Accounts({
     setFormError("");
     setProviderId(account?.provider ?? providers[0]?.provider);
     setRegion(account ? "inherit" : "global");
-    setTarget(account);
+    setAction(account ? { kind: "rotate", account } : { kind: "bind" });
+  }
+
+  function closeForm() {
+    if (!submitting.current) setAction(undefined);
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || target === undefined || !provider) return;
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const credentials = {
-      apiKey: String(data.get("apiKey")),
-      apiSecret: String(data.get("apiSecret")),
-      ...(provider.credentialFields.includes("passphrase")
-        ? { passphrase: String(data.get("passphrase")) }
-        : {}),
-      ...(provider.credentialFields.includes("region") && region !== "inherit"
-        ? { region }
-        : {}),
-    };
+    if (submitting.current || !action) return;
+    submitting.current = true;
     setBusy(true);
     setFormError("");
+    const form = event.currentTarget;
     try {
-      if (target) await rotateAccount(target.id, credentials);
-      else
-        await bindAccount({
-          ...credentials,
-          alias: String(data.get("alias")),
-          provider: provider.provider,
-        });
+      if (action.kind === "disable") {
+        const saved = await disableAccount(action.account.id);
+        setAction(undefined);
+        onChange(saved);
+        requestAnimationFrame(() => action.focusAfter?.focus());
+        return;
+      }
+      if (!provider) return;
+      const data = new FormData(form);
+      const credentials = {
+        apiKey: String(data.get("apiKey") ?? ""),
+        apiSecret: String(data.get("apiSecret") ?? ""),
+        ...(provider.credentialFields.includes("passphrase")
+          ? { passphrase: String(data.get("passphrase") ?? "") }
+          : {}),
+        ...(provider.credentialFields.includes("region") && region !== "inherit"
+          ? { region }
+          : {}),
+      };
+      const saved =
+        action.kind === "rotate"
+          ? await rotateAccount(action.account.id, credentials)
+          : await bindAccount({
+              ...credentials,
+              alias: String(data.get("alias") ?? ""),
+              provider: provider.provider,
+            });
       form.reset();
-      setTarget(undefined);
-      onChange();
-    } catch (e: unknown) {
-      setFormError(failure(e));
+      setAction(undefined);
+      onChange(saved);
+    } catch (error: unknown) {
+      if (error instanceof RequestError && error.status === 401)
+        onUnauthorized();
+      else setFormError(failure(error));
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
-  async function disable(account: Account) {
-    setBusy(true);
-    setError("");
-    try {
-      await disableAccount(account.id);
-      onChange();
-    } catch (e: unknown) {
-      setError(failure(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+
   async function rename(account: Account, input: HTMLInputElement) {
+    if (renaming.current.has(account.id)) return;
     const alias = input.value.trim();
     if (!alias || alias === account.alias) {
       input.value = account.alias;
       return;
     }
     input.value = alias;
+    input.readOnly = true;
+    renaming.current.add(account.id);
     setError("");
     try {
-      await renameAccount(account.id, alias);
-      onChange();
+      onChange(await renameAccount(account.id, alias));
     } catch (e: unknown) {
       if (input.value === alias) input.value = account.alias;
-      setError(failure(e));
+      if (e instanceof RequestError && e.status === 401) onUnauthorized();
+      else setError(failure(e));
+    } finally {
+      input.readOnly = false;
+      renaming.current.delete(account.id);
     }
   }
   return (
-    <section className="bf-panel" aria-labelledby="exchange-accounts-title">
-      <div className="bf-panel-heading">
-        <div>
-          <h2 id="exchange-accounts-title">交易所账号</h2>
-          {items.length > 0 && (
-            <p id="account-alias-help">修改别名后，按 Enter 或移开焦点保存。</p>
-          )}
-        </div>
-        <Button
-          type="primary"
-          disabled={providers.length === 0}
-          onClick={() => openForm(null)}
-        >
-          绑定只读账号
-        </Button>
-      </div>
-      {error && <Alert type="error" message={error} />}
-      {items.length === 0 ? (
-        <p className="bf-list-empty">暂无已绑定账号。</p>
-      ) : (
-        <ul className="bf-account-list">
-          {items.map((account) => (
-            <li key={account.id}>
-              <div className="bf-account-identity">
-                <input
-                  aria-label={"别名 " + account.alias}
-                  aria-describedby="account-alias-help"
-                  defaultValue={account.alias}
-                  key={account.alias}
-                  maxLength={80}
-                  onBlur={(event) => {
-                    if (event.currentTarget.value !== account.alias)
-                      void rename(account, event.currentTarget);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.currentTarget.value = account.alias;
-                      event.currentTarget.blur();
-                    }
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing)
-                      event.currentTarget.blur();
-                  }}
-                />
-                <span>{account.providerName}</span>
-                <span
-                  className="bf-status"
-                  data-state={account.disabledAt ? "disabled" : "succeeded"}
+    <>
+      <AccountToolbar
+        canBind={providers.length > 0}
+        onBind={() => openForm(null)}
+      />
+      <AccountList
+        description={
+          <>
+            仅用于只读资产采集，停用账号将保留历史快照与核对记录。
+            {items && items.length > 0 && (
+              <span id="account-alias-help">
+                修改别名后，按 Enter 或移开焦点保存。
+              </span>
+            )}
+          </>
+        }
+        feedback={
+          (feedback || error) && (
+            <>
+              {feedback}
+              {error && <p role="alert">{error}</p>}
+            </>
+          )
+        }
+        rows={items?.map((account) => ({
+          id: account.id,
+          exchange: account.providerName,
+          scopes: account.wallets
+            .map((scope) => scopeSummaryLabels[scope] ?? scopeLabel(scope))
+            .join("、"),
+          enabled: !account.disabledAt,
+          alias: (
+            <input
+              aria-label={"别名 " + account.alias}
+              aria-describedby="account-alias-help"
+              defaultValue={account.alias}
+              key={account.alias}
+              maxLength={80}
+              onBlur={(event) => {
+                if (event.currentTarget.value !== account.alias)
+                  void rename(account, event.currentTarget);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.currentTarget.value = account.alias;
+                  event.currentTarget.blur();
+                }
+                if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                  event.currentTarget.blur();
+              }}
+            />
+          ),
+          actions: (
+            <>
+              {onReplay && account.features.tradeReplay && (
+                <Button
+                  variant="link"
+                  aria-expanded={expandedAccountId === account.id}
+                  aria-controls={
+                    expandedAccountId === account.id
+                      ? "account-replay"
+                      : undefined
+                  }
+                  onClick={(event) => onReplay(account, event.currentTarget)}
                 >
-                  {account.disabledAt ? "已停用，历史保留" : "已启用"}
-                </span>
-              </div>
-              <div className="bf-actions">
-                {onReplay && account.features.tradeReplay && (
+                  持仓变动
+                </Button>
+              )}
+              {!account.disabledAt && (
+                <>
                   <Button
-                    aria-expanded={expandedAccountId === account.id}
-                    aria-controls={
-                      expandedAccountId === account.id
-                        ? "account-replay"
-                        : undefined
+                    variant="link"
+                    aria-label="轮换凭据（更换密钥）"
+                    disabled={
+                      busy ||
+                      !providers.some(
+                        ({ provider }) => provider === account.provider,
+                      )
                     }
-                    onClick={(event) => onReplay(account, event.currentTarget)}
+                    onClick={() => openForm(account)}
                   >
-                    持仓变动
+                    轮换凭据
                   </Button>
+                  <Button
+                    variant="link"
+                    className="bf-accounts-muted"
+                    disabled={busy}
+                    onClick={(event) => {
+                      setFormError("");
+                      setAction({
+                        kind: "disable",
+                        account,
+                        focusAfter:
+                          event.currentTarget
+                            .closest("li")
+                            ?.querySelector("input") ?? null,
+                      });
+                    }}
+                  >
+                    停用
+                  </Button>
+                </>
+              )}
+              {account.disabledAt &&
+                !(onReplay && account.features.tradeReplay) && (
+                  <span className="bf-accounts-muted">—</span>
                 )}
-                <Button
-                  disabled={
-                    busy ||
-                    !!account.disabledAt ||
-                    !providers.some(
-                      ({ provider }) => provider === account.provider,
-                    )
-                  }
-                  onClick={() => openForm(account)}
-                >
-                  更换密钥
-                </Button>
-                <Button
-                  type="text"
-                  danger
-                  disabled={busy || !!account.disabledAt}
-                  onClick={() =>
-                    modal.confirm({
-                      title: "停用 " + account.alias + "？",
-                      content: "停止后续刷新，历史仍可查。",
-                      okText: "停用",
-                      cancelText: "取消",
-                      okButtonProps: { danger: true },
-                      onOk: () => disable(account),
-                    })
-                  }
-                >
-                  停用
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {confirmHolder}
-      <Modal
-        className="bf-account-modal"
-        open={target !== undefined}
-        title={target ? "轮换 " + target.alias + " 的只读凭据" : "绑定只读账号"}
-        footer={null}
-        onCancel={() => {
-          if (!busy) setTarget(undefined);
-        }}
-        destroyOnHidden
-      >
-        <form onSubmit={submit} autoComplete="off" className="account-form">
-          <p>请输入{provider?.displayName}只读 API 凭据。保存后不回显凭据。</p>
-          {provider && provider.wallets.length > 0 && (
+            </>
+          ),
+        }))}
+      />
+      {action?.kind === "disable" ? (
+        <AccountDialog
+          title="停用账号"
+          description={`停用「${action.account.alias}」后将停止采集，历史快照与核对记录可以继续查看。`}
+          actionLabel="确认停用"
+          busy={busy}
+          error={formError}
+          onCancel={closeForm}
+          onSubmit={submit}
+        />
+      ) : action && provider ? (
+        <AccountDialog
+          title={
+            target ? "轮换 " + target.alias + " 的只读凭据" : "绑定只读账号"
+          }
+          description={`请输入${provider.displayName}只读 API 凭据。保存后不回显凭据。`}
+          actionLabel="验证并保存"
+          busy={busy}
+          error={formError}
+          onCancel={closeForm}
+          onSubmit={submit}
+        >
+          {provider.wallets.length > 0 && (
             <p>采集范围 {provider.wallets.map(scopeLabel).join("、")}</p>
           )}
-          {formError && <Alert type="error" showIcon message={formError} />}
           {!target && (
             <>
-              <label>
-                交易所
+              <div className="bf-accounts-provider-field">
+                <label htmlFor={providerSelectId}>交易所</label>
                 <Select
+                  id={providerSelectId}
                   aria-label="交易所"
                   value={providerId}
                   options={providers.map(({ provider, displayName }) => ({
@@ -248,13 +304,17 @@ export function Accounts({
                     label: displayName,
                   }))}
                   disabled={busy}
+                  virtual={false}
+                  getPopupContainer={(element) =>
+                    element.closest("dialog") ?? element
+                  }
                   onChange={(next) => {
                     setProviderId(next);
                     setRegion("global");
                     setFormError("");
                   }}
                 />
-              </label>
+              </div>
               <label>
                 账号别名
                 <input name="alias" required maxLength={80} disabled={busy} />
@@ -297,16 +357,8 @@ export function Accounts({
               </label>
             ),
           )}
-          <Button
-            type="primary"
-            htmlType="submit"
-            loading={busy}
-            disabled={!provider}
-          >
-            验证并保存
-          </Button>
-        </form>
-      </Modal>
-    </section>
+        </AccountDialog>
+      ) : null}
+    </>
   );
 }
