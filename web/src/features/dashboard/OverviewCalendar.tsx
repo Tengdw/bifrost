@@ -1,0 +1,341 @@
+import { useId, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
+import {
+  MASKED_AMOUNT,
+  maskDiagnostic,
+  useAmountsHidden,
+} from "../../shared/amountPrivacy";
+import { Button, Panel } from "../../shared/ui/components";
+import { numberClass, percent, useDashboardAmounts } from "./format";
+import { shiftDate, shiftMonth } from "./model";
+import type { Calendar, Daily } from "./model";
+import { OverviewDialog } from "./OverviewDialog";
+import { TodayStatus } from "./OverviewReadings";
+import { OverviewSegments } from "./OverviewSegments";
+import "./performance.css";
+
+const modes = ["金额", "百分比"] as const;
+const calendarSteps: Record<string, number> = {
+  ArrowLeft: -1,
+  ArrowRight: 1,
+  ArrowUp: -7,
+  ArrowDown: 7,
+};
+
+interface Props {
+  calendar: Calendar | null;
+  today?: Daily | null;
+  month: string;
+  minMonth: string;
+  latestDate: string;
+  selectedDay: string | null;
+  onMonth: (month: string) => void;
+  onDay: (date: string | null) => void;
+  dayNote: string;
+  dayDiagnostics: (day: Daily, inProgress: boolean) => string[];
+  notice?: ReactNode;
+}
+
+export function OverviewCalendar({
+  calendar,
+  today,
+  month,
+  minMonth,
+  latestDate,
+  selectedDay,
+  onMonth,
+  onDay,
+  dayNote,
+  dayDiagnostics,
+  notice,
+}: Props) {
+  const hidden = useAmountsHidden();
+  const { signedAmount, signedUsd } = useDashboardAmounts();
+  const [mode, setMode] = useState<(typeof modes)[number]>("金额");
+  const [focusedDay, setFocusedDay] = useState<string | null>(null);
+  const noteId = useId();
+  const headingId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const latestMonth = latestDate.slice(0, 7);
+  const [year, monthNumber] = month.split("-").map(Number);
+  const firstDate = month + "-01";
+  const weekdayOffset =
+    (new Date(firstDate + "T00:00:00Z").getUTCDay() + 6) % 7;
+  const lastDate = shiftDate(shiftMonth(month, 1) + "-01", -1);
+  const dayCount = Number(lastDate.slice(-2));
+  const cellCount = Math.ceil((weekdayOffset + dayCount) / 7) * 7;
+  const daysByDate = new Map(
+    calendar?.days
+      .filter(
+        ({ date }) =>
+          date >= firstDate && date <= lastDate && date <= latestDate,
+      )
+      .map((day) => [day.date, day]),
+  );
+  if (today && month === latestMonth && !daysByDate.has(latestDate)) {
+    daysByDate.set(latestDate, today);
+  }
+  const latestObservation = daysByDate.get(latestDate)?.observedAt;
+  const tabbableDay =
+    focusedDay && daysByDate.has(focusedDay)
+      ? focusedDay
+      : [...daysByDate.keys()].sort()[0];
+  const activeDay = selectedDay
+    ? ((selectedDay === latestDate ? today : null) ??
+      daysByDate.get(selectedDay))
+    : undefined;
+  const previous = selectedDay ? shiftDate(selectedDay, -1) : null;
+  const next = selectedDay ? shiftDate(selectedDay, 1) : null;
+  const canGoBack = previous !== null && previous >= minMonth + "-01";
+  const canGoForward = next !== null && next <= latestDate;
+  const showAmount = !hidden && mode === "金额";
+  const monthly = calendar?.recordedPnlSumUsd ?? null;
+
+  function moveDay(event: KeyboardEvent<HTMLButtonElement>, date: string) {
+    const step = calendarSteps[event.key];
+    if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    for (
+      let target = shiftDate(date, step);
+      target >= firstDate && target <= lastDate;
+      target = shiftDate(target, step)
+    ) {
+      if (!daysByDate.has(target)) continue;
+      grid.current
+        ?.querySelector<HTMLButtonElement>(`[data-date="${target}"]`)
+        ?.focus();
+      return;
+    }
+  }
+
+  function openAdjacent(date: string) {
+    const targetMonth = date.slice(0, 7);
+    if (targetMonth !== month) onMonth(targetMonth);
+    onDay(date);
+  }
+
+  function closeDetail() {
+    onDay(null);
+    const returnDate =
+      focusedDay && daysByDate.has(focusedDay)
+        ? focusedDay
+        : selectedDay && daysByDate.has(selectedDay)
+          ? selectedDay
+          : tabbableDay;
+    const returnDay = grid.current?.querySelector<HTMLButtonElement>(
+      `[data-date="${returnDate}"]:enabled`,
+    );
+    (returnDay ?? heading.current)?.focus();
+  }
+
+  return (
+    <Panel
+      as="article"
+      className="calendar overview-calendar"
+      aria-labelledby={headingId}
+    >
+      <div className="overview-calendar-head bf-overview-between">
+        <div className="overview-calendar-title">
+          <h2 id={headingId} ref={heading} tabIndex={-1}>
+            每日盈亏日历
+          </h2>
+          <div className="overview-month">
+            <button
+              type="button"
+              aria-label="上个月"
+              disabled={month <= minMonth}
+              onClick={() => onMonth(shiftMonth(month, -1))}
+            >
+              上月
+            </button>
+            <span aria-live="polite">
+              {year}年{monthNumber}月
+            </span>
+            <button
+              type="button"
+              aria-label="下个月"
+              disabled={month >= latestMonth}
+              onClick={() => onMonth(shiftMonth(month, 1))}
+            >
+              下月
+            </button>
+          </div>
+        </div>
+        <OverviewSegments
+          label="每日盈亏显示方式"
+          options={hidden ? ["百分比"] : modes}
+          value={hidden ? "百分比" : mode}
+          onChange={setMode}
+        />
+      </div>
+      {(!selectedDay || activeDay) && notice}
+      <div
+        className="overview-calendar-grid"
+        ref={grid}
+        role="group"
+        aria-label={`${year} 年 ${monthNumber} 月`}
+        aria-describedby={noteId}
+      >
+        {Array.from("一二三四五六日", (day) => (
+          <span className="overview-weekday" key={day}>
+            周{day}
+          </span>
+        ))}
+        {Array.from({ length: cellCount }, (_, index) => {
+          const dayNumber = index - weekdayOffset + 1;
+          if (dayNumber < 1 || dayNumber > dayCount) {
+            return (
+              <span
+                className="overview-day-blank"
+                key={index}
+                aria-hidden="true"
+              />
+            );
+          }
+          const date = `${month}-${String(dayNumber).padStart(2, "0")}`;
+          const day = daysByDate.get(date);
+          const value = (showAmount ? day?.pnlUsd : day?.returnRate) ?? null;
+          const text = showAmount ? signedAmount(value) : percent(value);
+          const inProgress = date === latestDate;
+          const reading =
+            value === null ? "无数据" : showAmount ? signedUsd(value) : text;
+          return (
+            <button
+              type="button"
+              className="overview-day"
+              key={date}
+              data-date={date}
+              aria-current={inProgress ? "date" : undefined}
+              disabled={!day}
+              tabIndex={date === tabbableDay ? 0 : -1}
+              onFocus={() => setFocusedDay(date)}
+              onKeyDown={(event) => moveDay(event, date)}
+              onClick={() => {
+                setFocusedDay(date);
+                onDay(date);
+              }}
+              aria-label={`${date} ${showAmount ? "每日盈亏" : "当日收益率"} ${reading}${inProgress ? " 进行中" : ""}`}
+            >
+              <span>{date.slice(5)}</span>
+              <strong
+                className={
+                  value === null ? "overview-muted" : numberClass(value)
+                }
+              >
+                {text}
+              </strong>
+            </button>
+          );
+        })}
+      </div>
+      <div className="overview-calendar-foot bf-overview-between">
+        <span id={noteId}>
+          按北京时间结算。使用方向键选择日期，按回车查看明细。
+        </span>
+        {latestObservation && (
+          <span>
+            今日
+            <TodayStatus observedAt={latestObservation} />
+          </span>
+        )}
+        {showAmount && (
+          <span>
+            已记录日合计{" "}
+            <strong className={numberClass(monthly)}>
+              {signedUsd(monthly)}
+            </strong>
+          </span>
+        )}
+      </div>
+      {selectedDay && (
+        <OverviewDialog
+          title={<span aria-live="polite">{selectedDay} · 每日明细</span>}
+          onClose={closeDetail}
+        >
+          <div
+            className="overview-day-navigation"
+            role="group"
+            aria-label="切换日期"
+          >
+            <Button
+              aria-disabled={!canGoBack}
+              onClick={() => canGoBack && openAdjacent(previous)}
+            >
+              前一天
+            </Button>
+            <Button
+              aria-disabled={!canGoForward}
+              onClick={() => canGoForward && openAdjacent(next)}
+            >
+              后一天
+            </Button>
+          </div>
+          {activeDay ? (
+            <OverviewDayReadings
+              daily={activeDay}
+              inProgress={selectedDay === latestDate}
+              note={dayNote}
+              diagnostics={dayDiagnostics(
+                activeDay,
+                selectedDay === latestDate,
+              )}
+            />
+          ) : (
+            (notice ?? <p className="overview-note">当日暂无明细</p>)
+          )}
+        </OverviewDialog>
+      )}
+    </Panel>
+  );
+}
+
+function OverviewDayReadings({
+  daily,
+  inProgress,
+  note,
+  diagnostics,
+}: {
+  daily: Daily;
+  inProgress: boolean;
+  note: string;
+  diagnostics: string[];
+}) {
+  const hidden = useAmountsHidden();
+  const { usd, signedAmount } = useDashboardAmounts();
+  const values = [
+    ["期初资产", usd(daily.openingUsd)],
+    ["净流入", signedAmount(daily.netFlowUsd)],
+    ["资产变化", signedAmount(daily.assetChangeUsd)],
+    ["当日盈亏", signedAmount(daily.pnlUsd), numberClass(daily.pnlUsd)],
+    ["当日收益率", percent(daily.returnRate), numberClass(daily.returnRate)],
+    [inProgress ? "截至采集时资产" : "期末资产", usd(daily.closingUsd)],
+  ];
+  return (
+    <>
+      {inProgress && (
+        <p className="overview-note">
+          <TodayStatus observedAt={daily.observedAt} />
+        </p>
+      )}
+      <p className="overview-note">{note}</p>
+      <dl className="overview-daily-detail">
+        {values.map(([label, text, tone]) => (
+          <div className="kv bf-overview-between" key={label}>
+            <dt>{label}</dt>
+            <dd>
+              <b className={text === MASKED_AMOUNT ? undefined : tone}>
+                {text}
+              </b>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {diagnostics.map((diagnostic) => (
+        <p key={diagnostic} className="overview-note">
+          {hidden ? maskDiagnostic(diagnostic) : diagnostic}
+        </p>
+      ))}
+    </>
+  );
+}
