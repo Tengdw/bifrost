@@ -356,6 +356,30 @@ try {
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
+  await choose.press("Enter");
+  await chooser.waitFor();
+  assert.equal(
+    await chooser.getByRole("checkbox", { name: "合成资金 · OKX" }).isChecked(),
+    true,
+  );
+  await chooser.getByRole("checkbox", { name: "合成资金 · OKX" }).uncheck();
+  await chooser.getByRole("checkbox", { name: "合成空仓 · 币安" }).check();
+  const adjusted = [accounts[0].id, accounts[2].id];
+  const adjustedHistory = Promise.all(
+    historyPaths.map((path) =>
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === path &&
+          url.searchParams.getAll("accountIds").join(",") === adjusted.join(",")
+        );
+      }),
+    ),
+  );
+  await chooser.getByRole("button", { name: "应用" }).press("Enter");
+  await adjustedHistory;
+  await chooser.waitFor({ state: "hidden" });
+
   const scope = page.getByRole("combobox", { name: "账户范围" });
   async function select(name) {
     await scope.press("Enter");

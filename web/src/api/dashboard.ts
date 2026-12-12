@@ -155,13 +155,21 @@ function latestQuery(ids: string[], batchId?: string) {
   return query;
 }
 
+function historyQuery(ids: string[], batchId?: string) {
+  if (batchId) return latestQuery(ids, batchId);
+  // 无法固定批次时，只有今日明细自动选批；区间和月历只读取已结束日。
+  const query = selection(ids);
+  query.set("basis", "day_close");
+  return query;
+}
+
 export function historyWindow(
   signal: AbortSignal,
   ids: string[],
   range: number,
   batchId?: string,
 ) {
-  const query = latestQuery(ids, batchId);
+  const query = historyQuery(ids, batchId);
   query.set("days", String(range));
   return get("performance?" + query, signal, window);
 }
@@ -172,7 +180,7 @@ export function historyCalendar(
   month: string,
   batchId?: string,
 ) {
-  const query = latestQuery(ids, batchId);
+  const query = historyQuery(ids, batchId);
   query.set("month", month);
   return get("calendar?" + query, signal, calendar);
 }

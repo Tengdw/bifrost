@@ -109,6 +109,7 @@ const oldRouteComplete = new Promise((resolve) => {
   completeOldRoute = resolve;
 });
 const requests = [];
+const refreshRequests = [];
 
 function json(response, body, status = 200) {
   response.writeHead(status, { "Content-Type": "application/json" });
@@ -133,6 +134,12 @@ const server = createServer(async (request, response) => {
         holdingQuotePreference: [],
         markets: { spot: {}, usdm: {} },
       });
+    case "/api/v1/refresh": {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      refreshRequests.push(JSON.parse(body));
+      return json(response, []);
+    }
     case "/api/v1/replay": {
       const id = url.searchParams.get("accountId");
       const btc = id === primary.id;
@@ -363,6 +370,39 @@ try {
   assert.equal(await back.count(), 0);
   console.log("最新采集的直接入口仍可查询");
 
+  const disabled = {
+    ...account("84", "停用账号", true),
+    disabledAt: "2026-11-15T06:45:00Z",
+  };
+  items = [primary, secondary, unsupported, disabled];
+  const collect = page.getByRole("button", { name: "立即采集" });
+  for (const id of [account("85", "缺失账号", true).id, ""]) {
+    await page.goto(entry(id));
+    await page.getByText("所选账号不可用，请重新选择。").waitFor();
+    assert.equal(await collect.isDisabled(), true);
+  }
+  await page.goto(entry(disabled.id));
+  await heading("停用账号 · 持仓变动").waitFor();
+  assert.equal(await collect.isDisabled(), true);
+  assert.deepEqual(refreshRequests, []);
+
+  await page.goto(entry(""));
+  await page.getByText("所选账号不可用，请重新选择。").waitFor();
+  await chooseAccount(secondary.alias);
+  await page.waitForURL(origin + "/latest?tab=replay");
+  await heading("备用账号 · 持仓变动").waitFor();
+  const wallet = page.getByRole("combobox", { name: "刷新钱包" });
+  await wallet.click();
+  await page.getByTitle("现货", { exact: true }).click();
+  await wallet.press("Escape");
+  await collect.click();
+  await page.getByText("本次选择没有可采集的钱包。").waitFor();
+  assert.deepEqual(refreshRequests, [
+    { accountIds: [secondary.id], wallets: ["spot"] },
+  ]);
+  console.log("无效及停用账号链接阻止采集，重新选择后仅采集所选账号和钱包");
+
+  items = [primary, secondary, unsupported];
   for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     await page.goto(origin + "/accounts");

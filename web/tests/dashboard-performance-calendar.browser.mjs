@@ -155,6 +155,50 @@ try {
     if (failedPaths.has(pathname)) {
       return route.fulfill({ status: 500, json: { code: "read_failed" } });
     }
+    if (searchParams.get("basis") === "day_close") {
+      const closedDays = dailyRows().filter((day) => day.date < today);
+      if (pathname === "/api/v1/performance") {
+        return route.fulfill({
+          json: {
+            from: days[0].date,
+            to: yesterday,
+            days: closedDays,
+            pnlUsd: "50",
+            netFlowUsd: null,
+            returnRate: "0.25",
+            coverage,
+          },
+        });
+      }
+      const month = searchParams.get("month");
+      const currentMonth = today.startsWith(month);
+      return route.fulfill({
+        json: {
+          month,
+          days: currentMonth
+            ? [
+                {
+                  date: today,
+                  observedAt: null,
+                  openingUsd: null,
+                  closingUsd: null,
+                  assetChangeUsd: null,
+                  netFlowUsd: null,
+                  pnlUsd: null,
+                  returnRate: null,
+                  returnMissingReason: "北京时间当天尚未结束",
+                  coverage: { quality: "unavailable", reasons: [] },
+                },
+              ]
+            : closedDays,
+          recordedPnlSumUsd: currentMonth ? null : "150.125",
+          recordedChangeSumUsd: currentMonth ? null : "150.125",
+          pnlDays: currentMonth ? 0 : 3,
+          changeDays: currentMonth ? 0 : 3,
+          coverage,
+        },
+      });
+    }
     switch (pathname) {
       case "/api/v1/capabilities":
         return route.fulfill({ json: { mode: "synthetic" } });
@@ -335,7 +379,12 @@ try {
   await page.keyboard.press("Escape");
   await gapButton.and(page.locator(":focus")).waitFor();
 
+  const pnlMetric = trend.getByRole("button", { name: "每日收益额" });
+  await pnlMetric.click();
   await page.getByRole("button", { name: "隐藏金额和数量" }).click();
+  await trend
+    .getByRole("button", { name: "每日收益率", pressed: true })
+    .press("Enter");
   await calendar
     .getByRole("button", { name: /^2026-10-31 当日收益率/ })
     .getByText("+24.98%")
@@ -353,6 +402,9 @@ try {
   await page.keyboard.press("Escape");
   await percentToday.and(page.locator(":focus")).waitFor();
   await page.getByRole("button", { name: "显示金额和数量" }).click();
+  await trend
+    .getByRole("button", { name: "每日收益额", pressed: true })
+    .waitFor();
   await todayButton.waitFor();
 
   failedPaths.add(todayPath);
@@ -406,6 +458,81 @@ try {
   );
   await capture(page, "formal-detail-390", false);
   await page.keyboard.press("Escape");
+
+  const overviewPath = "/api/v1/overview";
+  failedPaths.add(overviewPath);
+  failedPaths.add(todayPath);
+  scopeChanged = true;
+  const beforeOverviewFailure = requests.length;
+  await page.reload();
+  const overviewFailure = page
+    .getByRole("alert")
+    .filter({ hasText: "最新采集读取失败" });
+  await overviewFailure.waitFor();
+  await todayFailure.waitFor();
+  await stableChart.waitFor();
+  const fallbackReads = requests.slice(beforeOverviewFailure);
+  assert.deepEqual(
+    fallbackReads
+      .filter(
+        ({ searchParams }) =>
+          searchParams.get("basis") === "latest" &&
+          !searchParams.has("batchId"),
+      )
+      .map(({ pathname }) => pathname)
+      .filter((pathname) => pathname !== overviewPath),
+    [todayPath],
+    "Only one history endpoint may select today's batch when the overview fails",
+  );
+  await stableChart.press("End");
+  assert.match(await stableChart.getByRole("status").innerText(), /2026-10-31/);
+  await calendar.getByRole("button", { name: "上个月" }).click();
+  await yesterdayButton.press("Enter");
+  await dialog.getByText("$250.13", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await calendar.getByRole("button", { name: "下个月" }).click();
+  await calendar.getByText("已结束日合计").waitFor();
+
+  const beforeFallbackTodayRetry = requests.length;
+  failedPaths.delete(todayPath);
+  await todayFailure.getByRole("button", { name: "重新读取" }).click();
+  await todayButton.press("Enter");
+  await dialog.getByText("$301.38", { exact: true }).waitFor();
+  await dialog.getByText("+25.00", { exact: true }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await pnlMetric.click();
+  const fallbackChart = page.getByRole("group", {
+    name: "每日收益额，最近 30 天",
+  });
+  await fallbackChart.press("End");
+  assert.match(
+    await fallbackChart.getByRole("status").innerText(),
+    /2026-11-01.*\+25\.00.*进行中/,
+  );
+  await trend.getByText("+50.00 USD", { exact: true }).waitFor();
+  assert.deepEqual(
+    requests.slice(beforeFallbackTodayRetry).map(({ pathname }) => pathname),
+    [todayPath],
+  );
+  await overviewFailure.waitFor();
+
+  failedPaths.delete(overviewPath);
+  const beforeOverviewRetry = requests.length;
+  await overviewFailure.getByRole("button", { name: "重新读取" }).click();
+  await overviewFailure.waitFor({ state: "hidden" });
+  await todayButton.waitFor();
+  await fallbackChart.waitFor();
+  const recovered = requests
+    .slice(beforeOverviewRetry)
+    .filter(({ pathname }) =>
+      [performancePath, calendarPath, todayPath].includes(pathname),
+    );
+  assert.equal(recovered.length, 3);
+  for (const { searchParams } of recovered) {
+    assert.equal(searchParams.get("batchId"), batchId);
+    assert.equal(searchParams.get("basis"), "latest");
+  }
+  console.log("总览失败时仅一次自动选批，保留历史、同日读数及独立重试。");
 
   const preview = await browser.newPage({ offline: true });
   preview.setDefaultTimeout(8000);

@@ -25,6 +25,7 @@ const calendarSteps: Record<string, number> = {
 interface Props {
   calendar: Calendar | null;
   today?: Daily | null;
+  historicalSummary?: boolean;
   month: string;
   minMonth: string;
   latestDate: string;
@@ -39,6 +40,7 @@ interface Props {
 export function OverviewCalendar({
   calendar,
   today,
+  historicalSummary = false,
   month,
   minMonth,
   latestDate,
@@ -73,7 +75,11 @@ export function OverviewCalendar({
       )
       .map((day) => [day.date, day]),
   );
-  if (today && month === latestMonth && !daysByDate.has(latestDate)) {
+  if (
+    today &&
+    month === latestMonth &&
+    (historicalSummary || !daysByDate.has(latestDate))
+  ) {
     daysByDate.set(latestDate, today);
   }
   const latestObservation = daysByDate.get(latestDate)?.observedAt;
@@ -241,7 +247,9 @@ export function OverviewCalendar({
         )}
         {showAmount && (
           <span>
-            已记录日合计{" "}
+            {historicalSummary && month === latestMonth
+              ? "已结束日合计"
+              : "已记录日合计"}{" "}
             <strong className={numberClass(monthly)}>
               {signedUsd(monthly)}
             </strong>

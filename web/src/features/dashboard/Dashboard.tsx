@@ -47,6 +47,7 @@ interface Props {
   overviewMissing?: boolean;
   excludedAccountNames?: string[];
   today: Daily | null;
+  historicalSummaries?: boolean;
   performance: Performance | null;
   calendar: Calendar | null;
   minMonth: string;
@@ -66,6 +67,7 @@ export function Dashboard({
   overviewMissing = false,
   excludedAccountNames = [],
   today,
+  historicalSummaries = false,
   performance,
   calendar,
   minMonth,
@@ -144,6 +146,8 @@ export function Dashboard({
             </OverviewSummary>
             <OverviewTrend
               performance={performance}
+              historicalSummary={historicalSummaries}
+              today={today}
               range={range}
               latestDate={latestDate}
               onRange={(range) => onSelect({ ...selection, range })}
@@ -160,6 +164,7 @@ export function Dashboard({
         </div>
         <OverviewCalendar
           calendar={calendar}
+          historicalSummary={historicalSummaries}
           today={today}
           month={month}
           minMonth={minMonth}

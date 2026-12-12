@@ -110,17 +110,19 @@ export function DashboardPage({
   const { range, month } = selection;
   const dayKey = JSON.stringify([accountId, latestDate, revision]);
   const accountKey = String(revision);
-  const todayKey = [dayKey, todayRevision].join("/");
-  const performanceKey = [dayKey, range, performanceRevision].join("/");
-  const calendarKey = [dayKey, month, calendarRevision].join("/");
   const currentAccounts = current(accountResult, accountKey);
   const currentAccountLookup = current(accountLookup, accountKey);
   const currentOverview = current(overview, dayKey);
+  const accountList = data(currentAccounts);
+  const readyOverview = data(currentOverview);
+  const batchId = readyOverview?.batchId;
+  const historyKey = JSON.stringify([dayKey, batchId]);
+  const todayKey = [historyKey, todayRevision].join("/");
+  const performanceKey = [historyKey, range, performanceRevision].join("/");
+  const calendarKey = [historyKey, month, calendarRevision].join("/");
   const currentToday = current(today, todayKey);
   const currentPerformance = current(performance, performanceKey);
   const currentCalendar = current(calendar, calendarKey);
-  const accountList = data(currentAccounts);
-  const readyOverview = data(currentOverview);
   const excludedAccountIds = readyOverview?.excludedAccountIds ?? [];
   const coverageAccounts = new Map(
     [...(data(currentAccountLookup) ?? []), ...(accountList ?? [])]
@@ -139,7 +141,6 @@ export function DashboardPage({
     () => selectedAccountIds(accountId, accountList),
     [accountId, accountList],
   );
-  const batchId = readyOverview?.batchId;
   const overviewSettled =
     currentOverview?.state === "ready" ||
     currentOverview?.state === "error" ||
@@ -327,6 +328,7 @@ export function DashboardPage({
       }
       overviewMissing={currentOverview?.state === "ready" && !readyOverview}
       excludedAccountNames={excludedAccountIds.map(accountName)}
+      historicalSummaries={overviewSettled && !batchId}
       today={data(currentToday)}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}
