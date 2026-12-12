@@ -10,6 +10,7 @@ const preview = new URL(
   import.meta.url,
 );
 const screenshots = process.env.BIFROST_SECURITY_SCREENSHOTS;
+const syntheticService = process.argv.includes("--synthetic-service");
 const viewports = [
   { width: 1440, height: 1000 },
   { width: 1280, height: 960 },
@@ -57,8 +58,12 @@ const server = createServer(async (request, response) => {
     .writeHead(200, { "Content-Type": types[asset?.[1]] ?? "text/html" })
     .end(file);
 });
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const origin = `http://localhost:${server.address().port}`;
+if (!syntheticService) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+}
+const origin = server.listening
+  ? `http://localhost:${server.address().port}`
+  : undefined;
 
 const button = (scope, name) =>
   scope.getByRole("button", { name, exact: true });
@@ -198,8 +203,7 @@ async function checkReadStates(browser) {
   await unsupported.close();
 }
 
-async function checkPasskeyActions(browser) {
-  const page = await signedInPage(browser);
+async function attachVirtualAuthenticator(page) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -212,6 +216,11 @@ async function checkPasskeyActions(browser) {
       automaticPresenceSimulation: true,
     },
   });
+}
+
+async function checkPasskeyActions(browser) {
+  const page = await signedInPage(browser);
+  await attachVirtualAuthenticator(page);
 
   let items = [firstKey];
   const registrationOptions = {
@@ -448,13 +457,87 @@ async function checkSignedOutHistory(browser) {
   await page.close();
 }
 
-let browser;
-try {
-  browser = await chromium.launch({
-    executablePath:
-      process.env.CHROME_BIN ||
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  });
+async function checkSyntheticService(browser) {
+  const base = new URL(process.env.BIFROST_SMOKE_URL ?? "");
+  assert(
+    base.protocol === "http:" &&
+      ["localhost", "127.0.0.1"].includes(base.hostname),
+  );
+  assert.equal(base.href, base.origin + "/");
+  const passwordFile = process.env.BIFROST_SMOKE_PASSWORD_FILE;
+  assert.ok(
+    passwordFile,
+    "Set BIFROST_SMOKE_PASSWORD_FILE for the synthetic demo admin.",
+  );
+  const password = (await readFile(passwordFile, "utf8")).trim();
+
+  const page = await browser.newPage({ viewport: viewports.at(-1) });
+  page.setDefaultTimeout(8000);
+  await page.goto(base.origin + "/accounts");
+  await button(page, "使用账号密码").click();
+  await page.getByLabel("用户名", { exact: true }).fill("demo");
+  await page.getByLabel("密码", { exact: true }).fill(password);
+  await button(page, "登录").click();
+  const nav = page.getByRole("navigation", { name: "工作台导航" });
+  await nav.waitFor();
+  const capabilities = await page.request.get(
+    base.origin + "/api/v1/capabilities",
+  );
+  assert.equal((await capabilities.json()).mode, "synthetic");
+
+  await nav.getByRole("link", { name: "登录安全" }).click();
+  await page.getByText("尚未绑定 Passkey。").waitFor();
+  await attachVirtualAuthenticator(page);
+  const register = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(passkeysPath) &&
+      response.request().method() === "POST",
+  );
+  await button(page, "添加 Passkey").click();
+  assert.equal((await register).status(), 204);
+  const row = page.getByRole("row", { name: /尚未使用/ });
+  await row.waitFor();
+
+  await button(row, "移除").press("Enter");
+  const dialog = page.getByRole("dialog", { name: "移除 Passkey" });
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await row.waitFor();
+
+  await button(page, "退出登录").click();
+  const passkeyLogin = button(page, "使用 Passkey 登录");
+  await passkeyLogin.waitFor();
+  await page.goBack();
+  await page.waitForURL("**/accounts");
+  await passkeyLogin.waitFor();
+  assert.equal(await nav.count(), 0);
+  assert.equal(
+    (await page.request.get(base.origin + passkeysPath)).status(),
+    401,
+  );
+
+  await page.goForward();
+  await page.waitForURL("**/security");
+  await passkeyLogin.click();
+  const list = page.getByRole("region", { name: "Passkey 列表" });
+  await list
+    .getByRole("cell", { name: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/ })
+    .nth(1)
+    .waitFor();
+  assert.equal(await list.getByText("尚未使用").count(), 0);
+  await button(list, "移除").click();
+  await button(dialog, "确认移除").click();
+  await list.getByText("尚未绑定 Passkey。").waitFor();
+  await button(page, "退出登录").click();
+  await passkeyLogin.waitFor();
+  await page.close();
+  console.log(
+    "隔离 Go 服务和 PostgreSQL：虚拟认证器真实注册、退出后退、Passkey 登录、最近使用时间及删除通过。",
+  );
+}
+
+async function checkSyntheticResponses(browser) {
   await offlinePreview(browser);
   const entrypoint = await readFile(new URL("index.html", dist), "utf8");
   const bundle = entrypoint.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
@@ -484,7 +567,18 @@ try {
   console.log("虚拟认证器注册、异常反馈、取消与确认移除通过。");
   await checkSignedOutHistory(browser);
   console.log("退出后后退、刷新、直达和延迟响应隔离通过。");
+}
+
+let browser;
+try {
+  browser = await chromium.launch({
+    executablePath:
+      process.env.CHROME_BIN ||
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  });
+  if (syntheticService) await checkSyntheticService(browser);
+  else await checkSyntheticResponses(browser);
 } finally {
   await browser?.close();
-  await new Promise((resolve) => server.close(resolve));
+  if (server.listening) await new Promise((resolve) => server.close(resolve));
 }

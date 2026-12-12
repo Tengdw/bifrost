@@ -42,4 +42,15 @@ BIFROST_SECURITY_SCREENSHOTS=.bifrost/security-10/current node web/tests/login-s
 
 基线截图在 `.bifrost/security-10/baseline/`，验收截图在 `.bifrost/security-10/current/`，包括两端四档画面以及正式页加载、空列表、请求失败、浏览器能力、确认框、重新认证、冲突和退出后退。浏览器先在旧正式页复现缺少「最近使用」表头，实施后验收通过。两端构建、正式 ESLint、Prettier 和 16 项 Node 测试通过。
 
-认证协议使用浏览器虚拟认证器和符合契约的合成 HTTP 响应验收，运行所列命令无需 PostgreSQL。依赖独立 PostgreSQL 的 Go 服务 smoke 属于额外验证，本机未发现 PostgreSQL 服务端二进制，未在本票运行。
+### 合入后的正式 API 验收
+
+上面的脚本默认使用合成 HTTP 响应，覆盖异常与响应时序。另用独立临时 PostgreSQL 17、Go 的 `synthetic` 服务和新建的演示管理员重复认证主流程。Go 服务通过相同的正式 WebAuthn 接口验证虚拟认证器，实际完成注册、取消移除、注销后退、Passkey 登录、最近使用时间更新和确认移除。退出态直接读 Passkey 返回 401。
+
+具备本机 PostgreSQL 工具时，先用已有脚本在独立临时库启动合成服务。第二条命令的密码文件填写启动输出中的临时路径。
+
+```sh
+BIFROST_PORT=18080 BIFROST_PUBLIC_ORIGIN=http://localhost:18080 bash scripts/workspace-demo.sh
+BIFROST_SMOKE_URL=http://localhost:18080 BIFROST_SMOKE_PASSWORD_FILE=/path/to/demo-password node web/tests/login-security.browser.mjs --synthetic-service
+```
+
+本次使用本机已有 `postgres:17-alpine` 镜像和临时容器，证据见 `.bifrost/security-10/synthetic-auth.log`。合入后复跑共享导航、看板、显示精度、权益区间及七页离线浏览器检查。完整工作区 smoke 在持仓资金钱包 USDT 单元格 `100.00` 处超时，未运行到认证段，日志见 `.bifrost/security-10/synthetic-smoke.log`。登录页在集成基线 `fc9f65d` 上也复现 390px 卡片宽度为 316px、断言为 342px，见 `.bifrost/security-10/control-login.browser.log`。

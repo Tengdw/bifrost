@@ -139,12 +139,6 @@ function Notice({ message, setMessage }: { message: string; setMessage: (message
   );
 }
 
-function Status({ active, children }: { active: boolean; children: ReactNode }) {
-  return (
-    <span className={`badge identity-status ${active ? "identity-status-active" : "muted"}`}>{children}</span>
-  );
-}
-
 interface AccountsProps {
   accounts: Account[];
   setAccounts: Dispatch<SetStateAction<Account[]>>;
