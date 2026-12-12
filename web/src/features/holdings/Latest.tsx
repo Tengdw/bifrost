@@ -3,7 +3,6 @@ import { compareDecimal } from "../../shared/decimal";
 import { Positions } from "./Positions";
 import { useEffect, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
-import { followWorkspaceLink } from "../../workspaceNavigation";
 import { CollectionLayout, CollectionTable } from "./CollectionLayout";
 import {
   HoldingsSummary,
@@ -102,6 +101,7 @@ export function Latest({
   revision = 0,
   tab,
   tabs,
+  onTabClick,
   controls,
   replay,
   replayReturn,
@@ -109,10 +109,11 @@ export function Latest({
   accountNames = [],
   onBatchChange,
 }: {
-  accountIds?: string[];
+  accountIds?: string[] | null;
   revision?: number;
   tab: ComponentProps<typeof CollectionLayout>["activeTab"];
   tabs: ComponentProps<typeof CollectionLayout>["tabs"];
+  onTabClick: ComponentProps<typeof CollectionLayout>["onLinkClick"];
   controls?: ReactNode;
   replay?: ReactNode;
   replayReturn?: ReactNode;
@@ -128,10 +129,14 @@ export function Latest({
     assetClass?: string;
   }>({});
 
-  const accountKey = accountIds.join(",");
-  const queryKey = [accountKey, revision, attempt].join("/");
+  const accountKey = accountIds?.join(",") ?? null;
+  const queryKey = JSON.stringify([accountKey, revision, attempt]);
   const [responseKey, setResponseKey] = useState(queryKey);
   useEffect(() => {
+    if (accountIds === null) {
+      onBatchChange?.(null);
+      return;
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     setResponseKey(queryKey);
@@ -191,12 +196,18 @@ export function Latest({
       activeTab={tab}
       controls={controls}
       replayReturn={replayReturn}
-      onLinkClick={followWorkspaceLink}
+      onLinkClick={onTabClick}
     >
       {children}
     </CollectionLayout>
   );
   if (tab === "replay") return layout(replay);
+  if (accountIds === null)
+    return layout(
+      <Panel padded className="collection-state" aria-live="polite">
+        <p>请选择可用账号以读取同批持仓。</p>
+      </Panel>,
+    );
   if (current.kind !== "ready")
     return layout(
       <Panel padded className="collection-state" aria-live="polite">

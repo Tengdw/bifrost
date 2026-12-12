@@ -158,11 +158,26 @@ try {
     if (searchParams.get("basis") === "day_close") {
       const closedDays = dailyRows().filter((day) => day.date < today);
       if (pathname === "/api/v1/performance") {
+        const range = Number(searchParams.get("days"));
+        const dates = Array.from({ length: range }, (_, index) => {
+          const date = new Date(yesterday + "T00:00:00Z");
+          date.setUTCDate(date.getUTCDate() - range + index + 1);
+          return date.toISOString().slice(0, 10);
+        });
+        const missing = closedDays.find(
+          ({ closingUsd }) => closingUsd === null,
+        );
         return route.fulfill({
           json: {
-            from: days[0].date,
+            from: dates[0],
             to: yesterday,
-            days: closedDays,
+            days: dates.map(
+              (date) =>
+                closedDays.find((day) => day.date === date) ?? {
+                  ...missing,
+                  date,
+                },
+            ),
             pnlUsd: "50",
             netFlowUsd: null,
             returnRate: "0.25",
@@ -486,6 +501,10 @@ try {
   );
   await stableChart.press("End");
   assert.match(await stableChart.getByRole("status").innerText(), /2026-10-31/);
+  const fallbackSummary = trend.getByLabel("近 30 天收益摘要");
+  await fallbackSummary.getByText("+50.00 USD", { exact: true }).waitFor();
+  await fallbackSummary.getByText("+25.00%", { exact: true }).waitFor();
+  await trend.getByText("区间摘要 2026-10-02 — 2026-10-31").waitFor();
   await calendar.getByRole("button", { name: "上个月" }).click();
   await yesterdayButton.press("Enter");
   await dialog.getByText("$250.13", { exact: true }).waitFor();
@@ -493,13 +512,26 @@ try {
   await calendar.getByRole("button", { name: "下个月" }).click();
   await calendar.getByText("已结束日合计").waitFor();
 
+  const unavailableToday = calendar
+    .getByRole("button", { name: today + " 每日盈亏 无数据 进行中" })
+    .and(page.locator("button:enabled"));
+  await unavailableToday.press("Enter");
+  const todayDialog = page.getByRole("dialog", { name: today + " · 每日明细" });
+  const dialogFailure = todayDialog
+    .getByRole("alert")
+    .filter({ hasText: "今日明细读取失败" });
+  assert.doesNotMatch(await todayDialog.innerText(), /今日权益不完整/);
+  await dialogFailure.waitFor();
+  await capture(page, "formal-today-detail-error-390", false);
+
   const beforeFallbackTodayRetry = requests.length;
   failedPaths.delete(todayPath);
-  await todayFailure.getByRole("button", { name: "重新读取" }).click();
-  await todayButton.press("Enter");
-  await dialog.getByText("$301.38", { exact: true }).waitFor();
-  await dialog.getByText("+25.00", { exact: true }).first().waitFor();
+  await dialogFailure.getByRole("button", { name: "重新读取" }).click();
+  await todayDialog.getByText("$301.38", { exact: true }).waitFor();
+  await todayDialog.getByText("+25.00", { exact: true }).first().waitFor();
+  assert.equal(await dialogFailure.count(), 0);
   await page.keyboard.press("Escape");
+  await todayButton.and(page.locator(":focus")).waitFor();
   await pnlMetric.click();
   const fallbackChart = page.getByRole("group", {
     name: "每日收益额，最近 30 天",
@@ -509,12 +541,28 @@ try {
     await fallbackChart.getByRole("status").innerText(),
     /2026-11-01.*\+25\.00.*进行中/,
   );
-  await trend.getByText("+50.00 USD", { exact: true }).waitFor();
+  assert.doesNotMatch(await fallbackSummary.innerText(), /50\.00|25\.00%/);
+  assert.equal(
+    await fallbackSummary.getByText("—", { exact: true }).count(),
+    3,
+  );
+  await trend.getByText("2026-10-03 — 2026-11-01", { exact: true }).waitFor();
+  await trend.getByText("暂无含今日的区间汇总").waitFor();
+  await fallbackChart.press("Home");
+  assert.match(
+    await fallbackChart.getByRole("status").innerText(),
+    /2026-10-03/,
+  );
+  await calendar
+    .getByText("已结束日合计")
+    .getByText("—", { exact: true })
+    .waitFor();
   assert.deepEqual(
     requests.slice(beforeFallbackTodayRetry).map(({ pathname }) => pathname),
     [todayPath],
   );
   await overviewFailure.waitFor();
+  await checkWidths(page, "formal-fallback");
 
   failedPaths.delete(overviewPath);
   const beforeOverviewRetry = requests.length;
@@ -522,6 +570,8 @@ try {
   await overviewFailure.waitFor({ state: "hidden" });
   await todayButton.waitFor();
   await fallbackChart.waitFor();
+  assert.equal(await trend.getByText("暂无含今日的区间汇总").count(), 0);
+  await trend.getByText(scopeChange, { exact: true }).waitFor();
   const recovered = requests
     .slice(beforeOverviewRetry)
     .filter(({ pathname }) =>

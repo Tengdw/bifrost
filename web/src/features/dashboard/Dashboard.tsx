@@ -173,6 +173,7 @@ export function Dashboard({
           onMonth={(month) => onSelect({ ...selection, month })}
           onDay={setSelectedDay}
           notice={calendarNotice}
+          todayNotice={todayNotice}
           dayNote="金额均以美元计价。盈亏和收益率按权益快照估算，尚未扣除期间充提。"
           dayDiagnostics={(day, inProgress) => {
             const missing =

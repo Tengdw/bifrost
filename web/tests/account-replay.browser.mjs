@@ -376,21 +376,85 @@ try {
   };
   items = [primary, secondary, unsupported, disabled];
   const collect = page.getByRole("button", { name: "立即采集" });
+  const latestLink = page
+    .getByRole("navigation", { name: "工作台导航" })
+    .getByRole("link", { name: "最新采集" });
+  const tabs = page.getByRole("navigation", { name: "最新采集视图" });
+  const replayTab = tabs.getByRole("link", { name: "交易重放" });
+  const positionsTab = tabs.getByRole("link", { name: "合约仓位" });
+  const holdingsTab = tabs.getByRole("link", { name: "持仓明细" });
   for (const id of [account("85", "缺失账号", true).id, ""]) {
     await page.goto(entry(id));
     await page.getByText("所选账号不可用，请重新选择。").waitFor();
     assert.equal(await collect.isDisabled(), true);
+    await replayTab.click();
+    assert.equal(
+      await collect.isDisabled(),
+      true,
+      "重复点击交易重放应保留采集限制",
+    );
+    assert.equal(page.url(), entry(id));
+
+    assert.equal(await latestLink.getAttribute("aria-current"), "page");
+    await latestLink.click();
+    assert.equal(await collect.isDisabled(), true, "顶栏应保留采集限制");
+    assert.equal(new URL(page.url()).searchParams.get("accountId"), id);
+    await page.goBack();
+    await page.waitForURL(entry(id));
+    await page.getByText("所选账号不可用，请重新选择。").waitFor();
+
+    await positionsTab.click();
+    await holdingsTab.click();
+    assert.equal(await collect.isDisabled(), true);
+    await page.reload();
+    await holdingsTab.waitFor();
+    assert.equal(await collect.isDisabled(), true);
+    await page.goBack();
+    assert.equal(await positionsTab.getAttribute("aria-current"), "page");
+    assert.equal(await collect.isDisabled(), true);
+    await page.goForward();
+    assert.equal(await holdingsTab.getAttribute("aria-current"), "page");
+    assert.equal(await collect.isDisabled(), true);
+    await replayTab.click();
+    await page.getByText("所选账号不可用，请重新选择。").waitFor();
+    assert.equal(page.url(), entry(id));
   }
   await page.goto(entry(disabled.id));
   await heading("停用账号 · 持仓变动").waitFor();
   assert.equal(await collect.isDisabled(), true);
   assert.deepEqual(refreshRequests, []);
 
+  const portfolioReads = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (/^\/api\/v1\/(overview|holdings)$/.test(url.pathname)) {
+      portfolioReads.push(url);
+    }
+  });
   await page.goto(entry(""));
   await page.getByText("所选账号不可用，请重新选择。").waitFor();
+  assert.deepEqual(portfolioReads, [], "失效链接打开时不得读取持仓");
+  await Promise.all([
+    page.waitForResponse((response) =>
+      response.url().endsWith("/api/v1/accounts"),
+    ),
+    page.getByRole("button", { name: "重新读取", exact: true }).click(),
+  ]);
+  await page.getByText("所选账号不可用，请重新选择。").waitFor();
+  assert.deepEqual(portfolioReads, [], "重读失效链接只重新核对账号列表");
+  const scopedRead = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === "/api/v1/overview";
+  });
   await chooseAccount(secondary.alias);
+  assert.deepEqual(
+    new URL((await scopedRead).url()).searchParams.getAll("accountIds"),
+    [secondary.id],
+  );
   await page.waitForURL(origin + "/latest?tab=replay");
   await heading("备用账号 · 持仓变动").waitFor();
+  await latestLink.click();
+  await page.waitForURL(origin + "/latest");
   const wallet = page.getByRole("combobox", { name: "刷新钱包" });
   await wallet.click();
   await page.getByTitle("现货", { exact: true }).click();
@@ -401,6 +465,26 @@ try {
     { accountIds: [secondary.id], wallets: ["spot"] },
   ]);
   console.log("无效及停用账号链接阻止采集，重新选择后仅采集所选账号和钱包");
+
+  await page.goto(origin + "/accounts");
+  await shortcut(primary.alias).click();
+  await positionsTab.click();
+  await positionsTab.click();
+  await latestLink.click();
+  assert.equal(new URL(page.url()).searchParams.get("accountId"), primary.id);
+  await page.goBack();
+  assert.equal(await positionsTab.getAttribute("aria-current"), "page");
+  await page.goForward();
+  assert.equal(await holdingsTab.getAttribute("aria-current"), "page");
+  await page.reload();
+  await collect.and(page.locator("button:enabled")).waitFor();
+  await collect.click();
+  await page.getByText("本次选择没有可采集的钱包。").waitFor();
+  assert.deepEqual(refreshRequests.at(-1), { accountIds: [primary.id] });
+  await replayTab.click();
+  await heading("主账号 · 持仓变动").waitFor();
+  await back.click();
+  await requireFocus(shortcut(primary.alias));
 
   items = [primary, secondary, unsupported];
   for (const viewport of viewports) {

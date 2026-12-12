@@ -487,8 +487,9 @@ try {
   await capture(page, "formal-uncovered");
 
   const holdings = page.getByRole("link", { name: "持仓明细" });
+  const scopedHoldingsPath = origin + "/latest?accountId=" + binance;
   await holdings.click();
-  await page.waitForURL(origin + "/latest");
+  await page.waitForURL(scopedHoldingsPath);
   assert.equal(
     await holdings.evaluate((el) => el === document.activeElement),
     true,
@@ -501,7 +502,7 @@ try {
     true,
   );
   await page.goForward();
-  await page.waitForURL(origin + "/latest");
+  await page.waitForURL(scopedHoldingsPath);
   assert.equal(await submit.count(), 0);
   respondToReplay = (url, route) =>
     url.searchParams.has("asset")

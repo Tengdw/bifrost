@@ -8,6 +8,7 @@ import { chartColors } from "../../shared/ui/chartColors";
 import { Chart } from "./Chart";
 import type { ChartOption } from "./Chart";
 import { percent, useDashboardAmounts } from "./format";
+import { shiftDate } from "./model";
 import type { Daily, Performance } from "./model";
 import {
   missingDailyReturn,
@@ -76,16 +77,28 @@ export function OverviewTrend({
   ] as const;
   const metric = metrics[hidden ? metrics.length - 1 : metricIndex];
   const historyDays = performance?.days ?? [];
-  // 今日点复用单日读数，区间摘要仍使用 API 按已结束日计算的结果。
+  // 今日点和月历复用同一读数。补入今日后，已结束日的摘要不再适用。
+  const appendedToday =
+    historicalSummary && performance && dailyToday?.date === latestDate
+      ? dailyToday
+      : null;
+  const from = appendedToday
+    ? shiftDate(latestDate, 1 - range)
+    : performance?.from;
+  const to = appendedToday ? latestDate : performance?.to;
   const days =
-    historicalSummary && performance && dailyToday
+    appendedToday && from
       ? [
-          ...historyDays
-            .filter(({ date }) => date < latestDate)
-            .slice(1 - range),
-          dailyToday,
+          ...historyDays.filter(
+            ({ date }) => date >= from && date < latestDate,
+          ),
+          appendedToday,
         ]
       : historyDays;
+  const summary = appendedToday ? null : performance;
+  const pnl = summary?.pnlUsd ?? null;
+  const returnRate = summary?.returnRate ?? null;
+  const netFlow = summary?.netFlowUsd ?? null;
   const today = days.find((day) => day.date === latestDate);
   const values = days.map((day) => day[metric.field]);
   const pointLabels = days.map((day) => {
@@ -174,7 +187,7 @@ export function OverviewTrend({
       },
     ],
   };
-  const reason = performance?.coverage.reasons.at(-1);
+  const reason = summary?.coverage.reasons.at(-1);
 
   return (
     <section className="bf-overview-trend" aria-labelledby={headingId}>
@@ -223,38 +236,40 @@ export function OverviewTrend({
           >
             <OverviewReading
               label="区间盈亏"
-              value={performance.pnlUsd}
-              text={signedUsd(performance.pnlUsd)}
+              value={pnl}
+              text={signedUsd(pnl)}
             />
             <OverviewReading
               label="区间收益率"
-              value={performance.returnRate}
-              text={percent(performance.returnRate)}
+              value={returnRate}
+              text={percent(returnRate)}
             />
             <OverviewReading
               label="区间净流入"
-              value={performance.netFlowUsd}
-              text={signedUsd(performance.netFlowUsd)}
+              value={netFlow}
+              text={signedUsd(netFlow)}
             />
           </dl>
           {estimateNote && (
             <div className="overview-trend-foot bf-overview-between">
               {today && <TodayStatus observedAt={today.observedAt} />}
               <span>
-                {historicalSummary && "区间摘要 "}
-                {performance.from} — {performance.to}
+                {historicalSummary && !appendedToday && "区间摘要 "}
+                {from} — {to}
               </span>
             </div>
           )}
-          {reason ? (
+          {appendedToday ? (
+            <p className="overview-note">
+              总览批次不可用，暂无含今日的区间汇总。
+            </p>
+          ) : reason ? (
             <p className="overview-note">
               {hidden ? maskDiagnostic(reason) : reason}
             </p>
-          ) : performance.pnlUsd === null || performance.returnRate === null ? (
+          ) : pnl === null || returnRate === null ? (
             <p className="overview-note">
-              {performance.pnlUsd === null
-                ? "缺少可比的区间权益"
-                : "缺少可比的区间收益率基准"}
+              {pnl === null ? "缺少可比的区间权益" : "缺少可比的区间收益率基准"}
             </p>
           ) : null}
         </>

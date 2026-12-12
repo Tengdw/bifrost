@@ -35,6 +35,7 @@ interface Props {
   dayNote: string;
   dayDiagnostics: (day: Daily, inProgress: boolean) => string[];
   notice?: ReactNode;
+  todayNotice?: ReactNode;
 }
 
 export function OverviewCalendar({
@@ -50,6 +51,7 @@ export function OverviewCalendar({
   dayNote,
   dayDiagnostics,
   notice,
+  todayNotice,
 }: Props) {
   const hidden = useAmountsHidden();
   const { signedAmount, signedUsd } = useDashboardAmounts();
@@ -87,10 +89,14 @@ export function OverviewCalendar({
     focusedDay && daysByDate.has(focusedDay)
       ? focusedDay
       : [...daysByDate.keys()].sort()[0];
-  const activeDay = selectedDay
-    ? ((selectedDay === latestDate ? today : null) ??
-      daysByDate.get(selectedDay))
-    : undefined;
+  const selectedToday = selectedDay === latestDate;
+  // 已结束日月历中的今日占位只用于日期导航。
+  const calendarDay =
+    selectedDay && !(selectedToday && historicalSummary)
+      ? daysByDate.get(selectedDay)
+      : undefined;
+  const activeDay = (selectedToday ? today : null) ?? calendarDay;
+  const detailNotice = selectedToday ? todayNotice : null;
   const previous = selectedDay ? shiftDate(selectedDay, -1) : null;
   const next = selectedDay ? shiftDate(selectedDay, 1) : null;
   const canGoBack = previous !== null && previous >= minMonth + "-01";
@@ -279,17 +285,16 @@ export function OverviewCalendar({
               后一天
             </Button>
           </div>
+          {detailNotice}
           {activeDay ? (
             <OverviewDayReadings
               daily={activeDay}
-              inProgress={selectedDay === latestDate}
+              inProgress={selectedToday}
               note={dayNote}
-              diagnostics={dayDiagnostics(
-                activeDay,
-                selectedDay === latestDate,
-              )}
+              diagnostics={dayDiagnostics(activeDay, selectedToday)}
             />
           ) : (
+            !detailNotice &&
             (notice ?? <p className="overview-note">当日暂无明细</p>)
           )}
         </OverviewDialog>

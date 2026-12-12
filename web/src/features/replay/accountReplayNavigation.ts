@@ -37,7 +37,9 @@ export function followAccountReplayReturn(
   );
 }
 
-export function changeReplaySelection(href: string) {
+export function navigateAccountReplayWorkspace(href: string) {
   const accountReplayId = accountReplayOrigin();
   navigateWorkspace(href, accountReplayId ? { accountReplayId } : null);
 }
+
+export { navigateAccountReplayWorkspace as changeReplaySelection };

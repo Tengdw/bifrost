@@ -8,7 +8,8 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider } from "antd";
-import { Workspace } from "./features/holdings/Workspace";
+import { collectionHref, Workspace } from "./features/holdings/Workspace";
+import { navigateAccountReplayWorkspace } from "./features/replay/accountReplayNavigation";
 import { AccountsPage } from "./features/accounts/AccountsPage";
 import { Login, LoginSecurity } from "./features/auth/Auth";
 import { WorkspaceAmountFormats } from "./features/auth/WorkspaceAmountFormats";
@@ -137,14 +138,35 @@ function App() {
       </ConfigProvider>
     );
 
+  const collectionParams = new URL(location, window.location.href).searchParams;
+  const inCollection = current.href === "/latest";
+  const linkedAccountId =
+    inCollection && mode === "readonly"
+      ? collectionParams.get("accountId")
+      : null;
+  const collectionHome = collectionHref("holdings", linkedAccountId);
+  const navigation =
+    linkedAccountId === null
+      ? visiblePages
+      : visiblePages.map((page) =>
+          page.href === "/latest" ? { ...page, href: collectionHome } : page,
+        );
+
   return (
     <WorkspaceAmountFormats onUnauthorized={onUnauthorized}>
       <ConfigProvider theme={bifrostTheme}>
         <div className="bf-workspace-shell" ref={workspace}>
           <TopBar
-            items={visiblePages}
-            activeHref={current.href}
-            onLinkClick={followWorkspaceLink}
+            items={navigation}
+            activeHref={inCollection ? collectionHome : current.href}
+            onLinkClick={(event) =>
+              followWorkspaceLink(
+                event,
+                inCollection && event.currentTarget.pathname === "/latest"
+                  ? navigateAccountReplayWorkspace
+                  : undefined,
+              )
+            }
           />
           {current.href === "/" ? (
             <DashboardPage navigation={null} onUnauthorized={onUnauthorized} />
@@ -152,7 +174,8 @@ function App() {
             <main className="frame secondary-page collection-page">
               <Workspace
                 mode={mode}
-                location={location}
+                requestedTab={collectionParams.get("tab")}
+                linkedAccountId={linkedAccountId}
                 onUnauthorized={onUnauthorized}
               />
             </main>

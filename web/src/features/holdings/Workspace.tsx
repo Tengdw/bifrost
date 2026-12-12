@@ -19,10 +19,12 @@ import { Latest } from "./Latest";
 import { Replay } from "../replay/Replay";
 import {
   accountReplayOrigin,
-  changeReplaySelection,
+  navigateAccountReplayWorkspace,
   followAccountReplayReturn,
 } from "../replay/accountReplayNavigation";
+import { followWorkspaceLink } from "../../workspaceNavigation";
 import { AccountReplayLink } from "../../shared/ui/accounts/AccountViews";
+import type { CollectionTab } from "./CollectionLayout";
 import {
   collectionTabs,
   CollectionChip,
@@ -33,7 +35,14 @@ import { Panel } from "../../shared/ui/components";
 
 type CollectionMode = "readonly" | "synthetic" | "snapshot";
 
-function workspaceTabs(mode: CollectionMode) {
+export function collectionHref(tab: CollectionTab, accountId: string | null) {
+  const query = new URLSearchParams();
+  if (tab !== "holdings") query.set("tab", tab);
+  if (accountId !== null) query.set("accountId", accountId);
+  return query.size ? "/latest?" + query : "/latest";
+}
+
+function workspaceTabs(mode: CollectionMode, accountId: string | null) {
   return collectionTabs
     .filter(
       ({ page }) =>
@@ -43,7 +52,7 @@ function workspaceTabs(mode: CollectionMode) {
     )
     .map((tab) => ({
       ...tab,
-      href: tab.page === "holdings" ? "/latest" : "/latest?tab=" + tab.page,
+      href: collectionHref(tab.page, accountId),
     }));
 }
 
@@ -141,17 +150,17 @@ function enabledSelection(accounts: Account[], selected: string[]) {
 
 export function Workspace({
   mode,
-  location,
+  requestedTab,
+  linkedAccountId,
   onUnauthorized,
 }: {
   mode: CollectionMode;
-  location: string;
+  requestedTab: string | null;
+  linkedAccountId: string | null;
   onUnauthorized: () => void;
 }) {
   const managed = mode !== "snapshot";
-  const tabs = workspaceTabs(mode);
-  const params = new URL(location, window.location.href).searchParams;
-  const requestedTab = params.get("tab");
+  const tabs = workspaceTabs(mode, linkedAccountId);
   const tab =
     tabs.find(({ page }) => page === requestedTab)?.page ?? "holdings";
   const amountsHidden = useAmountsHidden();
@@ -161,11 +170,10 @@ export function Workspace({
   const [accountsReady, setAccountsReady] = useState(false);
   const [selection, setSelected] = useState<string[]>([]);
   const replayOrigin = tab === "replay" ? accountReplayOrigin() : undefined;
-  const replayAccountId = tab === "replay" ? params.get("accountId") : null;
-  const linkedAccount = items.find(({ id }) => id === replayAccountId);
-  const linkedAccountUnavailable = replayAccountId !== null && !linkedAccount;
+  const linkedAccount = items.find(({ id }) => id === linkedAccountId);
+  const linkedAccountUnavailable = linkedAccountId !== null && !linkedAccount;
   const selected =
-    replayAccountId === null
+    linkedAccountId === null
       ? selection
       : linkedAccount
         ? [linkedAccount.id]
@@ -201,9 +209,11 @@ export function Workspace({
     items.map((account) => [account.id, accountLabel(account)]),
   );
   const selectedStatuses = (rows: SyncStatus[]) =>
-    selected.length
-      ? rows.filter((row) => selected.includes(row.accountId))
-      : rows;
+    linkedAccountUnavailable
+      ? []
+      : selected.length
+        ? rows.filter((row) => selected.includes(row.accountId))
+        : rows;
   const selectedTrackedStatuses = selectedStatuses(statuses);
   const activeBatchIds = new Set(
     selectedTrackedStatuses
@@ -230,7 +240,8 @@ export function Workspace({
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
-    if (replayAccountId !== null) changeReplaySelection("/latest?tab=replay");
+    if (linkedAccountId !== null)
+      navigateAccountReplayWorkspace(collectionHref(tab, null));
     setLatestBatchId(null);
     if (!tasks.length) setStatuses([]);
     const scopes = new Set(
@@ -541,6 +552,9 @@ export function Workspace({
     <Latest
       tab={tab}
       tabs={tabs}
+      onTabClick={(event) =>
+        followWorkspaceLink(event, navigateAccountReplayWorkspace)
+      }
       controls={controls}
       replay={replay}
       replayReturn={
@@ -553,7 +567,7 @@ export function Workspace({
           </AccountReplayLink>
         )
       }
-      accountIds={selected}
+      accountIds={linkedAccountUnavailable ? null : selected}
       revision={version}
       accountNames={items}
       onBatchChange={setLatestBatchId}
