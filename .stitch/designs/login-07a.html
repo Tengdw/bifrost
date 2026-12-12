@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>登录工作区</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-background": "#1a1b22",
+            "secondary-container": "#87f1e9",
+            "surface-dim": "#dad9e3",
+            "outline": "#737784",
+            "on-primary-fixed": "#001946",
+            "background": "#fbf8ff",
+            "error-container": "#ffdad6",
+            "on-tertiary-fixed": "#281900",
+            "on-secondary-fixed": "#00201e",
+            "surface-bright": "#fbf8ff",
+            "surface": "#fbf8ff",
+            "on-secondary": "#ffffff",
+            "on-tertiary-fixed-variant": "#604100",
+            "tertiary": "#6d4a00",
+            "secondary-fixed": "#8af4ec",
+            "surface-tint": "#285aba",
+            "surface-container-low": "#f4f2fd",
+            "surface-container-highest": "#e3e1ec",
+            "on-tertiary-container": "#ffe5c2",
+            "error": "#ba1a1a",
+            "surface-container": "#eeedf7",
+            "primary-fixed-dim": "#b1c5ff",
+            "surface-container-high": "#e8e7f1",
+            "on-error": "#ffffff",
+            "inverse-on-surface": "#f1effa",
+            "on-primary-container": "#e2e8ff",
+            "on-primary": "#ffffff",
+            "on-primary-fixed-variant": "#00419e",
+            "inverse-primary": "#b1c5ff",
+            "on-secondary-container": "#006f69",
+            "secondary-fixed-dim": "#6cd8d0",
+            "on-surface-variant": "#434652",
+            "tertiary-container": "#8c6000",
+            "surface-container-lowest": "#ffffff",
+            "primary-container": "#3564c5",
+            "tertiary-fixed": "#ffdeae",
+            "primary": "#104bab",
+            "surface-variant": "#e3e1ec",
+            "on-secondary-fixed-variant": "#00504c",
+            "inverse-surface": "#2f3038",
+            "on-surface": "#1a1b22",
+            "on-error-container": "#93000a",
+            "on-tertiary": "#ffffff",
+            "primary-fixed": "#dae2ff",
+            "secondary": "#006a65",
+            "outline-variant": "#c3c6d4",
+            "tertiary-fixed-dim": "#fabc52"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "gutter": "1rem",
+            "margin": "1.5rem",
+            "space-xl": "2rem",
+            "space-md": "1rem",
+            "space-xs": "0.25rem",
+            "space-sm": "0.5rem",
+            "space-lg": "1.5rem"
+          },
+          "fontFamily": {
+            "body-sm": [
+              "Inter"
+            ],
+            "headline-sm": [
+              "Inter"
+            ],
+            "headline-md": [
+              "Inter"
+            ],
+            "label-lg": [
+              "Inter"
+            ],
+            "label-sm": [
+              "Inter"
+            ],
+            "headline-lg": [
+              "Inter"
+            ],
+            "body-lg": [
+              "Inter"
+            ],
+            "body-md": [
+              "Inter"
+            ],
+            "label-md": [
+              "Inter"
+            ]
+          },
+          "fontSize": {
+            "body-sm": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "400"
+              }
+            ],
+            "headline-sm": [
+              "16px",
+              {
+                "lineHeight": "24px",
+                "letterSpacing": "-0.01em",
+                "fontWeight": "600"
+              }
+            ],
+            "headline-md": [
+              "20px",
+              {
+                "lineHeight": "28px",
+                "letterSpacing": "-0.015em",
+                "fontWeight": "600"
+              }
+            ],
+            "label-lg": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "500"
+              }
+            ],
+            "label-sm": [
+              "11px",
+              {
+                "lineHeight": "14px",
+                "letterSpacing": "0.02em",
+                "fontWeight": "500"
+              }
+            ],
+            "headline-lg": [
+              "28px",
+              {
+                "lineHeight": "36px",
+                "letterSpacing": "-0.02em",
+                "fontWeight": "600"
+              }
+            ],
+            "body-lg": [
+              "15px",
+              {
+                "lineHeight": "22px",
+                "fontWeight": "400"
+              }
+            ],
+            "body-md": [
+              "14px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "400"
+              }
+            ],
+            "label-md": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "fontWeight": "500"
+              }
+            ]
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body class="bg-background text-on-surface min-h-screen flex items-center justify-center p-margin antialiased">
+<main class="w-full max-w-[420px] bg-surface-container-lowest border border-outline-variant rounded-xl p-space-xl">
+<header class="mb-space-lg">
+<h1 class="font-headline-md text-headline-md text-on-surface">登录工作区</h1>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-space-xs">只读资产账本工作区</p>
+</header>
+<div>
+<button class="w-full h-9 bg-primary-container hover:bg-primary text-on-primary font-label-lg text-label-lg rounded-lg transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary-container focus:ring-offset-2" type="button">
+        使用 Passkey 登录
+      </button>
+</div>
+<div class="relative flex items-center my-space-lg">
+<div class="flex-grow border-t border-outline-variant"></div>
+<span class="flex-shrink mx-space-sm font-label-md text-label-md text-on-surface-variant">或使用管理员账号与密码</span>
+<div class="flex-grow border-t border-outline-variant"></div>
+</div>
+<form action="#" class="space-y-space-md" method="post">
+<div>
+<label class="block font-label-md text-label-md text-on-surface mb-space-xs" for="admin-account">管理员账号</label>
+<input autocomplete="username" class="w-full h-9 px-3 bg-surface-container-lowest border border-outline-variant rounded-lg font-body-md text-body-md text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary-container focus:ring-0 transition-colors duration-150" id="admin-account" name="admin-account" placeholder="请输入管理员账号" type="text"/>
+</div>
+<div>
+<label class="block font-label-md text-label-md text-on-surface mb-space-xs" for="admin-password">密码</label>
+<input autocomplete="current-password" class="w-full h-9 px-3 bg-surface-container-lowest border border-outline-variant rounded-lg font-body-md text-body-md text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:border-primary-container focus:ring-0 transition-colors duration-150" id="admin-password" name="admin-password" placeholder="请输入密码" type="password"/>
+</div>
+<div class="pt-space-xs">
+<button class="w-full h-9 bg-surface-container-lowest hover:bg-surface-container-low text-on-surface border border-outline-variant font-label-lg text-label-lg rounded-lg transition-colors duration-150 focus:outline-none focus:border-primary-container" type="submit">
+          账号密码登录
+        </button>
+</div>
+</form>
+</main>
+</body></html>

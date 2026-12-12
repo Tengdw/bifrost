@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>最新采集</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#3564C5",
+            "primary-hover": "#285aba",
+            "surface": "#FFFFFF",
+            "background": "#F8F8F8",
+            "on-surface": "#171717",
+            "on-surface-variant": "#52525B",
+            "outline-variant": "#E4E4E7",
+            "profit": "#15803D",
+            "loss": "#DC2626"
+          },
+          fontFamily: {
+            sans: ["Inter", "Noto Sans SC", "sans-serif"],
+            mono: ["JetBrains Mono", "monospace"]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="bg-[#F8F8F8] text-[#171717] font-sans text-sm antialiased min-h-screen flex flex-col">
+<!-- 1. 顶部横向导航栏 -->
+<header class="bg-white border-b border-[#E4E4E7] top-0 sticky z-30">
+<div class="flex items-center w-full max-w-[1360px] mx-auto px-8 h-14 justify-start">
+<nav aria-label="主导航" class="flex items-center gap-8 h-full">
+<a class="text-sm font-medium text-[#52525B] hover:text-[#3564C5] transition-colors h-full flex items-center border-b-2 border-transparent" href="#">资产分析</a>
+<a aria-current="page" class="text-sm font-semibold text-[#3564C5] border-b-2 border-[#3564C5] h-full flex items-center" href="#">最新采集</a>
+<a class="text-sm font-medium text-[#52525B] hover:text-[#3564C5] transition-colors h-full flex items-center border-b-2 border-transparent" href="#">账号管理</a>
+<a class="text-sm font-medium text-[#52525B] hover:text-[#3564C5] transition-colors h-full flex items-center border-b-2 border-transparent" href="#">登录安全</a>
+</nav>
+</div>
+</header>
+<!-- 主内容区 -->
+<main class="w-full max-w-[1360px] mx-auto px-8 py-8 flex-1 space-y-6">
+<!-- 2. 页面标题区 -->
+<section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+<div>
+<h1 class="text-2xl font-semibold text-[#171717] tracking-tight">最新采集</h1>
+<p class="text-xs text-[#52525B] mt-1.5 flex items-center gap-1.5">
+<span>观察时间：北京时间 2026-12-11 10:15</span>
+</p>
+</div>
+</section>
+<!-- 3. 采集范围控制栏 -->
+<section class="bg-white border border-[#E4E4E7] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-4">
+<!-- 账号范围 多选控件 -->
+<div class="flex items-center gap-2.5">
+<label class="text-xs font-medium text-[#52525B] whitespace-nowrap" for="account-scope">账号范围</label>
+<div class="relative">
+<button class="flex items-center justify-between gap-3 bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-lg px-3.5 py-2 text-xs text-[#171717] min-w-[180px] transition-colors" id="account-scope" type="button">
+<span>示例账号A (已选1)</span>
+</button>
+</div>
+</div>
+<!-- 刷新钱包 多选控件 -->
+<div class="flex items-center gap-2.5">
+<label class="text-xs font-medium text-[#52525B] whitespace-nowrap" for="wallet-refresh">刷新钱包</label>
+<div class="relative">
+<button class="flex items-center justify-between gap-3 bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-lg px-3.5 py-2 text-xs text-[#171717] min-w-[220px] transition-colors" id="wallet-refresh" type="button">
+<span>现货、资金、赚币、合约</span>
+</button>
+</div>
+</div>
+</div>
+<!-- 操作按钮组 -->
+<div class="flex items-center gap-3">
+<button class="bg-white border border-[#E4E4E7] hover:border-[#3564C5] text-[#171717] hover:text-[#3564C5] font-medium text-xs px-4 py-2 rounded-lg transition-colors active:scale-[0.98] flex items-center gap-1.5" type="button">
+<span>重新读取</span>
+</button>
+<button class="bg-[#3564C5] hover:bg-[#285aba] text-white font-medium text-xs px-5 py-2 rounded-lg transition-colors active:scale-[0.98] flex items-center gap-1.5" type="button">
+<span>立即采集</span>
+</button>
+</div>
+</section>
+<!-- 4. 工作区标签导航 -->
+<div aria-label="工作区视图" class="border-b border-[#E4E4E7] flex items-center gap-2" role="tablist">
+<button aria-selected="false" class="workspace-tab px-4 py-2.5 text-sm font-medium border-b-2 rounded-t-lg transition-colors text-[#52525B] hover:text-[#3564C5] border-transparent" data-tab="holdings" role="tab" type="button">
+        持仓明细
+      </button>
+<button aria-selected="true" class="workspace-tab px-4 py-2.5 text-sm font-semibold border-b-2 rounded-t-lg transition-colors text-[#3564C5] border-[#3564C5] bg-[#3564C5]/5" data-tab="contracts" role="tab" type="button">
+        合约仓位
+      </button>
+<button aria-selected="false" class="workspace-tab px-4 py-2.5 text-sm font-medium text-[#52525B] hover:text-[#3564C5] border-b-2 border-transparent rounded-t-lg transition-colors" data-tab="replay" role="tab" type="button">
+        交易重放
+      </button>
+</div>
+<!-- 工作区：合约仓位 -->
+<section class="bg-white border border-[#E4E4E7] rounded-xl overflow-hidden" id="tab-contracts">
+<div class="px-6 py-5 border-b border-[#E4E4E7] flex flex-wrap items-baseline justify-between gap-4">
+<div class="flex flex-wrap items-baseline gap-3">
+<h2 class="text-base font-semibold text-[#171717]">合约仓位</h2>
+<p class="text-xs text-[#52525B]">仓位名义价值单列，不计入组合权益。</p>
+</div>
+<span class="text-xs text-[#52525B]">共 2 项</span>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-[#F8F8F8] border-b border-[#E4E4E7] text-xs font-medium text-[#52525B]">
+<th class="py-3.5 px-6 whitespace-nowrap">账号</th>
+<th class="py-3.5 px-6 whitespace-nowrap">合约</th>
+<th class="py-3.5 px-6 whitespace-nowrap">方向</th>
+<th class="py-3.5 px-6 whitespace-nowrap">账户模式</th>
+<th class="py-3.5 px-6 whitespace-nowrap">保证金模式</th>
+<th class="py-3.5 px-6 text-right whitespace-nowrap">数量</th>
+<th class="py-3.5 px-6 whitespace-nowrap">保证金币</th>
+<th class="py-3.5 px-6 text-right whitespace-nowrap">未实现盈亏</th>
+<th class="py-3.5 px-6 text-right whitespace-nowrap">名义价值</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-[#E4E4E7] text-sm">
+<tr class="hover:bg-[#F8F8F8]/60 transition-colors h-14">
+<td class="py-3.5 px-6 text-[#171717] whitespace-nowrap">示例账号A</td>
+<td class="py-3.5 px-6 font-semibold text-[#171717] whitespace-nowrap">BTCUSDT</td>
+<td class="py-3.5 px-6 whitespace-nowrap">
+<span class="text-xs font-medium text-[#15803D] bg-[#15803D]/10 px-2.5 py-1 rounded-full">多</span>
+</td>
+<td class="py-3.5 px-6 text-[#52525B] whitespace-nowrap">双向持仓</td>
+<td class="py-3.5 px-6 text-[#52525B] whitespace-nowrap">逐仓</td>
+<td class="py-3.5 px-6 text-right font-mono text-[#171717] tabular-nums whitespace-nowrap">0.010 BTC</td>
+<td class="py-3.5 px-6 text-[#52525B] whitespace-nowrap">USDT</td>
+<td class="py-3.5 px-6 text-right font-mono text-[#15803D] font-semibold tabular-nums whitespace-nowrap">+2.00 USDT</td>
+<td class="py-3.5 px-6 text-right font-mono text-[#171717] tabular-nums whitespace-nowrap">600.00 USDT</td>
+</tr>
+<tr class="hover:bg-[#F8F8F8]/60 transition-colors h-14">
+<td class="py-3.5 px-6 text-[#171717] whitespace-nowrap">示例账号A</td>
+<td class="py-3.5 px-6 font-semibold text-[#171717] whitespace-nowrap">ETHUSDT</td>
+<td class="py-3.5 px-6 whitespace-nowrap">
+<span class="text-xs font-medium text-[#DC2626] bg-[#DC2626]/10 px-2.5 py-1 rounded-full">空</span>
+</td>
+<td class="py-3.5 px-6 text-[#52525B] whitespace-nowrap">双向持仓</td>
+<td class="py-3.5 px-6 text-[#52525B] whitespace-nowrap">全仓</td>
+<td class="py-3.5 px-6 text-right font-mono text-[#171717] tabular-nums whitespace-nowrap">0.100 ETH</td>
+<td class="py-3.5 px-6 text-[#52525B] whitespace-nowrap">USDT</td>
+<td class="py-3.5 px-6 text-right font-mono text-[#DC2626] font-semibold tabular-nums whitespace-nowrap">-1.00 USDT</td>
+<td class="py-3.5 px-6 text-right font-mono text-[#171717] tabular-nums whitespace-nowrap">200.00 USDT</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<!-- 占位工作区：持仓明细 -->
+<div class="hidden bg-white border border-[#E4E4E7] rounded-xl p-12 text-center" id="tab-holdings">
+<p class="text-sm text-[#52525B]">持仓明细：请切换至持仓明细视图</p>
+</div>
+<!-- 占位工作区：交易重放 -->
+<div class="hidden bg-white border border-[#E4E4E7] rounded-xl p-12 text-center" id="tab-replay">
+<p class="text-sm text-[#52525B]">交易重放：请选择批次查看账目重放记录</p>
+</div>
+</main>
+<script>
+    // 工作区标签切换
+    const workspaceTabs = document.querySelectorAll('.workspace-tab');
+    const tabPanels = {
+      holdings: document.getElementById('tab-holdings'),
+      contracts: document.getElementById('tab-contracts'),
+      replay: document.getElementById('tab-replay')
+    };
+
+    workspaceTabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.tab;
+        workspaceTabs.forEach(t => {
+          const isActive = t.dataset.tab === target;
+          t.setAttribute('aria-selected', isActive);
+          if (isActive) {
+            t.classList.add('text-[#3564C5]', 'border-[#3564C5]', 'bg-[#3564C5]/5', 'font-semibold');
+            t.classList.remove('text-[#52525B]', 'border-transparent', 'font-medium');
+          } else {
+            t.classList.remove('text-[#3564C5]', 'border-[#3564C5]', 'bg-[#3564C5]/5', 'font-semibold');
+            t.classList.add('text-[#52525B]', 'border-transparent', 'font-medium');
+          }
+        });
+        Object.keys(tabPanels).forEach(key => {
+          if (tabPanels[key]) {
+            tabPanels[key].classList.toggle('hidden', key !== target);
+          }
+        });
+      });
+    });
+  </script>
+</body></html>

@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>最新采集</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#3564C5",
+            "primary-hover": "#2852A8",
+            "background": "#F8F8F8",
+            "surface": "#FFFFFF",
+            "surface-subtle": "#FAFAFA",
+            "border-subtle": "#E4E4E7",
+            "text-main": "#171717",
+            "text-muted": "#71717A",
+            "profit": "#15803D",
+            "loss": "#DC2626"
+          },
+          fontFamily: {
+            sans: ["Inter", "Noto Sans SC", "sans-serif"],
+            mono: ["JetBrains Mono", "monospace"]
+          }
+        }
+      }
+    }
+  </script>
+<style>
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="bg-[#F8F8F8] text-[#171717] font-sans text-sm antialiased min-h-screen flex flex-col">
+<!-- 1. 顶部纯文字横向导航栏 -->
+<header class="bg-white border-b border-[#E4E4E7] top-0 sticky z-30">
+<div class="flex items-center w-full max-w-[1360px] mx-auto px-8 h-14 justify-start">
+<nav aria-label="主导航" class="flex items-center gap-8 h-full">
+<a class="text-sm font-medium text-[#71717A] hover:text-[#171717] transition-colors duration-150 h-full flex items-center border-b-2 border-transparent" href="#">资产分析</a>
+<a aria-current="page" class="text-sm font-semibold text-[#3564C5] border-b-2 border-[#3564C5] h-full flex items-center transition-colors duration-150" href="#">最新采集</a>
+<a class="text-sm font-medium text-[#71717A] hover:text-[#171717] transition-colors duration-150 h-full flex items-center border-b-2 border-transparent" href="#">账号管理</a>
+<a class="text-sm font-medium text-[#71717A] hover:text-[#171717] transition-colors duration-150 h-full flex items-center border-b-2 border-transparent" href="#">登录安全</a>
+</nav>
+</div>
+</header>
+<!-- 主内容区 -->
+<main class="w-full max-w-[1360px] mx-auto px-8 py-8 flex-1 space-y-6">
+<!-- 2. 页面标题区 -->
+<section class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+<div>
+<h1 class="text-2xl font-semibold text-[#171717] tracking-tight">最新采集</h1>
+<p class="text-xs text-[#71717A] mt-1.5 flex items-center gap-1.5">
+<span>观察时间：北京时间 2026-12-11 10:15</span>
+</p>
+</div>
+</section>
+<!-- 3. 采集范围控制栏 -->
+<section class="bg-white border border-[#E4E4E7] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+<div class="flex flex-wrap items-center gap-4">
+<!-- 账号范围 多选控件 -->
+<div class="flex items-center gap-2.5">
+<label class="text-xs font-medium text-[#71717A] whitespace-nowrap" for="account-scope">账号范围</label>
+<div class="relative">
+<button class="flex items-center justify-between gap-3 bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-md px-3.5 py-2 text-sm text-[#171717] min-w-[180px] transition-colors" id="account-scope" type="button">
+<span>示例账号A (已选1)</span>
+</button>
+</div>
+</div>
+<!-- 刷新钱包 多选控件 -->
+<div class="flex items-center gap-2.5">
+<label class="text-xs font-medium text-[#71717A] whitespace-nowrap" for="wallet-refresh">刷新钱包</label>
+<div class="relative">
+<button class="flex items-center justify-between gap-3 bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-md px-3.5 py-2 text-sm text-[#171717] min-w-[220px] transition-colors" id="wallet-refresh" type="button">
+<span>现货、资金、赚币、合约</span>
+</button>
+</div>
+</div>
+</div>
+<!-- 操作按钮组 -->
+<div class="flex items-center gap-3">
+<button class="bg-white border border-[#E4E4E7] hover:border-[#3564C5] text-[#171717] hover:text-[#3564C5] font-medium text-sm px-4 py-2 rounded-md transition-colors active:scale-[0.98] flex items-center gap-1.5" type="button">
+<span>重新读取</span>
+</button>
+<button class="bg-[#3564C5] hover:bg-[#2852A8] text-white font-medium text-sm px-5 py-2 rounded-md transition-colors active:scale-[0.98] flex items-center gap-1.5" type="button">
+<span>立即采集</span>
+</button>
+</div>
+</section>
+<!-- 4. 工作区标签导航 -->
+<div aria-label="工作区视图" class="border-b border-[#E4E4E7] flex items-center gap-6" role="tablist">
+<button aria-selected="false" class="workspace-tab pb-3 text-sm font-medium border-b-2 transition-colors text-[#71717A] hover:text-[#171717] border-transparent" data-tab="holdings" role="tab" type="button">
+        持仓明细
+      </button>
+<button aria-selected="false" class="workspace-tab pb-3 text-sm font-medium border-b-2 transition-colors text-[#71717A] hover:text-[#171717] border-transparent" data-tab="contracts" role="tab" type="button">
+        合约仓位
+      </button>
+<button aria-selected="true" class="workspace-tab pb-3 text-sm font-semibold border-b-2 transition-colors text-[#3564C5] border-[#3564C5]" data-tab="replay" role="tab" type="button">
+        交易重放
+      </button>
+</div>
+<!-- 主工作区内容：持仓明细 -->
+<div class="space-y-6 hidden" id="tab-holdings">
+<!-- 5. 本批资产估值摘要卡片 & 6. 钱包采集状态与估值完整性卡片 -->
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+<section class="lg:col-span-7 bg-white border border-[#E4E4E7] rounded-lg p-6 flex flex-col justify-between">
+<div class="flex items-center justify-between mb-4">
+<h2 class="text-base font-semibold text-[#171717]">本批资产估值摘要</h2>
+<span class="text-xs font-medium bg-[#FEF2F2] text-[#DC2626] px-2.5 py-1 rounded">部分缺价</span>
+</div>
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-4 border-t border-[#E4E4E7]">
+<div class="flex flex-col justify-between">
+<span class="text-xs font-medium text-[#71717A]">完整总额（USD）</span>
+<div class="mt-2 flex items-baseline justify-between sm:justify-start gap-3">
+<span class="font-mono text-2xl font-semibold text-[#171717] tabular-nums">—</span>
+<span class="text-xs font-medium bg-[#FEF2F2] text-[#DC2626] px-2 py-0.5 rounded">SOL 缺价</span>
+</div>
+<p class="text-xs text-[#71717A] mt-1.5">因存在未定价资产，完整总额暂不可计算</p>
+</div>
+<div class="flex flex-col justify-between sm:border-l sm:border-[#E4E4E7] sm:pl-6">
+<span class="text-xs font-medium text-[#71717A] text-left sm:text-right">已估值小计（USD）</span>
+<div class="mt-2 text-left sm:text-right">
+<span class="font-mono text-2xl font-semibold text-[#171717] tabular-nums">80,000.00</span>
+</div>
+<p class="text-xs text-[#71717A] mt-1.5 text-left sm:text-right">仅统计已获取有效价格的持仓</p>
+</div>
+</div>
+</section>
+<section class="lg:col-span-5 bg-white border border-[#E4E4E7] rounded-lg p-6 flex flex-col justify-between">
+<div class="flex items-center justify-between mb-4">
+<h2 class="text-base font-semibold text-[#171717]">采集状态与估值完整性</h2>
+<span class="text-xs font-semibold text-[#3564C5]">示例账号A</span>
+</div>
+<div class="space-y-3 pt-4 border-t border-[#E4E4E7]">
+<div class="flex items-center justify-between bg-[#FAFAFA] rounded-md px-4 py-3 border border-[#E4E4E7]">
+<div>
+<div class="text-xs text-[#71717A]">采集状态</div>
+<div class="text-sm text-[#171717] mt-0.5">四个钱包均已采集</div>
+</div>
+<span class="text-xs font-medium bg-[#F0FDF4] text-[#15803D] px-2.5 py-1 rounded flex items-center gap-1">
+
+                已采集
+              </span>
+</div>
+<div class="flex items-center justify-between bg-[#FAFAFA] rounded-md px-4 py-3 border border-[#E4E4E7]">
+<div>
+<div class="text-xs text-[#71717A]">估值完整性</div>
+<div class="text-sm text-[#171717] mt-0.5">现货有一项缺价</div>
+</div>
+<span class="text-xs font-medium bg-[#FEF2F2] text-[#DC2626] px-2.5 py-1 rounded flex items-center gap-1">
+
+                缺价
+              </span>
+</div>
+</div>
+</section>
+</div>
+<!-- 7. 资产分布与按钱包明细 -->
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+<section class="lg:col-span-5 bg-white border border-[#E4E4E7] rounded-lg p-6">
+<div class="flex items-center justify-between mb-4">
+<h2 class="text-base font-semibold text-[#171717]">资产分布</h2>
+<div aria-label="资产分布维度" class="inline-flex rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-0.5" role="group">
+<button class="dist-toggle px-3 py-1 rounded text-xs font-medium bg-[#3564C5] text-white transition-colors" data-dist="wallet" type="button">钱包</button>
+<button class="dist-toggle px-3 py-1 rounded text-xs font-medium text-[#71717A] hover:text-[#171717] transition-colors" data-dist="category" type="button">类别</button>
+</div>
+</div>
+<p class="text-xs text-[#71717A] mb-4">占比按已估值小计计算，缺价持仓不计入分母</p>
+<div class="flex flex-col sm:flex-row items-center gap-6 py-2">
+<div class="relative w-36 h-36 shrink-0">
+<svg class="w-full h-full -rotate-90" viewbox="0 0 100 100">
+<circle cx="50" cy="50" fill="none" r="38" stroke="#E4E4E7" stroke-width="14"></circle>
+<circle cx="50" cy="50" fill="none" id="dist-ring-primary" r="38" stroke="#3564C5" stroke-dasharray="238.76 238.76" stroke-dashoffset="0" stroke-width="14"></circle>
+<circle class="hidden" cx="50" cy="50" fill="none" id="dist-ring-secondary" r="38" stroke="#219B94" stroke-dasharray="59.69 238.76" stroke-dashoffset="-179.07" stroke-width="14"></circle>
+</svg>
+<div class="absolute inset-0 flex flex-col items-center justify-center text-center">
+<span class="text-xs text-[#71717A]">已估值</span>
+<span class="font-mono text-sm font-semibold text-[#171717] tabular-nums">80,000</span>
+</div>
+</div>
+<div class="flex-1 w-full space-y-2.5" id="dist-legend-wallet">
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#171717]"><span class="w-2.5 h-2.5 rounded-full bg-[#3564C5]"></span>现货</span>
+<span class="font-mono text-[#171717] tabular-nums">占已估值小计的 100%</span>
+</div>
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#71717A]"><span class="w-2.5 h-2.5 rounded-full bg-[#E4E4E7]"></span>资金</span>
+<span class="font-mono text-[#71717A] tabular-nums">0.0%</span>
+</div>
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#71717A]"><span class="w-2.5 h-2.5 rounded-full bg-[#E4E4E7]"></span>赚币</span>
+<span class="font-mono text-[#71717A] tabular-nums">0.0%</span>
+</div>
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#71717A]"><span class="w-2.5 h-2.5 rounded-full bg-[#E4E4E7]"></span>合约</span>
+<span class="font-mono text-[#71717A] tabular-nums">0.0%</span>
+</div>
+</div>
+<div class="flex-1 w-full space-y-2.5 hidden" id="dist-legend-category">
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#171717]"><span class="w-2.5 h-2.5 rounded-full bg-[#3564C5]"></span>BTC</span>
+<span class="font-mono text-[#171717] tabular-nums">75.0%</span>
+</div>
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#171717]"><span class="w-2.5 h-2.5 rounded-full bg-[#219B94]"></span>ETH</span>
+<span class="font-mono text-[#171717] tabular-nums">25.0%</span>
+</div>
+<div class="flex items-center justify-between text-xs">
+<span class="flex items-center gap-2 text-[#71717A]"><span class="w-2.5 h-2.5 rounded-full bg-[#DC2626]"></span>SOL</span>
+<span class="text-xs font-medium text-[#DC2626] bg-[#FEF2F2] px-1.5 py-0.5 rounded">缺价</span>
+</div>
+</div>
+</div>
+</section>
+<section class="lg:col-span-7 bg-white border border-[#E4E4E7] rounded-lg p-6">
+<div class="flex items-center justify-between mb-4">
+<h2 class="text-base font-semibold text-[#171717]">按钱包明细</h2>
+<span class="text-xs text-[#71717A]">单位：USD</span>
+</div>
+<div class="divide-y divide-[#E4E4E7]">
+<div class="py-3.5 flex flex-wrap items-center justify-between gap-4">
+<div class="flex items-center gap-2.5">
+<span class="text-sm font-semibold text-[#171717]">现货</span>
+<span class="text-xs font-medium bg-[#FEF2F2] text-[#DC2626] px-2 py-0.5 rounded">1项缺价</span>
+</div>
+<div class="flex items-center gap-6 ml-auto">
+<div class="text-right">
+<div class="text-xs text-[#71717A]">完整金额</div>
+<div class="font-mono text-sm text-[#171717] tabular-nums">—</div>
+</div>
+<div class="text-right min-w-[110px]">
+<div class="text-xs text-[#71717A]">现货小计</div>
+<div class="font-mono text-sm text-[#171717] font-semibold tabular-nums">80,000.00</div>
+</div>
+</div>
+</div>
+<div class="py-3.5 flex items-center justify-between gap-4">
+<span class="text-sm font-semibold text-[#171717]">资金</span>
+<span class="font-mono text-sm text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-1 rounded tabular-nums">已确认 0.00</span>
+</div>
+<div class="py-3.5 flex items-center justify-between gap-4">
+<span class="text-sm font-semibold text-[#171717]">赚币</span>
+<span class="font-mono text-sm text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-1 rounded tabular-nums">已确认 0.00</span>
+</div>
+<div class="py-3.5 flex items-center justify-between gap-4">
+<span class="text-sm font-semibold text-[#171717]">合约</span>
+<span class="font-mono text-sm text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-1 rounded tabular-nums">已确认 0.00</span>
+</div>
+</div>
+</section>
+</div>
+<!-- 8. 表格「同批持仓明细」 -->
+<section class="bg-white border border-[#E4E4E7] rounded-lg overflow-hidden">
+<div class="px-6 py-4 border-b border-[#E4E4E7] flex items-center justify-between">
+<h2 class="text-base font-semibold text-[#171717]">同批持仓明细</h2>
+<span class="text-xs text-[#71717A]">共 3 项</span>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-[#FAFAFA] border-b border-[#E4E4E7] text-xs font-medium text-[#71717A]">
+<th class="py-3 px-6">标的</th>
+<th class="py-3 px-6">所属钱包</th>
+<th class="py-3 px-6 text-right">数量</th>
+<th class="py-3 px-6 text-right">估值 (USD)</th>
+<th class="py-3 px-6 text-right">状态 / 原因</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-[#E4E4E7] text-sm">
+<tr class="hover:bg-[#FAFAFA] transition-colors h-13">
+<td class="py-3 px-6 font-semibold text-[#171717]">BTC</td>
+<td class="py-3 px-6">
+<span class="inline-flex items-center px-2 py-0.5 rounded bg-[#FAFAFA] border border-[#E4E4E7] text-[#171717] text-xs">示例账号A 现货</span>
+</td>
+<td class="py-3 px-6 text-right font-mono text-[#171717] tabular-nums">1</td>
+<td class="py-3 px-6 text-right font-mono text-[#171717] font-semibold tabular-nums">60,000.00</td>
+<td class="py-3 px-6 text-right">
+<span class="text-xs font-medium text-[#15803D] bg-[#F0FDF4] px-2.5 py-1 rounded">已估值</span>
+</td>
+</tr>
+<tr class="hover:bg-[#FAFAFA] transition-colors h-13">
+<td class="py-3 px-6 font-semibold text-[#171717]">ETH</td>
+<td class="py-3 px-6">
+<span class="inline-flex items-center px-2 py-0.5 rounded bg-[#FAFAFA] border border-[#E4E4E7] text-[#171717] text-xs">示例账号A 现货</span>
+</td>
+<td class="py-3 px-6 text-right font-mono text-[#171717] tabular-nums">10</td>
+<td class="py-3 px-6 text-right font-mono text-[#171717] font-semibold tabular-nums">20,000.00</td>
+<td class="py-3 px-6 text-right">
+<span class="text-xs font-medium text-[#15803D] bg-[#F0FDF4] px-2.5 py-1 rounded">已估值</span>
+</td>
+</tr>
+<tr class="hover:bg-[#FAFAFA] transition-colors h-13">
+<td class="py-3 px-6 font-semibold text-[#171717]">SOL</td>
+<td class="py-3 px-6">
+<span class="inline-flex items-center px-2 py-0.5 rounded bg-[#FAFAFA] border border-[#E4E4E7] text-[#171717] text-xs">示例账号A 现货</span>
+</td>
+<td class="py-3 px-6 text-right font-mono text-[#171717] tabular-nums">3</td>
+<td class="py-3 px-6 text-right font-mono text-[#71717A] tabular-nums">—</td>
+<td class="py-3 px-6 text-right">
+<span class="text-xs font-medium text-[#DC2626] bg-[#FEF2F2] px-2.5 py-1 rounded">缺价</span>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</div>
+<!-- 占位工作区：合约仓位 -->
+<div class="hidden bg-white border border-[#E4E4E7] rounded-lg p-12 text-center" id="tab-contracts">
+<p class="text-sm text-[#71717A]">合约仓位：当前批次合约钱包已确认 0.00</p>
+</div>
+<!-- 主工作区内容：交易重放 -->
+<div class="space-y-6" id="tab-replay">
+<!-- 1. 区块标题与筛选栏卡片 -->
+<section class="bg-white border border-[#E4E4E7] rounded-lg p-6 space-y-4">
+<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+<h2 class="text-base font-semibold text-[#171717]">示例账号 A · 持仓变动</h2>
+<span class="text-xs text-[#71717A]">北京时间最多连续90天</span>
+</div>
+<div class="flex flex-wrap items-end gap-4 pt-3 border-t border-[#E4E4E7]">
+<div class="flex flex-col gap-1.5">
+<label class="text-xs font-medium text-[#71717A]" for="replay-wallet">钱包</label>
+<select class="bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-md px-3.5 py-2 text-sm text-[#171717] min-w-[140px] transition-colors appearance-none" id="replay-wallet" style="appearance: none; -webkit-appearance: none; background-image: none;">
+<option selected="" value="spot">现货</option>
+<option value="usdt-futures">U本位合约</option>
+</select>
+</div>
+<div class="flex flex-col gap-1.5">
+<label class="text-xs font-medium text-[#71717A]" for="replay-asset">资产</label>
+<input class="bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-md px-3.5 py-2 text-sm text-[#171717] w-28 transition-colors" id="replay-asset" type="text" value="BTC"/>
+</div>
+<div class="flex flex-col gap-1.5">
+<label class="text-xs font-medium text-[#71717A]" for="replay-start-date">开始日期</label>
+<input class="bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-md px-3.5 py-2 text-sm font-mono text-[#171717] tabular-nums transition-colors" id="replay-start-date" type="text" value="2026-12-01"/>
+</div>
+<div class="flex flex-col gap-1.5">
+<label class="text-xs font-medium text-[#71717A]" for="replay-end-date">结束日期</label>
+<input class="bg-white border border-[#E4E4E7] hover:border-[#3564C5] focus:border-[#3564C5] focus:outline-none rounded-md px-3.5 py-2 text-sm font-mono text-[#171717] tabular-nums transition-colors" id="replay-end-date" type="text" value="2026-12-11"/>
+</div>
+<div class="ml-auto">
+<button class="bg-[#3564C5] hover:bg-[#2852A8] text-white font-medium text-sm px-5 py-2 rounded-md transition-colors active:scale-[0.98] flex items-center gap-1.5" type="button">
+<span>查询持仓变动</span>
+</button>
+</div>
+</div>
+</section>
+<!-- 2. 「BTC 持仓核对」摘要卡片 -->
+<section class="bg-white border border-[#E4E4E7] rounded-lg p-6">
+<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+<h2 class="text-base font-semibold text-[#171717]">BTC 持仓核对</h2>
+<span class="text-xs text-[#71717A]">记录范围 2026-12-01 至 2026-12-11 · 观察时间 北京时间 2026-12-11 10:15</span>
+</div>
+<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-4 border-t border-[#E4E4E7]">
+<div class="bg-[#FAFAFA] rounded-md px-4 py-3.5 border border-[#E4E4E7] flex flex-col justify-between">
+<span class="text-xs font-medium text-[#71717A]">起点</span>
+<span class="font-mono text-2xl font-semibold text-[#171717] tabular-nums mt-1.5 text-right">1.000 BTC</span>
+</div>
+<div class="bg-[#FAFAFA] rounded-md px-4 py-3.5 border border-[#E4E4E7] flex flex-col justify-between">
+<span class="text-xs font-medium text-[#71717A]">终点</span>
+<span class="font-mono text-2xl font-semibold text-[#171717] tabular-nums mt-1.5 text-right">1.049 BTC</span>
+</div>
+<div class="bg-[#FAFAFA] rounded-md px-4 py-3.5 border border-[#E4E4E7] flex flex-col justify-between">
+<span class="text-xs font-medium text-[#71717A]">已解释变化</span>
+<span class="font-mono text-2xl font-semibold text-[#15803D] tabular-nums mt-1.5 text-right">+0.050 BTC</span>
+</div>
+<div class="bg-[#FAFAFA] rounded-md px-4 py-3.5 border border-[#E4E4E7] flex flex-col justify-between">
+<span class="text-xs font-medium text-[#71717A]">待核对差额</span>
+<span class="font-mono text-2xl font-semibold text-[#DC2626] tabular-nums mt-1.5 text-right">−0.001 BTC</span>
+</div>
+</div>
+</section>
+<!-- 3. 「订单与成交」只读表格卡片 -->
+<section class="bg-white border border-[#E4E4E7] rounded-lg overflow-hidden">
+<div class="px-6 py-4 border-b border-[#E4E4E7] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+<div>
+<h2 class="text-base font-semibold text-[#171717]">订单与成交</h2>
+<p class="text-xs text-[#71717A] mt-0.5">仅成交计入持仓变化，只读记录。</p>
+</div>
+<span class="text-xs text-[#71717A]">共 2 项</span>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-[#FAFAFA] border-b border-[#E4E4E7] text-xs font-medium text-[#71717A] whitespace-nowrap">
+<th class="py-3 px-4">时间</th>
+<th class="py-3 px-4">事件</th>
+<th class="py-3 px-4">交易对</th>
+<th class="py-3 px-4">订单号</th>
+<th class="py-3 px-4">方向</th>
+<th class="py-3 px-4 text-right">数量</th>
+<th class="py-3 px-4 text-right">状态/成交价</th>
+<th class="py-3 px-4 text-right">手续费</th>
+<th class="py-3 px-4 text-right">持仓变化</th>
+<th class="py-3 px-4 text-right">按成交推算持仓</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-[#E4E4E7] text-xs">
+<tr class="hover:bg-[#FAFAFA] transition-colors h-13 whitespace-nowrap">
+<td class="py-3 px-4 font-mono text-[#71717A] tabular-nums">2026-12-11 09:40:12</td>
+<td class="py-3 px-4">
+<span class="font-medium bg-[#FAFAFA] border border-[#E4E4E7] text-[#71717A] px-2 py-0.5 rounded">委托</span>
+</td>
+<td class="py-3 px-4 font-semibold text-[#171717]">BTCUSDT</td>
+<td class="py-3 px-4 font-mono text-[#71717A] tabular-nums">ORD-20261211-001</td>
+<td class="py-3 px-4">
+<span class="font-medium bg-[#F0FDF4] text-[#15803D] px-2 py-0.5 rounded">买入</span>
+</td>
+<td class="py-3 px-4 text-right font-mono text-[#171717] tabular-nums">0.100 BTC</td>
+<td class="py-3 px-4 text-right font-mono text-[#171717] tabular-nums">部分成交 / 60,000.00</td>
+<td class="py-3 px-4 text-right font-mono text-[#71717A] tabular-nums">—</td>
+<td class="py-3 px-4 text-right font-mono text-[#71717A] tabular-nums">—</td>
+<td class="py-3 px-4 text-right font-mono text-[#71717A] tabular-nums">—</td>
+</tr>
+<tr class="hover:bg-[#FAFAFA] transition-colors h-13 whitespace-nowrap">
+<td class="py-3 px-4 font-mono text-[#71717A] tabular-nums">2026-12-11 09:40:15</td>
+<td class="py-3 px-4">
+<span class="font-medium bg-[#EFF6FF] text-[#3564C5] px-2 py-0.5 rounded">成交</span>
+</td>
+<td class="py-3 px-4 font-semibold text-[#171717]">BTCUSDT</td>
+<td class="py-3 px-4 font-mono text-[#71717A] tabular-nums">ORD-20261211-001</td>
+<td class="py-3 px-4">
+<span class="font-medium bg-[#F0FDF4] text-[#15803D] px-2 py-0.5 rounded">买入</span>
+</td>
+<td class="py-3 px-4 text-right font-mono text-[#171717] tabular-nums">0.050 BTC</td>
+<td class="py-3 px-4 text-right font-mono text-[#171717] tabular-nums">已成交 / 60,000.00</td>
+<td class="py-3 px-4 text-right font-mono text-[#71717A] tabular-nums">3.00 USDT (报价币)</td>
+<td class="py-3 px-4 text-right font-mono text-[#15803D] font-semibold tabular-nums">+0.050 BTC</td>
+<td class="py-3 px-4 text-right font-mono text-[#171717] font-semibold tabular-nums">1.050 BTC</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</div>
+</main>
+<script>
+    // 工作区标签切换
+    const workspaceTabs = document.querySelectorAll('.workspace-tab');
+    const tabPanels = {
+      holdings: document.getElementById('tab-holdings'),
+      contracts: document.getElementById('tab-contracts'),
+      replay: document.getElementById('tab-replay')
+    };
+
+    workspaceTabs.forEach(tab => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.tab;
+        workspaceTabs.forEach(t => {
+          const isActive = t.dataset.tab === target;
+          t.setAttribute('aria-selected', isActive);
+          if (isActive) {
+            t.classList.add('text-[#3564C5]', 'border-[#3564C5]', 'font-semibold');
+            t.classList.remove('text-[#71717A]', 'border-transparent', 'font-medium');
+          } else {
+            t.classList.remove('text-[#3564C5]', 'border-[#3564C5]', 'font-semibold');
+            t.classList.add('text-[#71717A]', 'border-transparent', 'font-medium');
+          }
+        });
+        Object.keys(tabPanels).forEach(key => {
+          tabPanels[key].classList.toggle('hidden', key !== target);
+        });
+      });
+    });
+
+    // 资产分布 钱包 / 类别 切换
+    const distToggles = document.querySelectorAll('.dist-toggle');
+    const legendWallet = document.getElementById('dist-legend-wallet');
+    const legendCategory = document.getElementById('dist-legend-category');
+    const ringSecondary = document.getElementById('dist-ring-secondary');
+
+    distToggles.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.dist;
+        distToggles.forEach(b => {
+          const active = b.dataset.dist === mode;
+          if (active) {
+            b.classList.add('bg-[#3564C5]', 'text-white');
+            b.classList.remove('text-[#71717A]');
+          } else {
+            b.classList.remove('bg-[#3564C5]', 'text-white');
+            b.classList.add('text-[#71717A]');
+          }
+        });
+        if (mode === 'wallet') {
+          legendWallet.classList.remove('hidden');
+          legendCategory.classList.add('hidden');
+          ringSecondary.classList.add('hidden');
+        } else {
+          legendWallet.classList.add('hidden');
+          legendCategory.classList.remove('hidden');
+          ringSecondary.classList.remove('hidden');
+        }
+      });
+    });
+  </script>
+</body></html>

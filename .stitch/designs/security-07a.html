@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>登录安全</title>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          "colors": {
+            "on-background": "#1a1b22",
+            "secondary-container": "#87f1e9",
+            "surface-dim": "#dad9e3",
+            "outline": "#737784",
+            "on-primary-fixed": "#001946",
+            "background": "#fbf8ff",
+            "error-container": "#ffdad6",
+            "on-tertiary-fixed": "#281900",
+            "on-secondary-fixed": "#00201e",
+            "surface-bright": "#fbf8ff",
+            "surface": "#fbf8ff",
+            "on-secondary": "#ffffff",
+            "on-tertiary-fixed-variant": "#604100",
+            "tertiary": "#6d4a00",
+            "secondary-fixed": "#8af4ec",
+            "surface-tint": "#285aba",
+            "surface-container-low": "#f4f2fd",
+            "surface-container-highest": "#e3e1ec",
+            "on-tertiary-container": "#ffe5c2",
+            "error": "#ba1a1a",
+            "surface-container": "#eeedf7",
+            "primary-fixed-dim": "#b1c5ff",
+            "surface-container-high": "#e8e7f1",
+            "on-error": "#ffffff",
+            "inverse-on-surface": "#f1effa",
+            "on-primary-container": "#e2e8ff",
+            "on-primary": "#ffffff",
+            "on-primary-fixed-variant": "#00419e",
+            "inverse-primary": "#b1c5ff",
+            "on-secondary-container": "#006f69",
+            "secondary-fixed-dim": "#6cd8d0",
+            "on-surface-variant": "#434652",
+            "tertiary-container": "#8c6000",
+            "surface-container-lowest": "#ffffff",
+            "primary-container": "#3564c5",
+            "tertiary-fixed": "#ffdeae",
+            "primary": "#104bab",
+            "surface-variant": "#e3e1ec",
+            "on-secondary-fixed-variant": "#00504c",
+            "inverse-surface": "#2f3038",
+            "on-surface": "#1a1b22",
+            "on-error-container": "#93000a",
+            "on-tertiary": "#ffffff",
+            "primary-fixed": "#dae2ff",
+            "secondary": "#006a65",
+            "outline-variant": "#c3c6d4",
+            "tertiary-fixed-dim": "#fabc52"
+          },
+          "borderRadius": {
+            "DEFAULT": "0.125rem",
+            "lg": "0.25rem",
+            "xl": "0.5rem",
+            "full": "0.75rem"
+          },
+          "spacing": {
+            "gutter": "1rem",
+            "margin": "1.5rem",
+            "space-xl": "2rem",
+            "space-md": "1rem",
+            "space-xs": "0.25rem",
+            "space-sm": "0.5rem",
+            "space-lg": "1.5rem"
+          },
+          "fontFamily": {
+            "body-sm": [
+              "Inter"
+            ],
+            "headline-sm": [
+              "Inter"
+            ],
+            "headline-md": [
+              "Inter"
+            ],
+            "label-lg": [
+              "Inter"
+            ],
+            "label-sm": [
+              "Inter"
+            ],
+            "headline-lg": [
+              "Inter"
+            ],
+            "body-lg": [
+              "Inter"
+            ],
+            "body-md": [
+              "Inter"
+            ],
+            "label-md": [
+              "Inter"
+            ]
+          },
+          "fontSize": {
+            "body-sm": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "400"
+              }
+            ],
+            "headline-sm": [
+              "16px",
+              {
+                "lineHeight": "24px",
+                "letterSpacing": "-0.01em",
+                "fontWeight": "600"
+              }
+            ],
+            "headline-md": [
+              "20px",
+              {
+                "lineHeight": "28px",
+                "letterSpacing": "-0.015em",
+                "fontWeight": "600"
+              }
+            ],
+            "label-lg": [
+              "13px",
+              {
+                "lineHeight": "18px",
+                "fontWeight": "500"
+              }
+            ],
+            "label-sm": [
+              "11px",
+              {
+                "lineHeight": "14px",
+                "letterSpacing": "0.02em",
+                "fontWeight": "500"
+              }
+            ],
+            "headline-lg": [
+              "28px",
+              {
+                "lineHeight": "36px",
+                "letterSpacing": "-0.02em",
+                "fontWeight": "600"
+              }
+            ],
+            "body-lg": [
+              "15px",
+              {
+                "lineHeight": "22px",
+                "fontWeight": "400"
+              }
+            ],
+            "body-md": [
+              "14px",
+              {
+                "lineHeight": "20px",
+                "fontWeight": "400"
+              }
+            ],
+            "label-md": [
+              "12px",
+              {
+                "lineHeight": "16px",
+                "fontWeight": "500"
+              }
+            ]
+          }
+        },
+      },
+    }
+  </script>
+<style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background min-h-screen flex flex-col">
+<header class="bg-surface-container-lowest dark:bg-inverse-surface docked full-width top-0 border-b border-outline-variant dark:border-outline flat">
+<nav aria-label="主导航" class="max-w-7xl mx-auto px-margin flex items-center justify-start gap-space-lg w-full h-12">
+<a class="text-on-surface-variant dark:text-surface-variant pb-1 font-label-lg text-label-lg hover:text-on-surface dark:hover:text-inverse-on-surface transition-colors duration-150 pt-1" href="#">资产分析</a>
+<a class="text-on-surface-variant dark:text-surface-variant pb-1 font-label-lg text-label-lg hover:text-on-surface dark:hover:text-inverse-on-surface transition-colors duration-150 pt-1" href="#">最新采集</a>
+<a class="text-on-surface-variant dark:text-surface-variant pb-1 font-label-lg text-label-lg hover:text-on-surface dark:hover:text-inverse-on-surface transition-colors duration-150 pt-1" href="#">账号管理</a>
+<a aria-current="page" class="text-primary-container dark:text-inverse-primary border-b-2 border-primary-container dark:border-inverse-primary pb-1 font-label-lg text-label-lg transition-colors duration-150 pt-1" href="#">登录安全</a>
+</nav>
+</header>
+<main class="flex-1 w-full max-w-7xl mx-auto px-margin py-space-xl">
+<div class="mb-space-lg">
+<h1 class="font-headline-lg text-headline-lg text-on-surface">登录安全</h1>
+</div>
+<div class="grid grid-cols-1 gap-space-lg">
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden">
+<div class="p-space-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-space-md border-b border-outline-variant">
+<div>
+<h2 class="font-headline-sm text-headline-sm text-on-surface">Passkey 管理</h2>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-1">使用硬件密钥或设备生物识别进行无密码登录。</p>
+</div>
+<div class="shrink-0">
+<button class="bg-primary-container text-on-primary rounded-lg h-9 px-space-md font-label-lg text-label-lg hover:bg-primary transition-colors duration-150" id="add-passkey-btn" type="button">
+              添加 Passkey
+            </button>
+</div>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="border-b border-outline-variant bg-surface-container-lowest">
+<th class="py-3 px-space-lg font-label-md text-label-md text-on-surface-variant" scope="col">设备名称</th>
+<th class="py-3 px-space-lg font-label-md text-label-md text-on-surface-variant" scope="col">添加时间</th>
+<th class="py-3 px-space-lg font-label-md text-label-md text-on-surface-variant" scope="col">最近使用</th>
+<th class="py-3 px-space-lg font-label-md text-label-md text-on-surface-variant text-right" scope="col">操作</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-outline-variant" id="passkey-table-body">
+<tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+<td class="py-4 px-space-lg font-body-md text-body-md text-on-surface font-medium">MacBook Pro · 触控 ID</td>
+<td class="py-4 px-space-lg font-body-sm text-body-sm text-on-surface-variant tabular-nums">2026-10-15</td>
+<td class="py-4 px-space-lg font-body-sm text-body-sm text-on-surface-variant tabular-nums">2026-12-11 10:15</td>
+<td class="py-4 px-space-lg text-right">
+<button class="font-label-lg text-label-lg text-error hover:text-on-error-container hover:underline transition-colors duration-150" onclick="confirmRemove(this, 'MacBook Pro · 触控 ID')" type="button">
+                    移除
+                  </button>
+</td>
+</tr>
+<tr class="hover:bg-surface-container-low/50 transition-colors duration-150">
+<td class="py-4 px-space-lg font-body-md text-body-md text-on-surface font-medium">YubiKey 5C NFC</td>
+<td class="py-4 px-space-lg font-body-sm text-body-sm text-on-surface-variant tabular-nums">2026-11-02</td>
+<td class="py-4 px-space-lg font-body-sm text-body-sm text-on-surface-variant tabular-nums">2026-12-08 18:40</td>
+<td class="py-4 px-space-lg text-right">
+<button class="font-label-lg text-label-lg text-error hover:text-on-error-container hover:underline transition-colors duration-150" onclick="confirmRemove(this, 'YubiKey 5C NFC')" type="button">
+                    移除
+                  </button>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section class="bg-surface-container-lowest border border-outline-variant rounded-xl p-space-lg">
+<div class="flex flex-col md:flex-row md:items-center md:justify-between gap-space-lg">
+<div class="space-y-space-md flex-1">
+<h2 class="font-headline-sm text-headline-sm text-on-surface">当前会话</h2>
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-space-md pt-1">
+<div>
+<div class="font-label-md text-label-md text-on-surface-variant">登录方式</div>
+<div class="font-body-md text-body-md text-on-surface mt-1">Passkey（MacBook Pro · 触控 ID）</div>
+</div>
+<div>
+<div class="font-label-md text-label-md text-on-surface-variant">登录时间</div>
+<div class="font-body-md text-body-md text-on-surface mt-1 tabular-nums">北京时间 2026-12-11 10:12</div>
+</div>
+<div>
+<div class="font-label-md text-label-md text-on-surface-variant">会话状态</div>
+<div class="mt-1">
+<span class="inline-flex items-center px-2 py-0.5 rounded-lg font-label-md text-label-md bg-secondary-container/40 text-secondary">
+                    有效
+                  </span>
+</div>
+</div>
+</div>
+</div>
+<div class="shrink-0 flex items-center md:self-end">
+<button class="bg-surface-container-lowest border border-outline-variant text-on-surface rounded-lg h-9 px-space-md font-label-lg text-label-lg hover:bg-surface-container-low transition-colors duration-150" id="logout-btn" type="button">
+              退出登录
+            </button>
+</div>
+</div>
+</section>
+</div>
+</main>
+<div class="fixed bottom-6 right-6 hidden bg-inverse-surface text-inverse-on-surface px-4 py-2.5 rounded-lg font-body-sm text-body-sm border border-outline-variant transition-opacity duration-150" id="toast-banner">
+<span id="toast-message"></span>
+</div>
+<script>
+    function showToast(message) {
+      const banner = document.getElementById('toast-banner');
+      const msgEl = document.getElementById('toast-message');
+      msgEl.textContent = message;
+      banner.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        banner.classList.add('hidden');
+      }, 2600);
+    }
+
+    function confirmRemove(btn, deviceName) {
+      if (btn.dataset.confirming === 'true') {
+        const row = btn.closest('tr');
+        row.remove();
+        showToast('已移除设备：' + deviceName);
+      } else {
+        btn.dataset.confirming = 'true';
+        btn.textContent = '确认移除';
+        setTimeout(() => {
+          if (btn && btn.isConnected) {
+            btn.dataset.confirming = 'false';
+            btn.textContent = '移除';
+          }
+        }, 3000);
+      }
+    }
+
+    document.getElementById('add-passkey-btn').addEventListener('click', () => {
+      showToast('请在浏览器或系统安全弹窗中完成 Passkey 注册');
+    });
+
+    document.getElementById('logout-btn').addEventListener('click', () => {
+      showToast('已安全退出当前会话');
+    });
+  </script>
+</body></html>

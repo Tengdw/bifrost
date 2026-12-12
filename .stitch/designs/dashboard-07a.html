@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>资产分析</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          primary: '#3564C5',
+          profit: '#15803D',
+          loss: '#DC2626',
+          pageBg: '#F8F8F8',
+          cardBorder: '#E4E4E7',
+          ink: '#171717',
+        },
+        fontFamily: {
+          sans: ['"Inter"', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],
+        },
+      },
+    },
+  };
+</script>
+<style>
+  body {
+    background-color: #F8F8F8;
+    color: #171717;
+    font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+  .calendar-cell {
+    min-height: 76px;
+    border-right: 1px solid #E4E4E7;
+    border-bottom: 1px solid #E4E4E7;
+  }
+  .calendar-cell:nth-child(7n) {
+    border-right: none;
+  }
+  .calendar-row-last .calendar-cell {
+    border-bottom: none;
+  }
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: none;
+  }
+</style>
+</head>
+<body class="min-h-screen bg-[#F8F8F8] text-[#171717]">
+<!-- BEGIN: TopNavigation -->
+<header class="bg-white border-b border-[#E4E4E7] sticky top-0 z-20">
+<div class="max-w-[1440px] mx-auto px-6 lg:px-10 h-14 flex items-center">
+<nav aria-label="主导航" class="flex items-center gap-8 h-full">
+<a class="h-full inline-flex items-center text-sm font-medium text-[#3564C5] border-b-2 border-[#3564C5]" href="#">
+        资产分析
+      </a>
+<a class="h-full inline-flex items-center text-sm font-medium text-[#52525B] hover:text-[#171717] border-b-2 border-transparent transition-colors" href="#">
+        最新采集
+      </a>
+<a class="h-full inline-flex items-center text-sm font-medium text-[#52525B] hover:text-[#171717] border-b-2 border-transparent transition-colors" href="#">
+        账号管理
+      </a>
+<a class="h-full inline-flex items-center text-sm font-medium text-[#52525B] hover:text-[#171717] border-b-2 border-transparent transition-colors" href="#">
+        登录安全
+      </a>
+</nav>
+</div>
+</header>
+<!-- END: TopNavigation -->
+<!-- BEGIN: MainContent -->
+<main class="max-w-[1440px] mx-auto px-6 lg:px-10 py-7 space-y-6">
+<!-- BEGIN: PageHeader -->
+<section class="flex flex-wrap items-center justify-between gap-4" data-purpose="page-header">
+<h1 class="text-2xl font-semibold text-[#171717] tracking-tight">
+      资产分析
+    </h1>
+<div class="flex flex-wrap items-center gap-4 text-sm">
+<div class="relative">
+<select aria-label="选择账号" class="appearance-none bg-white border border-[#E4E4E7] rounded-md pl-3.5 pr-9 py-1.5 text-sm text-[#171717] focus:outline-none focus:ring-1 focus:ring-[#3564C5] focus:border-[#3564C5] cursor-pointer">
+<option selected="" value="all">全部账号</option>
+<option value="main">主账号 (Main)</option>
+<option value="cold">冷钱包 (Vault)</option>
+</select>
+</div>
+<div aria-hidden="true" class="h-4 w-px bg-[#E4E4E7]"></div>
+<span class="text-[#71717A] text-[13px] tabular-nums">
+        北京时间 12月11日 10:15
+      </span>
+</div>
+</section>
+<!-- END: PageHeader -->
+<!-- BEGIN: MainTwoColumnSection -->
+<section class="grid grid-cols-1 lg:grid-cols-[64fr_36fr] gap-6" data-purpose="main-two-column">
+<!-- Left Column Card (approx 64%) -->
+<article class="bg-white border border-[#E4E4E7] rounded-lg p-6 flex flex-col justify-between space-y-6">
+<!-- Top Half: Equity & Metrics -->
+<div class="space-y-5">
+<div class="flex flex-wrap items-start justify-between gap-6">
+<div>
+<div class="text-sm text-[#71717A] mb-1.5">最新权益</div>
+<div class="flex items-center gap-3">
+<span class="text-3xl sm:text-[34px] leading-none font-semibold text-[#171717] tabular-nums tracking-tight" id="equity-value">
+                128,640.00 <span class="text-lg font-medium text-[#52525B]">USD</span>
+</span>
+<button aria-label="切换金额显隐" class="text-[#71717A] hover:text-[#171717] transition-colors p-1 rounded" id="toggle-visibility-btn" type="button">隐藏</button>
+</div>
+</div>
+<div class="grid grid-cols-3 gap-6 sm:gap-8">
+<div>
+<div class="text-xs text-[#71717A] mb-1">今日资产变化</div>
+<div class="text-lg sm:text-xl font-semibold text-[#15803D] tabular-nums sensitive-num">
+                +860.00
+              </div>
+</div>
+<div>
+<div class="text-xs text-[#71717A] mb-1">净流入</div>
+<div class="text-lg sm:text-xl font-semibold text-[#52525B] tabular-nums">
+                —
+              </div>
+</div>
+<div>
+<div class="text-xs text-[#71717A] mb-1">估算盈亏</div>
+<div class="text-lg sm:text-xl font-semibold text-[#15803D] tabular-nums sensitive-num">
+                +860.00
+              </div>
+</div>
+</div>
+</div>
+<p class="text-xs text-[#71717A]">
+          盈亏和收益率按权益快照估算，未扣除期间充提
+        </p>
+</div>
+<!-- Divider -->
+<div class="border-t border-[#E4E4E7]"></div>
+<!-- Bottom Half: Asset Trend Chart -->
+<div class="space-y-4">
+<div class="flex items-center justify-between">
+<h2 class="text-base font-semibold text-[#171717]">资产走势</h2>
+<div aria-label="走势周期切换" class="inline-flex rounded-md border border-[#E4E4E7] bg-[#F8F8F8] p-0.5 text-xs" role="group">
+<button class="period-btn px-3 py-1 rounded text-[#52525B] hover:text-[#171717] transition-colors" type="button">7天</button>
+<button class="period-btn px-3 py-1 rounded bg-[#3564C5] text-white font-medium transition-colors" type="button">30天</button>
+<button class="period-btn px-3 py-1 rounded text-[#52525B] hover:text-[#171717] transition-colors" type="button">90天</button>
+</div>
+</div>
+<div class="w-full overflow-x-auto">
+<svg aria-label="30天资产走势折线图" class="w-full h-auto min-w-[480px]" viewbox="0 0 680 220">
+<defs>
+<lineargradient id="trendAreaGradient" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0%" stop-color="#3564C5" stop-opacity="0.15"></stop>
+<stop offset="100%" stop-color="#3564C5" stop-opacity="0"></stop>
+</lineargradient>
+</defs>
+<!-- Horizontal Grid Lines & Y-Axis Labels -->
+<g class="text-[11px] fill-[#71717A]" font-family="Inter, sans-serif">
+<line stroke="#E4E4E7" stroke-width="1" x1="58" x2="660" y1="20" y2="20"></line>
+<text text-anchor="end" x="50" y="24">132,000</text>
+<line stroke="#E4E4E7" stroke-width="1" x1="58" x2="660" y1="54" y2="54"></line>
+<text text-anchor="end" x="50" y="58">128,000</text>
+<line stroke="#E4E4E7" stroke-width="1" x1="58" x2="660" y1="88" y2="88"></line>
+<text text-anchor="end" x="50" y="92">124,000</text>
+<line stroke="#E4E4E7" stroke-width="1" x1="58" x2="660" y1="122" y2="122"></line>
+<text text-anchor="end" x="50" y="126">120,000</text>
+<line stroke="#E4E4E7" stroke-width="1" x1="58" x2="660" y1="156" y2="156"></line>
+<text text-anchor="end" x="50" y="160">116,000</text>
+<line stroke="#E4E4E7" stroke-width="1" x1="58" x2="660" y1="188" y2="188"></line>
+<text text-anchor="end" x="50" y="192">112,000</text>
+</g>
+<!-- Area Fill -->
+<polygon fill="url(#trendAreaGradient)" points="
+              62,170 82,165 102,167 122,155 142,158 162,146 182,138 202,141
+              222,132 242,126 262,130 282,135 302,142 322,136 342,140 362,130
+              382,124 402,128 422,125 442,110 462,108 482,102 502,92 522,95
+              542,88 562,92 582,82 602,76 622,68 642,60 660,48 660,188 62,188
+            "></polygon>
+<!-- Trend Polyline -->
+<polyline fill="none" points="
+              62,170 82,165 102,167 122,155 142,158 162,146 182,138 202,141
+              222,132 242,126 262,130 282,135 302,142 322,136 342,140 362,130
+              382,124 402,128 422,125 442,110 462,108 482,102 502,92 522,95
+              542,88 562,92 582,82 602,76 622,68 642,60 660,48
+            " stroke="#3564C5" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></polyline>
+<!-- X-Axis Date Labels -->
+<g class="text-[11px] fill-[#71717A]" font-family="Inter, sans-serif">
+<text text-anchor="middle" x="62" y="208">11-12</text>
+<text text-anchor="middle" x="122" y="208">11-15</text>
+<text text-anchor="middle" x="182" y="208">11-18</text>
+<text text-anchor="middle" x="242" y="208">11-21</text>
+<text text-anchor="middle" x="302" y="208">11-24</text>
+<text text-anchor="middle" x="362" y="208">11-27</text>
+<text text-anchor="middle" x="422" y="208">11-30</text>
+<text text-anchor="middle" x="482" y="208">12-03</text>
+<text text-anchor="middle" x="542" y="208">12-06</text>
+<text text-anchor="middle" x="602" y="208">12-09</text>
+<text text-anchor="middle" x="655" y="208">12-11</text>
+</g>
+</svg>
+</div>
+</div>
+</article>
+<!-- Right Column Card (approx 36%) -->
+<article class="bg-white border border-[#E4E4E7] rounded-lg p-6 flex flex-col justify-between space-y-6">
+<!-- Card Header -->
+<div class="flex items-center justify-between">
+<h2 class="text-base font-semibold text-[#171717]">资产分布</h2>
+<div aria-label="持仓维度切换" class="inline-flex rounded-md border border-[#E4E4E7] bg-[#F8F8F8] p-0.5 text-xs" role="group">
+<button class="dist-btn px-3 py-1 rounded bg-[#3564C5] text-white font-medium transition-colors" type="button">按标的</button>
+<button class="dist-btn px-3 py-1 rounded text-[#52525B] hover:text-[#171717] transition-colors" type="button">按钱包</button>
+</div>
+</div>
+<!-- Donut Chart -->
+<div class="flex flex-col items-center justify-center py-2">
+<div class="relative w-44 h-44 flex-shrink-0">
+<!-- Circumference = 2 * pi * 68 ≈ 427.26 -->
+<svg aria-label="资产分布环形图" class="w-full h-full -rotate-90" viewbox="0 0 180 180">
+<!-- BTC 45% = 192.27 -->
+<circle cx="90" cy="90" fill="none" r="68" stroke="#3564C5" stroke-dasharray="191.27 427.26" stroke-dashoffset="0" stroke-width="22"></circle>
+<!-- ETH 25% = 106.81 -->
+<circle cx="90" cy="90" fill="none" r="68" stroke="#219B94" stroke-dasharray="105.81 427.26" stroke-dashoffset="-192.27" stroke-width="22"></circle>
+<!-- USDT 20% = 85.45 -->
+<circle cx="90" cy="90" fill="none" r="68" stroke="#E6AA42" stroke-dasharray="84.45 427.26" stroke-dashoffset="-299.08" stroke-width="22"></circle>
+<!-- SOL 10% = 42.73 -->
+<circle cx="90" cy="90" fill="none" r="68" stroke="#9074C8" stroke-dasharray="41.73 427.26" stroke-dashoffset="-384.53" stroke-width="22"></circle>
+</svg>
+<div class="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
+<span class="text-[11px] text-[#71717A]">持仓总额</span>
+<span class="text-sm font-semibold text-[#171717] tabular-nums mt-0.5 sensitive-num">128,640.00</span>
+<span class="text-[11px] text-[#71717A]">USD</span>
+</div>
+</div>
+</div>
+<!-- Legend -->
+<div class="space-y-3 text-sm">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<span class="w-2.5 h-2.5 rounded-full bg-[#3564C5] inline-block"></span>
+<span class="font-medium text-[#171717]">BTC</span>
+</div>
+<div class="flex items-center gap-4 tabular-nums">
+<span class="text-[#71717A]">45%</span>
+<span class="font-medium text-[#171717] w-20 text-right sensitive-num">57,888.00</span>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<span class="w-2.5 h-2.5 rounded-full bg-[#219B94] inline-block"></span>
+<span class="font-medium text-[#171717]">ETH</span>
+</div>
+<div class="flex items-center gap-4 tabular-nums">
+<span class="text-[#71717A]">25%</span>
+<span class="font-medium text-[#171717] w-20 text-right sensitive-num">32,160.00</span>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<span class="w-2.5 h-2.5 rounded-full bg-[#E6AA42] inline-block"></span>
+<span class="font-medium text-[#171717]">USDT</span>
+</div>
+<div class="flex items-center gap-4 tabular-nums">
+<span class="text-[#71717A]">20%</span>
+<span class="font-medium text-[#171717] w-20 text-right sensitive-num">25,728.00</span>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2.5">
+<span class="w-2.5 h-2.5 rounded-full bg-[#9074C8] inline-block"></span>
+<span class="font-medium text-[#171717]">SOL</span>
+</div>
+<div class="flex items-center gap-4 tabular-nums">
+<span class="text-[#71717A]">10%</span>
+<span class="font-medium text-[#171717] w-20 text-right sensitive-num">12,864.00</span>
+</div>
+</div>
+</div>
+<!-- Footer Link -->
+<div class="pt-3 border-t border-[#E4E4E7] flex justify-end">
+<a class="text-sm font-medium text-[#3564C5] hover:underline inline-flex items-center gap-1" href="#">
+          查看账号明细
+          
+</a>
+</div>
+</article>
+</section>
+<!-- END: MainTwoColumnSection -->
+<!-- BEGIN: ReturnCalendar -->
+<section class="bg-white border border-[#E4E4E7] rounded-lg overflow-hidden" data-purpose="return-calendar">
+<!-- Calendar Header -->
+<div class="px-6 py-4 flex flex-wrap items-center justify-between gap-4 border-b border-[#E4E4E7]">
+<div class="flex items-center gap-6">
+<h2 class="text-base font-semibold text-[#171717]">每日盈亏日历</h2>
+<div class="flex items-center gap-2.5 text-sm text-[#171717]">
+<button aria-label="上个月" class="p-1 text-[#71717A] hover:text-[#171717] transition-colors" type="button">上月</button>
+<span class="font-medium tabular-nums">2026年12月</span>
+<button aria-label="下个月" class="p-1 text-[#71717A] hover:text-[#171717] transition-colors" type="button">下月</button>
+</div>
+</div>
+<div aria-label="收益指标切换" class="inline-flex rounded-md border border-[#E4E4E7] bg-[#F8F8F8] p-0.5 text-xs" role="group">
+<button class="cal-metric-btn px-3 py-1 rounded bg-[#3564C5] text-white font-medium transition-colors" type="button">金额</button>
+<button class="cal-metric-btn px-3 py-1 rounded text-[#52525B] hover:text-[#171717] transition-colors" type="button">收益率</button>
+</div>
+</div>
+<!-- Weekday Header (Monday to Sunday) -->
+<div class="grid grid-cols-7 border-b border-[#E4E4E7] bg-[#FAFAFA] text-center text-xs font-medium text-[#71717A]">
+<div class="py-2.5 border-r border-[#E4E4E7]">周一</div>
+<div class="py-2.5 border-r border-[#E4E4E7]">周二</div>
+<div class="py-2.5 border-r border-[#E4E4E7]">周三</div>
+<div class="py-2.5 border-r border-[#E4E4E7]">周四</div>
+<div class="py-2.5 border-r border-[#E4E4E7]">周五</div>
+<div class="py-2.5 border-r border-[#E4E4E7]">周六</div>
+<div class="py-2.5">周日</div>
+</div>
+<!-- Calendar Days Grid (December 2026: Dec 1 is Tuesday) -->
+<div class="text-left tabular-nums">
+<!-- Week 1 -->
+<div class="grid grid-cols-7">
+<div class="calendar-cell p-3 bg-[#FAFAFA]"></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-01</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-02</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-03</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-04</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-05</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-06</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+</div>
+<!-- Week 2 -->
+<div class="grid grid-cols-7">
+<div class="calendar-cell p-3">
+<div class="text-xs text-[#71717A]">12-07</div>
+<div class="mt-1.5 text-[15px] font-semibold text-[#15803D]">+220.00</div>
+</div>
+<div class="calendar-cell p-3">
+<div class="text-xs text-[#71717A]">12-08</div>
+<div class="mt-1.5 text-[15px] font-semibold text-[#DC2626]">-340.00</div>
+</div>
+<div class="calendar-cell p-3">
+<div class="text-xs text-[#71717A]">12-09</div>
+<div class="mt-1.5 text-[15px] font-semibold text-[#15803D]">+780.00</div>
+</div>
+<div class="calendar-cell p-3">
+<div class="text-xs text-[#71717A]">12-10</div>
+<div class="mt-1.5 text-[15px] font-semibold text-[#15803D]">+310.00</div>
+</div>
+<div class="calendar-cell p-3 bg-[#3564C5]/5">
+<div class="text-xs text-[#3564C5] font-semibold">12-11</div>
+<div class="mt-1.5 text-[15px] font-bold text-[#15803D]">+860.00</div>
+</div>
+<div class="calendar-cell p-3">
+<div class="text-xs text-[#71717A]">12-12</div>
+<div class="mt-1.5 text-sm text-[#A1A1AA]">—</div>
+</div>
+<div class="calendar-cell p-3">
+<div class="text-xs text-[#71717A]">12-13</div>
+<div class="mt-1.5 text-sm text-[#A1A1AA]">—</div>
+</div>
+</div>
+<!-- Week 3 -->
+<div class="grid grid-cols-7">
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-14</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-15</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-16</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-17</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-18</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-19</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-20</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+</div>
+<!-- Week 4 -->
+<div class="grid grid-cols-7">
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-21</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-22</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-23</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-24</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-25</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-26</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-27</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+</div>
+<!-- Week 5 -->
+<div class="grid grid-cols-7 calendar-row-last">
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-28</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-29</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-30</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3"><div class="text-xs text-[#71717A]">12-31</div><div class="mt-1.5 text-sm text-[#A1A1AA]">—</div></div>
+<div class="calendar-cell p-3 bg-[#FAFAFA]"></div>
+<div class="calendar-cell p-3 bg-[#FAFAFA]"></div>
+<div class="calendar-cell p-3 bg-[#FAFAFA]"></div>
+</div>
+</div>
+</section>
+<!-- END: ReturnCalendar -->
+</main>
+<!-- END: MainContent -->
+<script data-purpose="visibility-toggle">
+  const toggleBtn = document.getElementById('toggle-visibility-btn');
+  const equityEl = document.getElementById('equity-value');
+  const sensitiveEls = document.querySelectorAll('.sensitive-num');
+
+  let isHidden = false;
+  const originalEquityHTML = equityEl.innerHTML;
+  const originalSensitive = Array.from(sensitiveEls).map(el => el.textContent.trim());
+
+  toggleBtn.addEventListener('click', () => {
+    isHidden = !isHidden;
+    if (isHidden) {
+      equityEl.innerHTML = '******.** <span class="text-lg font-medium text-[#52525B]">USD</span>';
+      sensitiveEls.forEach(el => { el.textContent = '****'; });
+      toggleBtn.textContent = '显示';
+    } else {
+      equityEl.innerHTML = originalEquityHTML;
+      sensitiveEls.forEach((el, idx) => { el.textContent = originalSensitive[idx]; });
+      toggleBtn.textContent = '隐藏';
+    }
+  });
+</script>
+<script data-purpose="segmented-controls">
+  function initSegmentedGroup(selector) {
+    const buttons = document.querySelectorAll(selector);
+    buttons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        buttons.forEach(b => {
+          b.classList.remove('bg-[#3564C5]', 'text-white', 'font-medium');
+          b.classList.add('text-[#52525B]');
+        });
+        btn.classList.add('bg-[#3564C5]', 'text-white', 'font-medium');
+        btn.classList.remove('text-[#52525B]');
+      });
+    });
+  }
+
+  initSegmentedGroup('.period-btn');
+  initSegmentedGroup('.dist-btn');
+  initSegmentedGroup('.cal-metric-btn');
+</script>
+</body></html>

@@ -1,0 +1,328 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source("./");
+
+@theme {
+  --color-action: #3564c5;
+}
+
+@layer base {
+  :root {
+    --primary: var(--color-action);
+    --border: #e4e4e7;
+    --muted: #62626d;
+    --ink: #171717;
+    --red: #dc2626;
+    --green: #15803d;
+    color: var(--ink);
+    background: #f8f8f8;
+    font:
+      14px/1.5 -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      "PingFang SC",
+      "Microsoft YaHei",
+      sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  * {
+    box-sizing: border-box;
+  }
+  [hidden] {
+    display: none !important;
+  }
+  body,
+  h1,
+  h2,
+  h3,
+  p,
+  dl,
+  dd,
+  ul,
+  ol {
+    margin: 0;
+  }
+  h1,
+  h2,
+  h3 {
+    line-height: 1.32;
+    letter-spacing: -0.015em;
+    font-weight: 600;
+  }
+  h1 {
+    font-size: 28px;
+  }
+  h2 {
+    font-size: 18px;
+  }
+  h3 {
+    font-size: 16px;
+  }
+  small {
+    font-size: 12px;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button,
+  select,
+  input:not([type="checkbox"], [type="radio"]) {
+    min-height: 36px;
+    max-width: 100%;
+    min-width: 0;
+    background: white;
+    border: 1px solid #d4d4d8;
+    border-radius: 6px;
+    padding: 6px 12px;
+  }
+  button,
+  select,
+  summary {
+    cursor: pointer;
+  }
+  button {
+    font-weight: 500;
+    transition:
+      background 0.15s,
+      border-color 0.15s,
+      color 0.15s;
+  }
+  button:not(:disabled):hover,
+  select:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+  button:disabled,
+  select:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  :focus-visible {
+    outline: 3px solid #87a6f0;
+    outline-offset: 2px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  th,
+  td {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    background: #fafafa;
+    color: #52525b;
+    font-weight: 500;
+    font-size: 13px;
+  }
+  tr:last-child td {
+    border-bottom: 0;
+  }
+  tbody tr:hover {
+    background: #f9fbff;
+  }
+  dialog {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: calc(100% - 28px);
+    color: var(--ink);
+  }
+  dialog::backdrop {
+    background: #18181b55;
+  }
+  @media (max-width: 760px) {
+    h1 {
+      font-size: 23px;
+    }
+    h2 {
+      font-size: 17px;
+    }
+    th,
+    td {
+      padding: 12px;
+    }
+  }
+}
+.frame {
+  width: 100%;
+  max-width: 1280px;
+  margin: auto;
+  padding-inline: 24px;
+}
+.workspace {
+  display: grid;
+  gap: 24px;
+  padding-block: 28px 48px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.topbar {
+  background: white;
+  border-bottom: 1px solid var(--border);
+}
+.topbar nav {
+  gap: 32px;
+}
+.topbar nav a {
+  padding: 17px 0 14px;
+  font-weight: 500;
+  border-bottom: 3px solid transparent;
+}
+.topbar nav a:hover,
+.topbar nav [aria-current] {
+  color: var(--primary);
+  border-color: currentColor;
+}
+.scenarios {
+  gap: 2px;
+  padding: 3px;
+  background: #f5f5f6;
+  border-radius: 7px;
+}
+.scenarios small {
+  padding: 0 8px;
+}
+.scenarios button {
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  min-height: 26px;
+  font-size: 12px;
+  color: var(--muted);
+  border-radius: 5px;
+}
+.scenarios [aria-pressed="true"] {
+  color: var(--primary);
+  background: white;
+  box-shadow: 0 1px 3px #18181b18;
+}
+.panel {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+}
+.padded {
+  padding: 24px;
+}
+.row,
+.between {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.between {
+  justify-content: space-between;
+}
+.muted {
+  color: var(--muted);
+}
+.positive {
+  color: var(--green);
+}
+.negative {
+  color: var(--red);
+}
+button.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: white;
+}
+button.primary:hover:not(:disabled) {
+  background: #2852a8;
+  color: white;
+}
+button.link {
+  padding: 0;
+  border: none;
+  color: var(--primary);
+  background: none;
+  min-height: 0;
+}
+button.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.badge {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  background: #f4f4f5;
+}
+.badge.negative {
+  background: #fef2f2;
+}
+.badge.positive {
+  background: #ecfdf3;
+}
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  min-width: 0;
+}
+.blank-state {
+  padding: 96px 16px;
+  text-align: center;
+}
+.blank-state p {
+  margin: 10px 0 20px;
+}
+.dashboard-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 760px) {
+  .frame {
+    padding-inline: 14px;
+  }
+  .workspace {
+    gap: 16px;
+    padding-block: 18px 32px;
+  }
+  .topbar nav {
+    gap: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .topbar nav a {
+    padding: 14px 0 11px;
+  }
+  .topbar .frame > small {
+    display: none;
+  }
+  .scenarios {
+    flex: 1;
+    justify-content: space-between;
+    margin-block: 8px;
+    gap: 0;
+  }
+  .scenarios button,
+  .scenarios small {
+    padding-inline: 4px;
+    white-space: nowrap;
+  }
+  .padded {
+    padding: 16px;
+  }
+}
+@media (max-width: 355px) {
+  .scenarios small {
+    display: none;
+  }
+}

@@ -1,0 +1,539 @@
+.overview {
+  min-width: 0;
+  display: grid;
+  gap: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview :where(p, dl, dd, ul) {
+  margin: 0;
+}
+
+.overview .overview-top {
+  min-width: 0;
+  display: grid;
+  gap: 24px;
+}
+
+.overview h2 {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.overview .overview-filters {
+  gap: 16px;
+  font-size: 13px;
+}
+
+.overview .overview-filters select {
+  appearance: none;
+  min-width: 138px;
+  padding: 0 14px;
+  cursor: pointer;
+}
+
+.overview .overview-filters > span {
+  border-left: 1px solid var(--border);
+  padding-left: 16px;
+}
+
+.overview .overview-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 64fr) minmax(0, 36fr);
+  gap: 24px;
+}
+
+.overview .overview-equity,
+.overview .overview-distribution {
+  min-width: 0;
+  min-height: 492px;
+  display: flex;
+  flex-direction: column;
+}
+
+.overview .overview-equity-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px 22px;
+}
+
+.overview .overview-worth-label {
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.overview .overview-worth-row {
+  align-items: baseline;
+  gap: 8px;
+}
+
+.overview .worth {
+  color: var(--ink);
+  font-size: clamp(28px, 3vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.overview .overview-worth-row > span {
+  font-size: 17px;
+}
+
+.overview :is(.overview-worth-row, .overview-metrics, .overview-legend, .overview-month) button {
+  height: auto;
+  min-height: 24px;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.overview
+  :is(.overview-worth-row, .overview-metrics, .overview-legend, .overview-month)
+  button:hover:not(:disabled) {
+  color: var(--primary);
+}
+
+.overview .overview-today {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px clamp(12px, 2vw, 28px);
+}
+
+.overview .overview-today dt {
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.overview .overview-today strong {
+  font-size: clamp(17px, 1.6vw, 20px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.overview .overview-note {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.overview .overview-trend {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  margin-top: 24px;
+  border-top: 1px solid var(--border);
+  padding-top: 24px;
+}
+
+.overview .overview-segments {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  background: #f8f8f8;
+  font-size: 12px;
+}
+
+.overview .overview-segments label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.overview :is(.overview-segments input, .dashboard-visually-hidden) {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  clip-path: inset(50%);
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.overview .overview-segments span {
+  border-radius: 4px;
+  padding: 3px 12px;
+  color: var(--ink);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.overview .overview-segments input:checked + span {
+  background: var(--primary);
+  color: white;
+  font-weight: 500;
+}
+
+.overview .overview-segments input:focus-visible + span,
+.overview :is(button, select, .chart-interaction, .overview-account-table):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.overview .overview-metrics {
+  gap: 2px 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.overview .overview-metrics button {
+  font-size: inherit;
+}
+
+.overview .overview-metrics button[aria-pressed="true"] {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.overview .overview-line {
+  position: relative;
+  flex: 1;
+  min-height: 215px;
+  margin: 6px 0 12px;
+}
+
+.overview :is(.overview-line, .overview-ring) :is(.chart, .chart-interaction) {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.overview .overview-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.overview .overview-returns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+}
+
+.overview .overview-returns > div {
+  display: flex;
+  gap: 5px;
+}
+
+.overview .overview-distribution {
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.overview .overview-distribution > .overview-note {
+  margin-top: 0;
+}
+
+.overview .overview-ring {
+  position: relative;
+  flex: 0 0 auto;
+  width: 176px;
+  height: 176px;
+  align-self: center;
+}
+
+.overview .overview-ring-total {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.overview .overview-ring-total strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.overview :is(.overview-legend, .overview-other) {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.overview .overview-legend {
+  font-size: 14px;
+}
+
+.overview .overview-legend-entry {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) max-content minmax(76px, max-content);
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.overview .overview-legend-entry i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.overview .overview-legend-entry em {
+  font-style: normal;
+}
+
+.overview .overview-legend-entry b {
+  font-weight: 500;
+  text-align: right;
+}
+
+.overview .overview-legend-entry button {
+  justify-self: start;
+  min-height: 0;
+  padding: 0;
+  color: var(--primary);
+  font-size: inherit;
+}
+
+.overview .overview-legend-entry button:hover {
+  text-decoration: underline;
+}
+
+.overview .overview-other {
+  grid-column: 2 / -1;
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
+  font-size: 13px;
+}
+
+.overview .overview-other[hidden] {
+  display: none;
+}
+
+.overview .overview-other .overview-legend-entry {
+  grid-template-columns: minmax(0, 1fr) max-content minmax(76px, max-content);
+}
+
+.overview .overview-detail-link {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.overview .overview-detail-link .link {
+  height: 24px;
+  padding: 0;
+}
+
+.overview .overview-calendar-head,
+.overview .overview-calendar-foot {
+  padding: 16px 24px;
+}
+
+.overview .overview-calendar-head > .row {
+  gap: 8px 24px;
+}
+
+.overview .overview-month {
+  gap: 6px;
+  font-size: 14px;
+}
+
+.overview .overview-month button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.overview .overview-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  border-block: 1px solid var(--border);
+  background: var(--border);
+}
+
+.overview :is(.overview-weekday, .overview-day-blank, .overview-day) {
+  min-width: 0;
+  background: #fafafa;
+}
+
+.overview .overview-weekday {
+  padding: 10px 0;
+  text-align: center;
+  font-size: 12px;
+}
+
+.overview .overview-day {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 5px;
+  min-height: 76px;
+  border: 0;
+  border-radius: 0;
+  padding: 11px 12px;
+  background: white;
+  text-align: left;
+}
+
+.overview .overview-day span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.overview .overview-day strong {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.overview .overview-day[aria-current="date"],
+.overview .overview-day:hover:not(:disabled) {
+  background: #f3f6fc;
+}
+
+.overview .overview-day[aria-current="date"] span {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.overview .overview-day:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.overview .overview-day:focus-visible {
+  z-index: 1;
+  outline-offset: -2px;
+}
+
+.overview .overview-calendar-foot {
+  gap: 4px 12px;
+  padding-block: 10px;
+  font-size: 12px;
+}
+
+.overview .overview-dialog {
+  box-sizing: border-box;
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0;
+  background: white;
+  color: var(--ink);
+}
+
+.overview .overview-dialog-wide {
+  width: min(820px, calc(100% - 32px));
+}
+
+.overview .overview-dialog::backdrop {
+  background: rgb(23 23 23 / 30%);
+}
+
+.overview .overview-dialog-content {
+  min-width: 0;
+}
+
+.overview :is(.overview-account-table, .overview-daily-detail) {
+  margin-top: 16px;
+}
+
+.overview .overview-account-table table {
+  width: 100%;
+}
+
+.overview .overview-account-table :is(th, td) {
+  white-space: nowrap;
+}
+
+.overview .overview-account-table :is(th, td):not(:first-child) {
+  text-align: right;
+}
+
+.overview .overview-daily-detail > div {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+}
+
+.overview .overview-daily-detail dd {
+  font-weight: 600;
+}
+
+@media (max-width: 1023px) {
+  .overview .overview-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview :is(.overview-equity, .overview-distribution) {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 560px) {
+  .overview :is(.overview-equity, .overview-distribution, .overview-dialog-content) {
+    padding: 16px;
+  }
+
+  .overview .overview-filters {
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .overview .overview-filters select {
+    min-width: 0;
+    padding-inline: 9px;
+  }
+
+  .overview .overview-filters > span {
+    padding-left: 8px;
+  }
+
+  .overview .overview-today {
+    width: 100%;
+  }
+
+  .overview .overview-trend {
+    padding-top: 16px;
+  }
+
+  .overview .overview-line {
+    min-height: 182px;
+  }
+
+  .overview :is(.overview-calendar-head, .overview-calendar-foot) {
+    padding-inline: 16px;
+  }
+
+  .overview .overview-calendar-head > .row {
+    gap: 4px 12px;
+  }
+
+  .overview .overview-day {
+    align-items: center;
+    gap: 5px;
+    min-height: 54px;
+    padding: 7px 1px;
+  }
+
+  .overview .overview-day :is(span, strong) {
+    font-size: clamp(9px, 2.4vw, 12px);
+  }
+}

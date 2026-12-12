@@ -1,0 +1,361 @@
+.identity {
+  min-width: 0;
+  display: grid;
+  gap: 24px;
+}
+
+.identity .identity-heading h1,
+.identity h1.identity-heading {
+  font-size: 28px;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+}
+
+.identity h2 {
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.identity .panel {
+  border-radius: 8px;
+}
+
+.identity button {
+  padding-inline: 16px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.identity .identity-list {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.identity .identity-list-heading {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.identity .identity-passkeys-heading {
+  padding-block: 24px;
+  gap: 16px;
+}
+
+.identity .identity-list-heading p,
+.identity .identity-login-heading p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.identity .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.identity .table-scroll:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.identity .identity-list table {
+  width: 100%;
+  white-space: nowrap;
+}
+
+.identity .identity-accounts-table {
+  min-width: 652px;
+}
+
+.identity .identity-passkeys-table {
+  min-width: 545px;
+}
+
+.identity .identity-list th {
+  padding: 12px 24px;
+  color: var(--muted);
+  background: #fff;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.identity .identity-list td {
+  padding: 14px 24px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.identity .identity-passkeys-table td {
+  padding-block: 16px;
+}
+
+.identity .identity-list th:last-child,
+.identity .identity-list td:last-child {
+  text-align: right;
+}
+
+.identity .identity-list tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.identity .identity-accounts-table th:nth-child(1) {
+  width: 18%;
+}
+.identity .identity-accounts-table th:nth-child(2) {
+  width: 13%;
+}
+.identity .identity-accounts-table th:nth-child(3) {
+  width: 15%;
+}
+.identity .identity-passkeys-table th:nth-child(1) {
+  width: 34.5%;
+}
+.identity .identity-passkeys-table th:nth-child(2) {
+  width: 22.75%;
+}
+
+.identity .identity-item-name {
+  font-weight: 500;
+}
+
+.identity .identity-rotation {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.identity .identity-date {
+  font-variant-numeric: tabular-nums;
+}
+
+.identity .identity-passkeys-table .identity-date {
+  font-size: 13px;
+}
+
+.identity .identity-list .identity-empty {
+  text-align: center;
+}
+
+.identity .identity-table-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.identity .identity-list button.link {
+  min-height: 24px;
+  height: auto;
+  padding: 0;
+  font-size: 13px;
+  line-height: 24px;
+  vertical-align: middle;
+}
+
+.identity .identity-list button.link.muted {
+  color: var(--muted);
+}
+
+.identity .identity-list button.link.negative {
+  color: var(--red);
+}
+
+.identity .identity-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 14px;
+  background: #eeedf7;
+}
+
+.identity .identity-status-active {
+  color: var(--green);
+  background: #cef5f1;
+}
+
+.identity .identity-session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 24px;
+}
+
+.identity .identity-session-details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 20px 0 0;
+}
+
+.identity .identity-session-details dt {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.identity .identity-session-details dd {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.identity .identity-session-details .identity-status {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.identity.identity-login {
+  min-height: 100dvh;
+  padding: 24px;
+  place-items: center;
+}
+
+.identity .identity-login-card {
+  box-sizing: border-box;
+  width: min(100%, 420px);
+  padding: 32px;
+}
+
+.identity .identity-login-heading {
+  margin-bottom: 24px;
+}
+
+.identity .identity-login-heading h1 {
+  font-size: 20px;
+  line-height: 28px;
+  letter-spacing: -0.015em;
+}
+
+.identity .identity-login-card button {
+  width: 100%;
+}
+
+.identity .identity-login-message {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.identity .identity-login-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 24px 0;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.identity .identity-login-divider::before,
+.identity .identity-login-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.identity .identity-login-card form {
+  display: grid;
+  gap: 16px;
+}
+
+.identity .identity-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+.identity .identity-field input,
+.identity .identity-field select {
+  box-sizing: border-box;
+  width: 100%;
+  padding-inline: 12px;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.identity .identity-field input::placeholder {
+  opacity: 1;
+  color: var(--muted);
+}
+
+.identity .identity-login-card button[type="submit"] {
+  margin-top: 4px;
+}
+
+.identity .identity-dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 48px));
+  padding: 24px;
+  color: var(--ink);
+}
+
+.identity .identity-dialog::backdrop {
+  background: #1a1b2252;
+}
+
+.identity .identity-dialog p {
+  margin: 8px 0 16px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.identity .identity-dialog-actions {
+  justify-content: flex-end;
+  margin-top: 24px;
+}
+
+.identity .identity-notice {
+  position: fixed;
+  z-index: 2;
+  inset: auto 24px 24px auto;
+  max-width: calc(100% - 48px);
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #2f3038;
+  color: #fff;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.identity > [role="status"]:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+@media (max-width: 767px) {
+  .identity .identity-session {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+}
+
+@media (max-width: 599px) {
+  .identity .identity-list-heading,
+  .identity .identity-list th,
+  .identity .identity-list td {
+    padding-inline: 16px;
+  }
+
+  .identity .identity-passkeys-heading {
+    padding-block: 16px;
+  }
+
+  .identity .identity-session-details {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 16px;
+  }
+
+  .identity .identity-login-card {
+    padding: 24px;
+  }
+}

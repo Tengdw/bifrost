@@ -95,7 +95,7 @@ interface Position {
   cents: number | null;
 }
 
-function positions(index: number, scenario: PreviewScenario): Position[] {
+export function positions(index: number, scenario: PreviewScenario): Position[] {
   const { equityCents, weights } = fixtures[index];
   const closing = histories[index].at(-1)!.closing;
   const spot = Math.round(closing * weights.spot);
@@ -105,7 +105,7 @@ function positions(index: number, scenario: PreviewScenario): Position[] {
     return [
       { wallet: "funding", symbol: "USDT", cents: funding },
       { wallet: "earn", symbol: "ETH", cents: earn },
-      { wallet: "trading", symbol: "BTC", cents: closing - funding - earn },
+      { wallet: "trading", symbol: "交易账户净权益", cents: closing - funding - earn },
     ];
   const bnb = Math.round(closing * 0.004);
   return [
