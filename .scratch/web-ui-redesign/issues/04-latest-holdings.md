@@ -34,13 +34,15 @@ npm --prefix ui-preview run build
 BIFROST_COLLECTION_SCREENSHOTS="$PWD/.bifrost/holdings-screenshots" node web/tests/latest-holdings.browser.mjs
 npm --prefix web run test:browser:precision
 npm --prefix web run test:browser:shell
+npm --prefix web run test:browser:dashboard
+node web/tests/dashboard-equity-range.browser.mjs
 npm --prefix ui-preview run test:browser
 ```
 
 - **US-12 至 US-14**：合成币安、OKX 与停用账号。仅有效账号和钱包可提交，切换账号剔除失效钱包，显式选择全部失效时禁止提交。重新读取只发 GET，立即采集发送选区 POST。模拟同批已在执行，显示复用、等待、请求、超时、下次重试和权限失败，任务结束后自动重读；刚跟踪的失败诊断即使本批快照未发布也保留。验证旧账号的慢响应不覆盖新选区。
 - **US-15 至 US-20**：800 USD 现金加 2 股每股 100 USD 的美股，显示总额和小计 1,000.00 USD。缺价时数量仍为 2 股，完整总额为「—」，小计为 800.00 USD。确认空钱包显示零，未观察、尚无批次及 503 各有独立内容。核对钱包和类别、股票只占一行、50.00 USD 合成 OKX 交易账户净权益、展开时的时间、汇率、价格来源及余额组成。未参与账号只提示一次，旧观察单列，金额和数量遮蔽后仍可查看诊断。
 - **导航**：默认持仓、仓位使用同一选区及批次。键盘进入、刷新、前进后退通过。readonly 显示重放标签，synthetic 不开放重放，snapshot 只开放持仓且直达受限标签不发送账号、采集或仓位请求。仓位内容沿用现有实现，重放面板与账号管理快捷联动分别由 06、08 接入。
-- **工程检查**：正式 lint、格式检查、16 个单测及构建通过；既有精度、工作区壳层及新增持仓浏览器测试通过。离线构建为单个 HTML，断网验证七页及既有交互通过。11 票负责更新整合冒烟脚本中持仓内嵌仓位和旧分布表的定位。
+- **工程检查**：正式 lint、格式检查、16 个单测及构建通过；既有精度、工作区壳层及新增持仓浏览器测试通过。看板跨页脚本的持仓段沿用原断言，按新明细控件和仓位标签操作。离线构建为单个 HTML，断网验证七页及既有交互通过。11 票负责更新整合冒烟脚本中持仓内嵌仓位和旧分布表的定位。
 
 ### 四档截图
 

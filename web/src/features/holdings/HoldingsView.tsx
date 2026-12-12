@@ -43,7 +43,7 @@ export function HoldingsSummary({
           </div>
         </dl>
       </Panel>
-      <Panel padded>
+      <Panel padded aria-label="采集状态与估值完整性">
         <h2>采集状态与估值完整性</h2>
         <div className="collection-status-list">{status}</div>
       </Panel>
@@ -93,7 +93,7 @@ export function HoldingsDistribution({
 
   return (
     <div className="collection-holdings-grid collection-breakdown">
-      <Panel padded>
+      <Panel padded aria-label="资产分布">
         <div className="between">
           <h2>资产分布</h2>
           <div

@@ -189,16 +189,23 @@ export function Workspace({
   const activeStatuses = selectedTrackedStatuses.filter((row) =>
     activeBatchIds.has(row.batchId),
   );
-  // 最新快照可能仍指向旧批次，继续保留刚跟踪任务的最终诊断。
-  const visibleStatuses = selectedTrackedStatuses.length
-    ? selectedTrackedStatuses
-    : selectedStatuses(
-        latestStatuses?.batchId === latestBatchId ? latestStatuses.rows : [],
-      );
+  const batchStatuses = selectedStatuses(
+    latestStatuses?.batchId === latestBatchId ? latestStatuses.rows : [],
+  );
+  // 本次任务失败时，最新快照仍可能指向更早的成功批次。
+  const trackedIncomplete = selectedTrackedStatuses.some(
+    ({ state }) => state !== "succeeded" && state !== "running",
+  );
+  const visibleStatuses = activeStatuses.length
+    ? activeStatuses
+    : trackedIncomplete || !batchStatuses.length
+      ? selectedTrackedStatuses
+      : batchStatuses;
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
     setLatestBatchId(null);
+    if (!tasks.length) setStatuses([]);
     const scopes = new Set(
       enabledSelection(items, ids).flatMap((account) => account.wallets),
     );
