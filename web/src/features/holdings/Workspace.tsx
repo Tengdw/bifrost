@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Alert, Button, Select, Table } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { Alert, Select } from "antd";
 import {
   accounts,
   activeSync,
@@ -16,6 +16,29 @@ import {
   scopeLabel,
 } from "../../shared/accountScopes";
 import { Latest } from "./Latest";
+import {
+  collectionTabs,
+  CollectionChip,
+  CollectionTable,
+  CollectionToolbar,
+} from "./CollectionLayout";
+import { Panel } from "../../shared/ui/components";
+
+type CollectionMode = "readonly" | "synthetic" | "snapshot";
+
+function workspaceTabs(mode: CollectionMode) {
+  return collectionTabs
+    .filter(
+      ({ page }) =>
+        page === "holdings" ||
+        (page === "positions" && mode !== "snapshot") ||
+        mode === "readonly",
+    )
+    .map((tab) => ({
+      ...tab,
+      href: tab.page === "holdings" ? "/latest" : "/latest?tab=" + tab.page,
+    }));
+}
 
 const retryReasons = new Map([
   ["timeout", "请求超时"],
@@ -64,6 +87,7 @@ const incompleteReasons: Partial<Record<SyncStatus["state"], string>> = {
   skipped: "本批跳过该钱包",
 };
 const syncReadError = "刷新状态读取失败，请重新读取。";
+const reusedMessage = "正在复用已有刷新任务。";
 
 function statusLabel(row: SyncStatus) {
   if (row.state !== "running") return syncStates[row.state];
@@ -108,13 +132,28 @@ function enabledSelection(accounts: Account[], selected: string[]) {
   );
 }
 
-export function Workspace() {
+export function Workspace({
+  mode,
+  location,
+  onUnauthorized,
+}: {
+  mode: CollectionMode;
+  location: string;
+  onUnauthorized: () => void;
+}) {
+  const managed = mode !== "snapshot";
+  const tabs = workspaceTabs(mode);
+  const requestedTab = new URL(location, window.location.href).searchParams.get(
+    "tab",
+  );
+  const tab =
+    tabs.find(({ page }) => page === requestedTab)?.page ?? "holdings";
   const amountsHidden = useAmountsHidden();
   const diagnosticText = (text: string) =>
     amountsHidden ? maskDiagnostic(text) : text;
   const [items, setItems] = useState<Account[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
-  const [wallets, setWallets] = useState<Wallet[]>([]);
+  const [wallets, setWallets] = useState<Wallet[] | null>(null);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
   const [statuses, setStatuses] = useState<SyncStatus[]>([]);
@@ -125,13 +164,15 @@ export function Workspace() {
   }>();
   const [tasks, setTasks] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const refreshAccounts = enabledSelection(items, selected);
   const refreshScopes = orderedScopes(
     refreshAccounts.flatMap((account) => account.wallets),
   );
-  const selectedScopes = wallets.filter((wallet) =>
+  const selectedScopes = wallets?.filter((wallet) =>
     refreshScopes.includes(wallet),
   );
+  const canCollect = (selectedScopes ?? refreshScopes).length > 0;
   const accountLabels = new Map(
     items.map((account) => [account.id, accountLabel(account)]),
   );
@@ -148,40 +189,51 @@ export function Workspace() {
   const activeStatuses = selectedTrackedStatuses.filter((row) =>
     activeBatchIds.has(row.batchId),
   );
+  const batchStatuses = selectedStatuses(
+    latestStatuses?.batchId === latestBatchId ? latestStatuses.rows : [],
+  );
+  // 本次任务失败时，最新快照仍可能指向更早的成功批次。
+  const trackedIncomplete = selectedTrackedStatuses.some(
+    ({ state }) => state !== "succeeded" && state !== "running",
+  );
   const visibleStatuses = activeStatuses.length
     ? activeStatuses
-    : selectedStatuses(
-        latestStatuses?.batchId === latestBatchId
-          ? latestStatuses.rows
-          : statuses.filter((row) => row.batchId === latestBatchId),
-      );
+    : trackedIncomplete || !batchStatuses.length
+      ? selectedTrackedStatuses
+      : batchStatuses;
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
     setLatestBatchId(null);
+    if (!tasks.length) setStatuses([]);
     const scopes = new Set(
       enabledSelection(items, ids).flatMap((account) => account.wallets),
     );
-    setWallets((current) => current.filter((wallet) => scopes.has(wallet)));
+    setWallets(
+      (current) => current?.filter((wallet) => scopes.has(wallet)) ?? null,
+    );
   }
 
   useEffect(() => {
+    if (!managed) return;
     const c = new AbortController();
     accounts(c.signal)
       .then((next) => {
-        if (!c.signal.aborted) setItems(next);
+        if (c.signal.aborted) return;
+        setItems(next);
+        setError((current) =>
+          current === "账号列表读取失败，请重试。" ? "" : current,
+        );
       })
       .catch((e: unknown) => {
-        if (!c.signal.aborted)
-          setError(
-            e instanceof RequestError && e.status === 401
-              ? "会话已过期，请重新登录。"
-              : "账号列表读取失败，请重试。",
-          );
+        if (c.signal.aborted) return;
+        if (e instanceof RequestError && e.status === 401) onUnauthorized();
+        else setError("账号列表读取失败，请重试。");
       });
     return () => c.abort();
-  }, [version]);
+  }, [managed, version, onUnauthorized]);
   useEffect(() => {
+    if (!managed) return;
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -209,10 +261,15 @@ export function Workspace() {
           timer = setTimeout(() => void poll(), 1000);
         else {
           setTasks([]);
+          setError((current) => (current === reusedMessage ? "" : current));
           setVersion((v) => v + 1);
         }
       } catch (error: unknown) {
         if (c.signal.aborted) return;
+        if (error instanceof RequestError && error.status === 401) {
+          onUnauthorized();
+          return;
+        }
         if (tasks.length) {
           setError(syncReadError);
           timer = setTimeout(() => void poll(), 5000);
@@ -229,9 +286,9 @@ export function Workspace() {
       c.abort();
       clearTimeout(timer);
     };
-  }, [tasks, version]);
+  }, [managed, tasks, version, onUnauthorized]);
   useEffect(() => {
-    if (!latestBatchId) return;
+    if (!managed || !latestBatchId) return;
     const c = new AbortController();
     sync(latestBatchId, c.signal)
       .then((rows) => {
@@ -242,20 +299,15 @@ export function Workspace() {
         if (!c.signal.aborted) setLatestStatuses(undefined);
       });
     return () => c.abort();
-  }, [latestBatchId]);
+  }, [managed, latestBatchId]);
   async function request() {
+    if (sendingRef.current || !canCollect) return;
+    sendingRef.current = true;
     setError("");
     setSending(true);
     try {
       const ids = refreshAccounts.map(({ id }) => id);
-      if (!ids.length) {
-        setError("请先绑定或选择已启用账号。");
-        return;
-      }
-      const result = await refresh(
-        ids,
-        selectedScopes.length ? selectedScopes : undefined,
-      );
+      const result = await refresh(ids, selectedScopes ?? undefined);
       if (!result.length) setError("本次选择没有可采集的钱包。");
       else {
         setStatuses(
@@ -270,26 +322,31 @@ export function Workspace() {
           ...new Set([...current, ...result.map((row) => row.batchId)]),
         ]);
         if (result.some((r) => r.state === "already_running"))
-          setError("正在复用已有刷新任务。");
+          setError(reusedMessage);
       }
-    } catch {
-      setError("无法开始刷新，请确认账号已启用并重试。");
+    } catch (error: unknown) {
+      if (error instanceof RequestError && error.status === 401)
+        onUnauthorized();
+      else setError("无法开始刷新，请确认账号已启用并重试。");
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
-  return (
-    <>
-      <section className="bf-panel" aria-labelledby="collection-controls-title">
-        <div className="bf-panel-heading">
-          <div>
-            <h2 id="collection-controls-title">采集范围</h2>
-            <p>选择需要查看的账号，以及本次采集的钱包。</p>
-          </div>
-        </div>
-        <div className="controls">
-          <label>
-            账号范围
+  const controls = managed && (
+    <CollectionToolbar
+      label="采集范围"
+      canCollect={canCollect}
+      busy={sending}
+      onRead={() => {
+        if (!tasks.length) setStatuses([]);
+        setVersion((v) => v + 1);
+      }}
+      onCollect={() => void request()}
+      filters={
+        <>
+          <label className="collection-field collection-account">
+            <span className="muted">账号范围</span>
             <Select
               mode="multiple"
               allowClear
@@ -303,114 +360,111 @@ export function Workspace() {
               }))}
             />
           </label>
-          <label>
-            刷新钱包
+          <label className="collection-field collection-wallet">
+            <span className="muted">刷新钱包</span>
             <Select
               mode="multiple"
               allowClear
               aria-label="刷新钱包"
-              placeholder="所选启用账号的全部钱包"
+              placeholder={
+                wallets === null ? "所选启用账号的全部钱包" : "请选择钱包"
+              }
               disabled={refreshScopes.length === 0}
-              value={selectedScopes}
-              onChange={setWallets}
-              options={refreshScopes.map((value) => ({
-                value,
-                label: scopeLabel(value),
-              }))}
+              value={selectedScopes?.map((wallet) => "wallet/" + wallet) ?? []}
+              onChange={(values) =>
+                setWallets(
+                  values.includes("all")
+                    ? null
+                    : values.map((value) => value.slice("wallet/".length)),
+                )
+              }
+              options={[
+                { value: "all", label: "全部可采集钱包" },
+                ...refreshScopes.map((wallet) => ({
+                  value: "wallet/" + wallet,
+                  label: scopeLabel(wallet),
+                })),
+              ]}
             />
           </label>
-          <div className="bf-actions">
-            <Button
-              type="primary"
-              loading={sending}
-              disabled={refreshScopes.length === 0}
-              onClick={() => void request()}
-            >
-              立即采集
-            </Button>
-            <Button
-              onClick={() => {
-                if (!tasks.length) setStatuses([]);
-                setVersion((v) => v + 1);
-              }}
-            >
-              重新读取
-            </Button>
-          </div>
-        </div>
-        {activeStatuses.length > 0 && (
-          <p className="bf-panel-note" role="status">
-            正在跟踪采集进度…
-          </p>
-        )}
-        {error && <Alert type="info" message={error} />}
-        {visibleStatuses.length > 0 && (
-          <Table
-            className="bf-sync-table"
-            size="small"
-            scroll={{ x: 880 }}
-            rowKey={(r) => r.batchId + r.accountId + r.wallet}
-            pagination={false}
-            dataSource={visibleStatuses}
-            columns={[
-              {
-                title: "账号",
-                dataIndex: "accountId",
-                render: (id: string) => accountLabels.get(id) ?? id,
-              },
-              {
-                title: "钱包",
-                dataIndex: "wallet",
-                render: scopeLabel,
-              },
-              {
-                title: "状态",
-                dataIndex: "state",
-                render: (_, row) => (
-                  <span className="bf-status" data-state={row.state}>
-                    {statusLabel(row)}
-                  </span>
-                ),
-              },
-              {
-                title: "重试次数",
-                dataIndex: "retryCount",
-                align: "right",
-                render: (count: number | undefined) => count ?? "—",
-              },
-              {
-                title: "请求失败原因",
-                key: "retryReason",
-                render: (_, row) => diagnosticText(retryDetail(row)),
-              },
-              {
-                title: "下次重试",
-                dataIndex: "nextRetryAt",
-                render: (at: SyncStatus["nextRetryAt"], row) =>
-                  row.state === "running" &&
-                  row.requestPhase === "waiting" &&
-                  at ? (
-                    <time dateTime={at}>{displayTime(at)}</time>
-                  ) : (
-                    "—"
-                  ),
-              },
-              {
-                title: "说明",
-                key: "reason",
-                render: (_, row) => diagnosticText(statusDetail(row)),
-              },
-            ]}
-          />
-        )}
-      </section>
-      <Latest
-        accountIds={selected}
-        revision={version}
-        managed
-        accountNames={items}
-        onBatchChange={setLatestBatchId}
-      />
-    </>
+        </>
+      }
+    >
+      {activeStatuses.length > 0 && (
+        <p className="bf-panel-note" role="status">
+          正在跟踪采集进度…
+        </p>
+      )}
+      {error && <Alert type="info" message={error} />}
+      {visibleStatuses.length > 0 && (
+        <CollectionTable
+          title="采集进度"
+          columns={[
+            "账号",
+            "钱包",
+            "状态",
+            "重试次数",
+            "请求失败原因",
+            "下次重试",
+            "说明",
+          ]}
+          numeric={[3]}
+          empty="暂无采集任务"
+        >
+          {visibleStatuses.map((row) => (
+            <tr key={[row.batchId, row.accountId, row.wallet].join("/")}>
+              <td>{accountLabels.get(row.accountId) ?? row.accountId}</td>
+              <td>{scopeLabel(row.wallet)}</td>
+              <td>
+                <CollectionChip
+                  tone={
+                    row.state === "succeeded"
+                      ? "good"
+                      : row.state === "running"
+                        ? "info"
+                        : "bad"
+                  }
+                >
+                  {statusLabel(row)}
+                </CollectionChip>
+              </td>
+              <td className="collection-number">{row.retryCount ?? "—"}</td>
+              <td className="collection-reason">
+                {diagnosticText(retryDetail(row))}
+              </td>
+              <td>
+                {row.state === "running" &&
+                row.requestPhase === "waiting" &&
+                row.nextRetryAt ? (
+                  <time dateTime={row.nextRetryAt}>
+                    {displayTime(row.nextRetryAt)}
+                  </time>
+                ) : (
+                  "—"
+                )}
+              </td>
+              <td className="collection-reason">
+                {diagnosticText(statusDetail(row))}
+              </td>
+            </tr>
+          ))}
+        </CollectionTable>
+      )}
+    </CollectionToolbar>
+  );
+  return (
+    <Latest
+      tab={tab}
+      tabs={tabs}
+      controls={controls}
+      replay={
+        tab === "replay" && <Panel padded>交易重放可从账号管理进入。</Panel>
+      }
+      accountIds={selected}
+      revision={version}
+      accountNames={items}
+      onBatchChange={setLatestBatchId}
+      onUnauthorized={onUnauthorized}
+    />
   );
 }

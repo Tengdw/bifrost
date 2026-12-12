@@ -2,9 +2,19 @@ import { displayTime } from "../../shared/displayTime";
 import { compareDecimal } from "../../shared/decimal";
 import { Positions } from "./Positions";
 import { useEffect, useState } from "react";
-import { Alert, Button, Segmented, Select, Table } from "antd";
+import type { ComponentProps, ReactNode } from "react";
+import { followWorkspaceLink } from "../../workspaceNavigation";
+import { CollectionLayout, CollectionTable } from "./CollectionLayout";
+import {
+  HoldingsSummary,
+  HoldingsDistribution,
+  HoldingsTable,
+} from "./HoldingsView";
+import type { DistributionMode } from "./HoldingsView";
+import { Panel } from "../../shared/ui/components";
+import { Alert, Button } from "antd";
 import { latest, RequestError } from "../../api/snapshots";
-import type { Account, Group } from "../../api/snapshots";
+import type { Account } from "../../api/snapshots";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
 import {
   MASKED_AMOUNT,
@@ -85,39 +95,44 @@ function percentage(ratio: string | null) {
   );
 }
 type State =
-  | { kind: "loading" | "running" | "login" | "error" | "empty" }
+  | { kind: "loading" | "running" | "error" | "empty" }
   | { kind: "ready"; data: Awaited<ReturnType<typeof latest>> };
 export function Latest({
   accountIds = [],
   revision = 0,
-  managed = false,
+  tab,
+  tabs,
+  controls,
+  replay,
+  onUnauthorized,
   accountNames = [],
   onBatchChange,
 }: {
   accountIds?: string[];
   revision?: number;
-  managed?: boolean;
+  tab: ComponentProps<typeof CollectionLayout>["activeTab"];
+  tabs: ComponentProps<typeof CollectionLayout>["tabs"];
+  controls?: ReactNode;
+  replay?: ReactNode;
+  onUnauthorized: () => void;
   accountNames?: Account[];
   onBatchChange?: (batchId: string | null) => void;
 }) {
-  const amountsHidden = useAmountsHidden();
-  const formats = useProviderAmountFormatters();
-  const { assetAmount } = formats();
-  const usdAmount = (value: string | null | undefined) =>
-    amountsHidden && value != null ? MASKED_AMOUNT : assetAmount(value, "USD");
-  const usdPrice = (value: string) => assetAmount(value, "USD");
-  const diagnosticText = (reasons: string[]) =>
-    displayEquitySymbols(
-      (amountsHidden ? reasons.map(maskDiagnostic) : reasons).join("；"),
-    );
   const [state, setState] = useState<State>({ kind: "loading" });
   const [attempt, retry] = useState(0);
-  const [mode, setMode] = useState("按钱包");
-  const [holdingScope, setHoldingScope] = useState<string>();
-  const [holdingClass, setHoldingClass] = useState<string>();
+  const [mode, setMode] = useState<DistributionMode>("wallet");
+  const [filters, setFilters] = useState<{
+    wallet?: string;
+    assetClass?: string;
+  }>({});
+
+  const accountKey = accountIds.join(",");
+  const queryKey = [accountKey, revision, attempt].join("/");
+  const [responseKey, setResponseKey] = useState(queryKey);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    setResponseKey(queryKey);
     setState({ kind: "loading" });
     onBatchChange?.(null);
     latest(controller.signal, accountIds)
@@ -137,57 +152,160 @@ export function Latest({
           timer = setTimeout(() => retry((n) => n + 1), 1000);
           return;
         }
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          if (e instanceof RequestError && e.status === 401) {
+            onUnauthorized();
+            return;
+          }
           setState({
             kind:
-              e instanceof RequestError && e.status === 401
-                ? "login"
-                : e instanceof RequestError && e.missingSnapshot
-                  ? "empty"
-                  : "error",
+              e instanceof RequestError && e.missingSnapshot
+                ? "empty"
+                : "error",
           });
+        }
       });
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [attempt, accountIds.join(","), revision, onBatchChange]);
-  if (state.kind !== "ready")
-    return (
-      <section className="bf-panel bf-empty-state" aria-live="polite">
+  }, [queryKey, onBatchChange, onUnauthorized]);
+  const current: State = responseKey === queryKey ? state : { kind: "loading" };
+  const observedAt =
+    current.kind === "ready" ? current.data.overview.observedAt : null;
+  const layout = (children: ReactNode) => (
+    <CollectionLayout
+      observation={
+        observedAt ? (
+          <>
+            北京时间{" "}
+            <time dateTime={observedAt}>{displayTime(observedAt)}</time>
+          </>
+        ) : (
+          "—"
+        )
+      }
+      tabs={tabs}
+      activeTab={tab}
+      controls={controls}
+      onLinkClick={followWorkspaceLink}
+    >
+      {children}
+    </CollectionLayout>
+  );
+  if (tab === "replay") return layout(replay);
+  if (current.kind !== "ready")
+    return layout(
+      <Panel padded className="collection-state" aria-live="polite">
         <p>
-          {state.kind === "running"
+          {current.kind === "running"
             ? "正在采集，结束后自动读取…"
-            : state.kind === "loading"
+            : current.kind === "loading"
               ? "正在读取同批持仓…"
-              : state.kind === "empty"
+              : current.kind === "empty"
                 ? "暂无已采集批次"
-                : state.kind === "login"
-                  ? "会话已过期，请重新登录。"
-                  : "读取失败，请重试。"}
+                : "读取失败，请重试。"}
         </p>
-        {state.kind !== "loading" && state.kind !== "running" && (
-          <Button
-            onClick={() =>
-              state.kind === "login"
-                ? window.location.reload()
-                : retry(attempt + 1)
-            }
-          >
-            {state.kind === "login" ? "重新登录" : "重新读取"}
-          </Button>
+        {current.kind !== "loading" && current.kind !== "running" && (
+          <Button onClick={() => retry((n) => n + 1)}>重新读取</Button>
         )}
-      </section>
+      </Panel>,
     );
-  const { overview: o } = state.data;
+  const { overview } = current.data;
+  const accountMap = new Map(
+    accountNames.map((account) => [account.id, account]),
+  );
+  const { uncollectedAccountIds, notices } = coverageMessages(
+    overview.coverage.reasons,
+    accountMap,
+  );
+  const unobservedScopes = overview.accountRows.flatMap(
+    ({ accountId, wallets }) =>
+      wallets.flatMap(({ wallet, coverage }) =>
+        positionScopes.has(wallet) &&
+        coverage.reasons.includes(wallet + " 未观察")
+          ? [{ accountId, wallet, reason: wallet + " 未观察" }]
+          : [],
+      ),
+  );
+  return layout(
+    <>
+      <div className="collection-holdings-content" hidden={tab !== "holdings"}>
+        <HoldingsDetails
+          data={current.data}
+          accountNames={accountNames}
+          mode={mode}
+          onMode={setMode}
+          filters={filters}
+          onFilters={setFilters}
+        />
+      </div>
+      {tab === "positions" && (
+        <>
+          {uncollectedAccountIds.size > 0 && (
+            <CollectionNotices notices={notices} />
+          )}
+          <Positions
+            accountIds={accountIds}
+            accountNames={accountNames}
+            batchId={overview.batchId}
+            complete={overview.coverage.quality === "complete"}
+            unobservedScopes={unobservedScopes}
+            uncollectedAccountIds={uncollectedAccountIds}
+          />
+        </>
+      )}
+    </>,
+  );
+}
+
+function CollectionNotices({ notices }: { notices: string[] }) {
+  const hidden = useAmountsHidden();
+  return (
+    <Alert
+      type="warning"
+      message={displayEquitySymbols(
+        (hidden ? notices.map(maskDiagnostic) : notices).join("；"),
+      )}
+    />
+  );
+}
+
+function HoldingsDetails({
+  data,
+  accountNames,
+  mode,
+  onMode,
+  filters,
+  onFilters,
+}: {
+  data: Awaited<ReturnType<typeof latest>>;
+  accountNames: Account[];
+  mode: DistributionMode;
+  onMode: (mode: DistributionMode) => void;
+  filters: { wallet?: string; assetClass?: string };
+  onFilters: (filters: { wallet?: string; assetClass?: string }) => void;
+}) {
+  const amountsHidden = useAmountsHidden();
+  const formats = useProviderAmountFormatters();
+  const { assetAmount } = formats();
+  const usdAmount = (value: string | null | undefined) =>
+    amountsHidden && value != null ? MASKED_AMOUNT : assetAmount(value, "USD");
+  const usdPrice = (value: string) => assetAmount(value, "USD");
+  const diagnosticText = (reasons: string[]) =>
+    displayEquitySymbols(
+      (amountsHidden ? reasons.map(maskDiagnostic) : reasons).join("；"),
+    );
+  const { wallet: holdingScope, assetClass: holdingClass } = filters;
+  const { overview: o } = data;
   const accounts = new Map(
     accountNames.map((account) => [account.id, account]),
   );
   const {
     notices,
     diagnostics,
-    uncollectedAccountIds,
     hasObservedPartialEarn,
+    uncollectedAccountIds,
   } = coverageMessages(o.coverage.reasons, accounts);
   const providers = new Map(
     o.accountRows.map((row) => [row.accountId, row.provider]),
@@ -197,22 +315,12 @@ export function Latest({
     providers.get(id) ||
     accounts.get(id)?.provider ||
     (wallet === "trading" ? "okx" : undefined);
-  const items = state.data.items.filter(
+  const items = data.items.filter(
     (row) =>
       providerOf(row.accountId, row.provider, row.wallet) !== "okx" ||
       compareDecimal(row.quantity, "0") !== 0,
   );
-  const unobservedPositionScopes = o.accountRows.flatMap(
-    ({ accountId, wallets }) =>
-      wallets.flatMap(({ wallet, coverage }) => {
-        if (!positionScopes.has(wallet)) return [];
-        const reason = coverage.reasons.find(
-          (entry) => entry === wallet + " 未观察",
-        );
-        return reason ? [{ accountId, wallet, reason }] : [];
-      }),
-  );
-  const wallets = mode === "按钱包";
+  const wallets = mode === "wallet";
   const groups = wallets
     ? o.allocation.map((g) => ({ ...g, key: g.wallet }))
     : o.assetClassAllocation.map((g) => ({ ...g, key: g.assetClass }));
@@ -274,147 +382,156 @@ export function Latest({
 
   return (
     <>
-      <section
-        className="bf-panel bf-holdings-summary"
-        aria-labelledby="holdings-summary-title"
-      >
-        <div className="bf-panel-heading">
-          <div>
-            <h2 id="holdings-summary-title">本批资产</h2>
-            <p className="bf-observed-at">
-              <span>{managed ? "所选账号" : "合成账号"} · 观察时间</span>
-              {o.observedAt ? (
-                <time dateTime={o.observedAt}>{displayTime(o.observedAt)}</time>
-              ) : (
-                <span>{hasObservedPartialEarn ? "—" : "暂无成功观察"}</span>
-              )}
+      <HoldingsSummary
+        complete={o.totalUsd !== null}
+        total={usdAmount(o.totalUsd)}
+        subtotal={usdAmount(o.pricedSubtotalUsd)}
+        reason={
+          o.totalUsd === null
+            ? "本批存在未观察或待核对的资产"
+            : "涵盖所选账号的全部钱包"
+        }
+        status={
+          <>
+            <p>
+              {o.observedAt
+                ? "已有本批观察"
+                : hasObservedPartialEarn
+                  ? "已采集，部分资产待核对"
+                  : "暂无成功观察"}
             </p>
-          </div>
-        </div>
-        <dl className="metrics">
-          <div>
-            <dt>组合总额（USD）</dt>
-            <dd>
-              <strong>{usdAmount(o.totalUsd)}</strong>
-            </dd>
-          </div>
-          <div>
-            <dt>已估值小计（USD）</dt>
-            <dd>
-              <strong>{usdAmount(o.pricedSubtotalUsd)}</strong>
-            </dd>
-          </div>
-        </dl>
-        {notices.length > 0 && (
-          <Alert type="warning" showIcon message={diagnosticText(notices)} />
-        )}
-        {diagnostics.length > 0 && (
-          <details>
-            <summary>采集诊断</summary>
-            <div>{diagnosticText(diagnostics)}</div>
-          </details>
-        )}
-      </section>
-      <section className="bf-panel" aria-labelledby="holdings-allocation-title">
-        <div className="bf-panel-heading">
-          <h2 id="holdings-allocation-title">资产分布</h2>
-          <Segmented
-            aria-label="资产分布方式"
-            value={mode}
-            options={["按钱包", "按资产类别"]}
-            onChange={setMode}
-          />
-        </div>
-        <Table
-          size="small"
-          pagination={false}
-          scroll={{ x: 600 }}
-          dataSource={groups}
-          columns={[
-            {
-              title: "分组",
-              dataIndex: "key",
-              render: wallets ? holdingScopeLabel : assetClassLabel,
-            },
-            {
-              title: wallets ? "钱包总额（USD）" : "类别总额（USD）",
-              dataIndex: "valueUsd",
-              align: "right",
-              render: usdAmount,
-            },
-            {
-              title: "已估值小计（USD）",
-              dataIndex: "pricedSubtotalUsd",
-              align: "right",
-              render: usdAmount,
-            },
-            ...(groups.some((g) => g.share !== null)
-              ? [
-                  {
-                    title: "占比",
-                    dataIndex: "share",
-                    align: "right",
-                    render: percentage,
-                  } as const,
-                ]
-              : []),
-            {
-              title: "说明",
-              render: (_: unknown, r: Group) =>
-                diagnosticText(
-                  coverageMessages(r.coverage.reasons, accounts, true).notices,
-                ) || (r.coverage.quality === "complete" ? "完整" : "部分覆盖"),
-            },
-          ]}
-        />
-      </section>
-      <section className="bf-panel" aria-labelledby="holdings-items-title">
-        <div className="bf-panel-heading">
-          <div>
-            <h2 id="holdings-items-title">同批持仓明细</h2>
-            <p>展开持仓查阅观察时间、价格证据和余额组成。</p>
-          </div>
-          <div className="bf-actions">
+            {o.accountRows
+              .filter(({ accountId }) => !uncollectedAccountIds.has(accountId))
+              .map(({ accountId, wallets }) => (
+                <div className="collection-status-item" key={accountId}>
+                  <strong>{renderAccount(accountId)}</strong>
+                  <p>
+                    {wallets
+                      .map(
+                        ({ wallet, coverage }) =>
+                          `${holdingScopeLabel(wallet)} · ${coverage.quality === "complete" ? "估值完整" : coverage.reasons.includes(wallet + " 未观察") ? "未观察" : "待核对"}`,
+                      )
+                      .join("；")}
+                  </p>
+                </div>
+              ))}
+            {notices.length > 0 && (
+              <Alert type="warning" message={diagnosticText(notices)} />
+            )}
+            {diagnostics.length > 0 && (
+              <details>
+                <summary>采集诊断</summary>
+                <div>{diagnosticText(diagnostics)}</div>
+              </details>
+            )}
+          </>
+        }
+      />
+      <HoldingsDistribution
+        mode={mode}
+        onMode={onMode}
+        chartAmount={usdAmount(o.pricedSubtotalUsd)}
+        chartNote={
+          o.totalUsd === null
+            ? "本批完整总额未知，完整权益占比留空。"
+            : "占比按本批完整总额计算。"
+        }
+        groups={groups.map((group) => ({
+          key: group.key,
+          label: wallets
+            ? holdingScopeLabel(group.key)
+            : assetClassLabel(group.key),
+          total: group.valueUsd === null ? null : usdAmount(group.valueUsd),
+          subtotal: usdAmount(group.pricedSubtotalUsd),
+          zero:
+            !amountsHidden &&
+            group.valueUsd !== null &&
+            compareDecimal(group.valueUsd, "0") === 0,
+          share: group.share,
+          shareText: percentage(group.share),
+          note:
+            diagnosticText(
+              coverageMessages(group.coverage.reasons, accounts, true).notices,
+            ) ||
+            (group.coverage.quality === "complete" ? undefined : "部分覆盖"),
+        }))}
+      />
+      <HoldingsTable
+        sorted
+        empty={
+          confirmedEmpty
+            ? "已确认空仓"
+            : "本批持仓未观察或不完整，请查看缺失原因"
+        }
+        filters={
+          <>
             {holdingScopes.length > 0 && (
-              <Select
+              <select
                 aria-label="持仓钱包"
                 value={visibleScope ?? ""}
-                onChange={setHoldingScope}
-                options={[
-                  { value: "", label: "全部钱包" },
-                  ...holdingScopes.map((value) => ({
-                    value,
-                    label: holdingScopeLabel(value),
-                  })),
-                ]}
-              />
+                onChange={(event) =>
+                  onFilters({ ...filters, wallet: event.target.value })
+                }
+              >
+                <option value="">全部钱包</option>
+                {holdingScopes.map((value) => (
+                  <option key={value} value={value}>
+                    {holdingScopeLabel(value)}
+                  </option>
+                ))}
+              </select>
             )}
             {holdingClasses.size > 0 && (
-              <Select
+              <select
                 aria-label="持仓类别"
                 value={visibleClass ?? ""}
-                onChange={setHoldingClass}
-                options={[
-                  { value: "", label: "全部类别" },
-                  ...Array.from(holdingClasses, (value) => ({
-                    value,
-                    label: assetClassLabel(value),
-                  })),
-                ]}
-              />
+                onChange={(event) =>
+                  onFilters({ ...filters, assetClass: event.target.value })
+                }
+              >
+                <option value="">全部类别</option>
+                {Array.from(holdingClasses, (value) => (
+                  <option key={value} value={value}>
+                    {assetClassLabel(value)}
+                  </option>
+                ))}
+              </select>
             )}
-          </div>
-        </div>
-        <Table
-          rowKey={(i) => [i.accountId, i.wallet, i.itemKey].join("/")}
-          pagination={false}
-          size="small"
-          scroll={{ x: 520 }}
-          dataSource={[...visibleItems].sort((left, right) =>
+          </>
+        }
+        rows={[...visibleItems]
+          .sort((left, right) =>
             compareUsdDescending(left.valueUsd, right.valueUsd),
-          )}
-          expandable={{
-            expandedRowRender: (row) => (
+          )
+          .map((row) => ({
+            key: [row.accountId, row.wallet, row.itemKey].join("/"),
+            symbol: [
+              displayEquitySymbols(row.underlyingSymbol || row.asset),
+              row.market,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            wallet: holdingScopeLabel(row.wallet),
+            account: renderAccount(row.accountId),
+            quantity: [
+              quantityText(
+                row.accountId,
+                row.wallet,
+                row.asset,
+                row.quantity,
+                row.provider,
+              ),
+              quantityUnitLabel(row.quantityUnit),
+            ]
+              .filter(Boolean)
+              .join(" "),
+            value: usdAmount(row.valueUsd),
+            status:
+              row.valueUsd !== null
+                ? "已估值"
+                : diagnosticText(row.coverage.reasons) || "待估值",
+            priced: row.valueUsd !== null,
+            evidence: (
               <dl className="bf-holding-evidence">
                 <div>
                   <dt>账号标识</dt>
@@ -509,169 +626,94 @@ export function Latest({
                 </div>
               </dl>
             ),
-          }}
-          locale={{
-            emptyText: confirmedEmpty
-              ? "已确认空仓"
-              : "本批持仓未观察或不完整，请查看缺失原因",
-          }}
-          columns={[
-            {
-              title: "资产",
-              dataIndex: "asset",
-              render: (_: unknown, row) => (
-                <strong>
-                  {displayEquitySymbols(row.underlyingSymbol || row.asset)}
-                  {row.market && " · " + row.market}
-                </strong>
-              ),
-            },
-            { title: "账号", dataIndex: "accountId", render: renderAccount },
-            {
-              title: "数量",
-              dataIndex: "quantity",
-              align: "right",
-              render: (_, row) => {
-                const amount = quantityText(
-                  row.accountId,
-                  row.wallet,
-                  row.asset,
-                  row.quantity,
-                  row.provider,
-                );
-                return [amount, quantityUnitLabel(row.quantityUnit)]
-                  .filter(Boolean)
-                  .join(" ");
-              },
-            },
-            {
-              title: "估值（USD）",
-              dataIndex: "valueUsd",
-              align: "right",
-              onHeaderCell: () => ({ "aria-sort": "descending" }),
-              render: usdAmount,
-            },
-            {
-              title: "钱包",
-              dataIndex: "wallet",
-              render: holdingScopeLabel,
-            },
-          ]}
-        />
-      </section>
+          }))}
+      />
       {o.staleWallets.length > 0 && (
-        <section className="bf-panel" aria-labelledby="holdings-stale-title">
+        <Panel padded aria-labelledby="holdings-stale-title">
           <div className="bf-panel-heading">
             <div>
               <h2 id="holdings-stale-title">上次观察（仅供参考）</h2>
               <p>本批总额与已估值小计仅使用本次采集。</p>
             </div>
           </div>
-          <Table
-            size="small"
-            rowKey={(r) => r.accountId + "/" + r.wallet}
-            dataSource={o.staleWallets}
-            pagination={false}
-            scroll={{ x: 700 }}
+          <CollectionTable
+            title="旧观察明细"
             columns={[
-              { title: "账号", dataIndex: "accountId", render: renderAccount },
-              {
-                title: "钱包",
-                dataIndex: "wallet",
-                render: holdingScopeLabel,
-              },
-              {
-                title: "旧观察时间",
-                dataIndex: "observedAt",
-                render: displayTime,
-              },
-              {
-                title: "旧估值（USD）",
-                dataIndex: "valueUsd",
-                render: usdAmount,
-              },
-              {
-                title: "原因",
-                dataIndex: "reason",
-                render: (reason: string | null) =>
-                  amountsHidden && reason ? maskDiagnostic(reason) : reason,
-              },
-              {
-                title: "持仓",
-                render: (_: unknown, r: (typeof o.staleWallets)[number]) =>
-                  r.items
-                    .filter(
-                      (i) =>
-                        providerOf(r.accountId, undefined, r.wallet) !==
-                          "okx" || compareDecimal(i.quantity, "0") !== 0,
-                    )
-                    .map(
-                      (i) =>
-                        displayEquitySymbols(i.asset) +
-                        " " +
-                        quantityText(
-                          r.accountId,
-                          r.wallet,
-                          i.asset,
-                          i.quantity,
-                        ) +
-                        " · " +
-                        usdAmount(i.valueUsd) +
-                        " USD",
-                    )
-                    .join("；"),
-              },
-              {
-                title: "仓位",
-                render: (_: unknown, r: (typeof o.staleWallets)[number]) =>
-                  r.positions
-                    .map((position) => {
-                      const { symbol, quantity, notional, quantityUnit } =
-                        position;
-                      const trading = r.wallet === "trading";
-                      const format = holdingFormats(
-                        r.accountId,
-                        undefined,
-                        r.wallet,
-                      );
-                      const amount = amountsHidden
+              "账号",
+              "钱包",
+              "旧观察时间",
+              "旧估值（USD）",
+              "原因",
+              "持仓",
+              "仓位",
+            ]}
+            numeric={[3]}
+            empty="暂无旧观察"
+          >
+            {o.staleWallets.map((row) => {
+              const { accountId, wallet } = row;
+              const trading = wallet === "trading";
+              const format = holdingFormats(accountId, undefined, wallet);
+              const source = providerOf(accountId, undefined, wallet);
+              const holdings = row.items
+                .filter(
+                  (item) =>
+                    source !== "okx" ||
+                    compareDecimal(item.quantity, "0") !== 0,
+                )
+                .map(
+                  (item) =>
+                    displayEquitySymbols(item.asset) +
+                    " " +
+                    quantityText(accountId, wallet, item.asset, item.quantity) +
+                    " · " +
+                    usdAmount(item.valueUsd) +
+                    " USD",
+                );
+              const positions = row.positions.map(
+                ({ symbol, quantity, notional, quantityUnit }) => {
+                  const amount = amountsHidden
+                    ? MASKED_AMOUNT
+                    : trading
+                      ? format.positionQuantity(quantity, symbol, quantityUnit)
+                      : format.marketQuantity(quantity, symbol, "usdm");
+                  const value =
+                    notional === null
+                      ? "—"
+                      : amountsHidden
                         ? MASKED_AMOUNT
                         : trading
-                          ? format.positionQuantity(
-                              quantity,
-                              symbol,
-                              quantityUnit,
-                            )
-                          : format.marketQuantity(quantity, symbol, "usdm");
-                      const value =
-                        notional === null
-                          ? "—"
-                          : amountsHidden
-                            ? MASKED_AMOUNT
-                            : trading
-                              ? usdAmount(notional) + " USD"
-                              : format.marketQuoteAmount(
-                                  notional,
-                                  symbol,
-                                  "usdm",
-                                );
-                      return symbol + " " + amount + " · 名义价值 " + value;
-                    })
-                    .join("；"),
-              },
-            ]}
-          />
-        </section>
-      )}
-      {managed && (
-        <Positions
-          accountIds={accountIds}
-          accountNames={accountNames}
-          batchId={o.batchId}
-          complete={o.coverage.quality === "complete"}
-          unobservedScopes={unobservedPositionScopes}
-          uncollectedAccountIds={uncollectedAccountIds}
-        />
+                          ? usdAmount(notional) + " USD"
+                          : format.marketQuoteAmount(notional, symbol, "usdm");
+                  return symbol + " " + amount + " · 名义价值 " + value;
+                },
+              );
+              return (
+                <tr key={accountId + "/" + wallet}>
+                  <td>{renderAccount(accountId)}</td>
+                  <td>{holdingScopeLabel(wallet)}</td>
+                  <td>
+                    <time dateTime={row.observedAt}>
+                      {displayTime(row.observedAt)}
+                    </time>
+                  </td>
+                  <td className="collection-number">
+                    {usdAmount(row.valueUsd)}
+                  </td>
+                  <td className="collection-reason">
+                    {row.reason ? diagnosticText([row.reason]) : "—"}
+                  </td>
+                  <td className="collection-reason">
+                    {holdings.join("；") || "—"}
+                  </td>
+                  <td className="collection-reason">
+                    {positions.join("；") || "—"}
+                  </td>
+                </tr>
+              );
+            })}
+          </CollectionTable>
+        </Panel>
       )}
     </>
   );

@@ -1,0 +1,49 @@
+main.secondary-page:has(> .bf-accounts-page) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px 12px;
+  width: 100%;
+  max-width: 1280px;
+  padding: 28px 24px 48px;
+}
+
+.bf-accounts-page {
+  display: contents;
+}
+
+.bf-workspace-shell main.secondary-page:has(> .bf-accounts-page) > h1 {
+  margin: 0;
+  line-height: 36px;
+  letter-spacing: -0.02em;
+}
+
+.bf-accounts-page > .bf-accounts-list,
+.bf-accounts-replay {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  main.secondary-page:has(> .bf-accounts-page) {
+    padding-inline: 14px;
+  }
+
+  .bf-workspace-shell main.secondary-page:has(> .bf-accounts-page) > h1 {
+    font-size: 28px;
+  }
+}
+
+.bf-accounts-read-failure {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bf-accounts-read-failure [role="alert"] {
+  color: var(--bf-negative);
+}
+
+#account-alias-help {
+  margin-inline-start: 0.5em;
+}
