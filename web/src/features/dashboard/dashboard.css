@@ -42,6 +42,12 @@
   overflow-wrap: anywhere;
 }
 
+@media (min-width: 1024px) {
+  .dashboard .bf-overview-today {
+    grid-template-columns: repeat(3, minmax(0, max-content));
+  }
+}
+
 @media (max-width: 950px) {
   .frame.secondary-page {
     width: calc(100% - 40px);

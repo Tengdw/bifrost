@@ -115,12 +115,12 @@ const dates = ["2026-11-13", "2026-11-14", "2026-11-15", "2026-11-16"];
 const days = dates.map((date, index) => ({
   date,
   observedAt: index === 3 ? observedAt : null,
-  openingUsd: ["875", "920", "925", "960"][index],
-  closingUsd: ["920", "925", "960", "1000"][index],
-  assetChangeUsd: ["45", "5", "35", "40"][index],
+  openingUsd: ["875", "920", "925", "1289.39"][index],
+  closingUsd: ["920", "925", "1289.39", "1000"][index],
+  assetChangeUsd: ["45", "5", "364.39", "-289.39"][index],
   netFlowUsd: null,
-  pnlUsd: ["45", "5", "35", "40"][index],
-  returnRate: ["0.0514", "0.0054", "0.0378", "0.0417"][index],
+  pnlUsd: ["45", "5", "364.39", "-289.39"][index],
+  returnRate: ["0.0514", "0.0054", "0.3939", "-0.2244"][index],
   coverage: complete,
   returnMissingReason: null,
 }));
@@ -139,6 +139,7 @@ try {
   await page.clock.setFixedTime(new Date(observedAt));
   const overviews = [];
   const histories = [];
+  let longTodayChange;
   const pending = Promise.withResolvers();
   const released = Promise.withResolvers();
   await page.route(origin + "/**", async (route) => {
@@ -205,7 +206,18 @@ try {
           },
         });
       }
-      return route.fulfill({ json: days.at(-1) });
+      return route.fulfill({
+        json: {
+          ...days.at(-1),
+          openingUsd:
+            todayChange === "-289.39"
+              ? "1289.39"
+              : "123456789012345678902234.56",
+          assetChangeUsd: todayChange,
+          pnlUsd: todayChange,
+          returnRate: null,
+        },
+      });
     }
     if (pathname.startsWith("/api/")) return route.fulfill({ status: 404 });
     return route.fulfill({
@@ -225,6 +237,25 @@ try {
   const chart = page.getByRole("img", { name: "按标的的美元估值占比" });
   await chart.locator("svg").waitFor();
   await page.getByRole("group", { name: "资产走势，最近 30 天" }).waitFor();
+  const dailyAmounts = equity.getByText("−289.39 USD", { exact: true });
+  await dailyAmounts.nth(1).waitFor();
+  for (const width of [1440, 1280]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.evaluate(() => document.fonts.ready);
+    for (const amount of await dailyAmounts.all()) {
+      const lines = await amount.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(Array.from(range.getClientRects(), ({ top }) => top))
+          .size;
+      });
+      assert.equal(
+        lines,
+        1,
+        `Today's amount and USD must share a line at ${width}px`,
+      );
+    }
+  }
   await checkWidths(page, "formal");
 
   const details = page.getByRole("button", { name: "查看账号分布" });
@@ -388,6 +419,37 @@ try {
     .locator(".worth")
     .filter({ hasText: /^\*{4}$/ })
     .waitFor();
+
+  longTodayChange = "-123456789012345678901234.56";
+  await page.evaluate(() => localStorage.removeItem("bifrost.amountsHidden"));
+  await page.reload();
+  const longAmount = equity.getByText(
+    "−123,456,789,012,345,678,901,234.56 USD",
+    {
+      exact: true,
+    },
+  );
+  await longAmount.nth(1).waitFor();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    for (const amount of await longAmount.all()) {
+      assert(
+        await amount.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const bounds = element.closest("dd").getBoundingClientRect();
+          return Array.from(range.getClientRects()).every(
+            ({ left, right }) =>
+              left >= bounds.left - 1 && right <= bounds.right + 1,
+          );
+        }),
+        `Long amounts must fit within their metric at ${width}px`,
+      );
+    }
+    await page.waitForFunction(
+      () => document.documentElement.scrollWidth === innerWidth,
+    );
+  }
 
   const preview = await browser.newPage();
   const requests = [];

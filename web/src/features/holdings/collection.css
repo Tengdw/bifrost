@@ -524,6 +524,24 @@
   min-height: 28px;
 }
 
+.collection-preview .collection-progress {
+  margin-block-start: 12px;
+  border-top: 1px solid var(--bf-border);
+  padding-block-start: 8px;
+}
+
+.collection-preview .collection-progress summary {
+  width: fit-content;
+  padding: 4px;
+  color: var(--bf-positive);
+  cursor: pointer;
+}
+
+.collection-preview .collection-progress-link {
+  margin-inline-start: 8px;
+  color: var(--bf-primary);
+}
+
 .collection-preview .collection-toolbar .collection-table-scroll {
   margin-block-start: 12px;
 }

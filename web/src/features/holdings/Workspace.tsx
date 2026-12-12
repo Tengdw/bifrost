@@ -205,13 +205,10 @@ export function Workspace({
   const batchStatuses = selectedStatuses(
     latestStatuses?.batchId === latestBatchId ? latestStatuses.rows : [],
   );
-  // 本次任务失败时，最新快照仍可能指向更早的成功批次。
-  const trackedIncomplete = selectedTrackedStatuses.some(
-    ({ state }) => state !== "succeeded" && state !== "running",
-  );
+  // 当前跟踪的采集结果应保留，最新持仓快照可能仍指向其他批次。
   const visibleStatuses = activeStatuses.length
     ? activeStatuses
-    : trackedIncomplete || !batchStatuses.length
+    : selectedTrackedStatuses.length
       ? selectedTrackedStatuses
       : batchStatuses;
 
@@ -348,6 +345,76 @@ export function Workspace({
       setSending(false);
     }
   }
+  const canSummarizeProgress =
+    visibleStatuses.length > 0 &&
+    !selectedTrackedStatuses.length &&
+    !error &&
+    visibleStatuses.every(
+      (row) =>
+        row.state === "succeeded" &&
+        !row.reason &&
+        !row.positionReason &&
+        !row.retryCount &&
+        !row.retryReason &&
+        !row.retryStage &&
+        !row.retryPage &&
+        !row.requestPhase &&
+        !row.nextRetryAt,
+    );
+  const progressTable = visibleStatuses.length > 0 && (
+    <CollectionTable
+      title="采集进度"
+      columns={[
+        "账号",
+        "钱包",
+        "状态",
+        "重试次数",
+        "请求失败原因",
+        "下次重试",
+        "说明",
+      ]}
+      numeric={[3]}
+      empty="暂无采集任务"
+    >
+      {visibleStatuses.map((row) => (
+        <tr key={[row.batchId, row.accountId, row.wallet].join("/")}>
+          <td>{accountLabels.get(row.accountId) ?? row.accountId}</td>
+          <td>{scopeLabel(row.wallet)}</td>
+          <td>
+            <CollectionChip
+              tone={
+                row.state === "succeeded"
+                  ? "good"
+                  : row.state === "running"
+                    ? "info"
+                    : "bad"
+              }
+            >
+              {statusLabel(row)}
+            </CollectionChip>
+          </td>
+          <td className="collection-number">{row.retryCount ?? "—"}</td>
+          <td className="collection-reason">
+            {diagnosticText(retryDetail(row))}
+          </td>
+          <td>
+            {row.state === "running" &&
+            row.requestPhase === "waiting" &&
+            row.nextRetryAt ? (
+              <time dateTime={row.nextRetryAt}>
+                {displayTime(row.nextRetryAt)}
+              </time>
+            ) : (
+              "—"
+            )}
+          </td>
+          <td className="collection-reason">
+            {diagnosticText(statusDetail(row))}
+          </td>
+        </tr>
+      ))}
+    </CollectionTable>
+  );
   const controls = managed && (
     <CollectionToolbar
       label="采集范围"
@@ -411,59 +478,16 @@ export function Workspace({
         </p>
       )}
       {error && <Alert type="info" message={error} />}
-      {visibleStatuses.length > 0 && (
-        <CollectionTable
-          title="采集进度"
-          columns={[
-            "账号",
-            "钱包",
-            "状态",
-            "重试次数",
-            "请求失败原因",
-            "下次重试",
-            "说明",
-          ]}
-          numeric={[3]}
-          empty="暂无采集任务"
-        >
-          {visibleStatuses.map((row) => (
-            <tr key={[row.batchId, row.accountId, row.wallet].join("/")}>
-              <td>{accountLabels.get(row.accountId) ?? row.accountId}</td>
-              <td>{scopeLabel(row.wallet)}</td>
-              <td>
-                <CollectionChip
-                  tone={
-                    row.state === "succeeded"
-                      ? "good"
-                      : row.state === "running"
-                        ? "info"
-                        : "bad"
-                  }
-                >
-                  {statusLabel(row)}
-                </CollectionChip>
-              </td>
-              <td className="collection-number">{row.retryCount ?? "—"}</td>
-              <td className="collection-reason">
-                {diagnosticText(retryDetail(row))}
-              </td>
-              <td>
-                {row.state === "running" &&
-                row.requestPhase === "waiting" &&
-                row.nextRetryAt ? (
-                  <time dateTime={row.nextRetryAt}>
-                    {displayTime(row.nextRetryAt)}
-                  </time>
-                ) : (
-                  "—"
-                )}
-              </td>
-              <td className="collection-reason">
-                {diagnosticText(statusDetail(row))}
-              </td>
-            </tr>
-          ))}
-        </CollectionTable>
+      {canSummarizeProgress ? (
+        <details className="collection-progress">
+          <summary>
+            <span>{visibleStatuses.length} 项采集成功</span>
+            <span className="collection-progress-link">采集明细</span>
+          </summary>
+          {progressTable}
+        </details>
+      ) : (
+        progressTable
       )}
     </CollectionToolbar>
   );

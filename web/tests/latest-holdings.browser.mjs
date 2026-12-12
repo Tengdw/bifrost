@@ -9,6 +9,8 @@ const accountId = "00000000-0000-4000-8000-000000000002";
 const okxId = "00000000-0000-4000-8000-000000000003";
 const disabledId = "00000000-0000-4000-8000-000000000004";
 const refreshBatch = "00000000-0000-4000-8000-000000000005";
+const emptyAccountId = "00000000-0000-4000-8000-000000000006";
+const manualSuccessBatch = "00000000-0000-4000-8000-000000000007";
 const observedAt = "2026-11-16T06:30:00Z";
 const complete = { quality: "complete", reasons: [] };
 const group = (value, share, coverage = complete, subtotal = value) => ({
@@ -34,6 +36,13 @@ const accounts = [
     wallets: ["funding", "earn", "trading"],
   },
   {
+    id: emptyAccountId,
+    alias: "合成空仓账号",
+    provider: "binance",
+    providerName: "币安",
+    wallets: ["spot", "funding", "earn", "usdm"],
+  },
+  {
     id: disabledId,
     alias: "合成停用账号",
     provider: "binance",
@@ -41,6 +50,19 @@ const accounts = [
     wallets: ["spot", "funding"],
   },
 ];
+const successfulStatuses = accounts
+  .filter(({ id }) => id !== disabledId)
+  .flatMap(({ id, wallets }) =>
+    wallets.map((wallet) => ({
+      batchId,
+      accountId: id,
+      wallet,
+      state: "succeeded",
+      lastSuccessAt: observedAt,
+      reason: null,
+      retryCount: 0,
+    })),
+  );
 const missingStock = { quality: "partial", reasons: ["EQ_MU 2 股缺价"] };
 const notObserved = { quality: "partial", reasons: ["trading 未观察"] };
 const wallet = (wallet, value, share, coverage, subtotal) => ({
@@ -123,6 +145,7 @@ try {
   let mode = "synthetic";
   let valuation = "complete";
   let pollingPhase = "";
+  let historicalRetry = false;
   let delaySelection;
   let readProblem;
   const queries = [];
@@ -131,6 +154,7 @@ try {
   if (screenshots) await mkdir(screenshots, { recursive: true });
   async function capture(name) {
     if (!screenshots) return;
+    await page.mouse.move(0, 0);
     await page.evaluate(async () => {
       window.scrollTo(0, 0);
       await document.fonts.ready;
@@ -294,15 +318,41 @@ try {
           status: 202,
           json: [
             {
-              batchId: refreshBatch,
+              batchId: posts.length === 3 ? manualSuccessBatch : refreshBatch,
               accountId,
               wallet: "spot",
-              state: posts.length === 1 ? "started" : "already_running",
+              state: posts.length === 2 ? "already_running" : "started",
+            },
+          ],
+        });
+      case "/api/v1/sync/" + batchId:
+        return route.fulfill({
+          json: successfulStatuses.map((row) =>
+            historicalRetry &&
+            row.accountId === accountId &&
+            row.wallet === "usdm"
+              ? {
+                  ...row,
+                  retryCount: 1,
+                  retryReason: "timeout",
+                  retryStage: "futures_positions",
+                  positionReason: "合成仓位诊断",
+                }
+              : row,
+          ),
+        });
+      case "/api/v1/sync/" + manualSuccessBatch:
+        return route.fulfill({
+          json: [
+            {
+              ...syncRow,
+              batchId: manualSuccessBatch,
+              state: "succeeded",
+              lastSuccessAt: observedAt,
             },
           ],
         });
       case "/api/v1/sync/active":
-      case "/api/v1/sync/" + batchId:
         return route.fulfill({ json: [] });
       case "/api/v1/sync/" + refreshBatch: {
         const row =
@@ -392,6 +442,56 @@ try {
   await page.goto(origin + "/latest");
   await replay.waitFor();
   await expectText(total, /^1,000\.00$/);
+  const progress = collection.getByRole("region", { name: "采集进度" });
+  const progressSummary = collection.locator("summary").filter({
+    hasText: "11 项采集成功",
+  });
+  await progressSummary.waitFor();
+  assert.equal(await progress.isVisible(), false);
+  assert(
+    (await total.boundingBox()).y < 768,
+    "The total must be above the fold",
+  );
+  await collect.press("Tab");
+  assert(
+    await progressSummary.evaluate((element) =>
+      element.matches(":focus-visible"),
+    ),
+  );
+  await page.keyboard.press("Enter");
+  await progress.waitFor();
+  assert.equal(
+    await progress.getByRole("cell", { name: "采集成功" }).count(),
+    11,
+  );
+  assert(
+    await progressSummary.evaluate((element) =>
+      element.contains(document.activeElement),
+    ),
+  );
+  await progressSummary.press("Space");
+  await progress.waitFor({ state: "hidden" });
+
+  const securityLink = page.getByRole("link", { name: "登录安全" });
+  await progressSummary.click();
+  await progress.waitFor();
+  await securityLink.click();
+  await page.waitForURL("**/security");
+  await page.goBack();
+  await progressSummary.waitFor();
+  assert.equal(await progress.isVisible(), false);
+
+  await securityLink.click();
+  await page.waitForURL("**/security");
+  historicalRetry = true;
+  await page.goBack();
+  await progress.getByText("请求超时 · 合约仓位", { exact: true }).waitFor();
+  await progress.getByText("合成仓位诊断", { exact: true }).waitFor();
+  assert.equal(await progressSummary.count(), 0);
+  historicalRetry = false;
+  await read.click();
+  await progressSummary.waitFor();
+
   for (const [width, height] of [
     [1440, 1000],
     [1280, 960],
@@ -573,16 +673,34 @@ try {
   const completedRead = page.waitForRequest((request) =>
     request.url().includes("/api/v1/overview?"),
   );
+  const historicalStatusRead = () =>
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/v1/sync/" + batchId,
+    );
+  const rereadAfterFailure = historicalStatusRead();
   pollingPhase = "done";
   await collection.getByText("采集失败", { exact: true }).waitFor();
   await collection
     .getByText("只读权限不足或凭据无效", { exact: true })
     .waitFor();
-  await completedRead;
+  await Promise.all([completedRead, rereadAfterFailure]);
   assert.deepEqual(posts, [
     { accountIds: [accountId], wallets: ["spot"] },
     { accountIds: [accountId], wallets: ["spot"] },
   ]);
+
+  const rereadAfterSuccess = historicalStatusRead();
+  await collect.click();
+  await rereadAfterSuccess;
+  await expectText(subtotal, /^800\.00$/);
+  // 读取的快照仍属于旧批次，应保留刚完成的手动采集明细。
+  const completedTasks = progress.getByRole("row").filter({
+    has: page.getByRole("cell", { name: "采集成功", exact: true }),
+  });
+  assert.equal(await completedTasks.count(), 1);
+  assert.match(await completedTasks.first().innerText(), /现货/);
+  assert.deepEqual(posts[2], { accountIds: [accountId], wallets: ["spot"] });
 
   await clearAccount();
   let resumeSelection;
