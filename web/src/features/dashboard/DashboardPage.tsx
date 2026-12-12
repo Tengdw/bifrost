@@ -55,6 +55,32 @@ function data<T>(load: Load<T> | undefined) {
   return load?.state === "ready" ? load.data : null;
 }
 
+function historyNotice(
+  result: Load<unknown> | undefined,
+  label: string,
+  waiting: boolean,
+  onRetry: () => void,
+) {
+  if (result?.state === "error") {
+    return (
+      <div className="overview-read-status" role="alert">
+        <span>{label}读取失败</span>
+        <Button size="small" onClick={onRetry}>
+          重新读取
+        </Button>
+      </div>
+    );
+  }
+  if (!result && waiting) {
+    return (
+      <p className="overview-read-status" role="status">
+        正在读取{label}…
+      </p>
+    );
+  }
+  return null;
+}
+
 export function DashboardPage({
   onUnauthorized,
 }: {
@@ -69,6 +95,9 @@ export function DashboardPage({
     month: maxMonth,
   });
   const [revision, setRevision] = useState(0);
+  const [todayRevision, retryToday] = useState(0);
+  const [performanceRevision, retryPerformance] = useState(0);
+  const [calendarRevision, retryCalendar] = useState(0);
   const [accountResult, setAccounts] = useState<Load<Account[]>>();
   const [accountLookup, setAccountLookup] = useState<Load<Account[]>>();
   const [overview, setOverview] =
@@ -81,12 +110,13 @@ export function DashboardPage({
   const { range, month } = selection;
   const dayKey = JSON.stringify([accountId, latestDate, revision]);
   const accountKey = String(revision);
-  const performanceKey = [dayKey, range].join("/");
-  const calendarKey = [dayKey, month].join("/");
+  const todayKey = [dayKey, todayRevision].join("/");
+  const performanceKey = [dayKey, range, performanceRevision].join("/");
+  const calendarKey = [dayKey, month, calendarRevision].join("/");
   const currentAccounts = current(accountResult, accountKey);
   const currentAccountLookup = current(accountLookup, accountKey);
   const currentOverview = current(overview, dayKey);
-  const currentToday = current(today, dayKey);
+  const currentToday = current(today, todayKey);
   const currentPerformance = current(performance, performanceKey);
   const currentCalendar = current(calendar, calendarKey);
   const accountList = data(currentAccounts);
@@ -198,11 +228,11 @@ export function DashboardPage({
     observe(
       historyDay(controller.signal, ids, latestDate, batchId),
       controller.signal,
-      dayKey,
+      todayKey,
       setToday,
     );
     return () => controller.abort();
-  }, [ids, batchId, dayKey, latestDate, overviewSettled]);
+  }, [ids, batchId, todayKey, latestDate, overviewSettled]);
 
   useEffect(() => {
     if (!overviewSettled || !ids) return;
@@ -245,14 +275,15 @@ export function DashboardPage({
   const problems = [
     [currentAccounts, "账号列表"],
     [currentOverview, "最新采集"],
-    [currentToday, "今日明细"],
-    [currentPerformance, "收益走势"],
-    [currentCalendar, "日历"],
   ] as const;
   const failed = problems
     .filter(([result]) => result?.state === "error")
     .map(([, label]) => label);
-  const pending = !failed.length && results.some((result) => !result);
+  const pending =
+    !currentAccounts || !currentOverview || currentOverview.state === "running";
+  const historyAvailable =
+    currentAccounts?.state !== "error" &&
+    (Boolean(ids) || currentAccounts?.state !== "ready");
 
   return (
     <Dashboard
@@ -299,6 +330,24 @@ export function DashboardPage({
       today={data(currentToday)}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}
+      todayNotice={historyNotice(
+        currentToday,
+        "今日明细",
+        historyAvailable,
+        () => retryToday((value) => value + 1),
+      )}
+      performanceNotice={historyNotice(
+        currentPerformance,
+        "收益走势",
+        historyAvailable,
+        () => retryPerformance((value) => value + 1),
+      )}
+      calendarNotice={historyNotice(
+        currentCalendar,
+        "日历",
+        historyAvailable,
+        () => retryCalendar((value) => value + 1),
+      )}
       minMonth={minMonth}
       latestDate={latestDate}
     />
