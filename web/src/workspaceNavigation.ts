@@ -3,11 +3,13 @@ import type { MouseEvent } from "react";
 
 const routeChange = "workspace-route-change";
 
-function subscribe(listener: () => void) {
+export function subscribeWorkspaceLocation(listener: () => void) {
   window.addEventListener("popstate", listener);
+  window.addEventListener("hashchange", listener);
   window.addEventListener(routeChange, listener);
   return () => {
     window.removeEventListener("popstate", listener);
+    window.removeEventListener("hashchange", listener);
     window.removeEventListener(routeChange, listener);
   };
 }
@@ -19,18 +21,21 @@ function currentLocation() {
 }
 
 export function useWorkspaceLocation() {
-  return useSyncExternalStore(subscribe, currentLocation);
+  return useSyncExternalStore(subscribeWorkspaceLocation, currentLocation);
 }
 
-export function navigateWorkspace(href: string) {
+export function navigateWorkspace(href: string, state: object | null = null) {
   const url = new URL(href, window.location.href);
   const next = url.pathname + url.search + url.hash;
   if (next === currentLocation()) return;
-  window.history.pushState(null, "", next);
+  window.history.pushState(state, "", next);
   window.dispatchEvent(new Event(routeChange));
 }
 
-export function followWorkspaceLink(event: MouseEvent<HTMLAnchorElement>) {
+export function followWorkspaceLink(
+  event: MouseEvent<HTMLAnchorElement>,
+  navigate: (href: string) => void = navigateWorkspace,
+) {
   const link = event.currentTarget;
   if (
     event.defaultPrevented ||
@@ -47,5 +52,5 @@ export function followWorkspaceLink(event: MouseEvent<HTMLAnchorElement>) {
   }
 
   event.preventDefault();
-  navigateWorkspace(link.href);
+  navigate(link.href);
 }

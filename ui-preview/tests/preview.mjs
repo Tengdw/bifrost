@@ -59,8 +59,8 @@ try {
   await page.getByRole("dialog").waitFor();
   await screenshot("bind-mobile");
   await page.keyboard.press("Escape");
-  await button("持仓变动").click();
-  await page.waitForURL("**#/replay");
+  await link("持仓变动").click();
+  await page.waitForURL("**#/replay?accountId=0");
   await page.getByLabel("开始日期").fill("2026-01-01");
   await button("查询持仓变动").click();
   await page.getByText("按北京时间最多查询连续 90 天。").waitFor();

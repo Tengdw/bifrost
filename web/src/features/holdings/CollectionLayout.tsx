@@ -17,6 +17,7 @@ export function CollectionLayout({
   activeTab,
   controls,
   onLinkClick,
+  replayReturn,
   children,
 }: {
   observation: ReactNode;
@@ -24,6 +25,7 @@ export function CollectionLayout({
   activeTab: CollectionTab;
   controls?: ReactNode;
   onLinkClick?: MouseEventHandler<HTMLAnchorElement>;
+  replayReturn?: ReactNode;
   children: ReactNode;
 }) {
   const activeLink = useRef<HTMLAnchorElement>(null);
@@ -54,6 +56,9 @@ export function CollectionLayout({
           </a>
         ))}
       </nav>
+      {activeTab === "replay" && replayReturn && (
+        <div className="collection-replay-return">{replayReturn}</div>
+      )}
       {children}
     </div>
   );

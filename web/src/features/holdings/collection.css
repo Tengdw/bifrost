@@ -591,3 +591,7 @@
   background: var(--bf-surface);
   font: inherit;
 }
+
+.collection-replay-return .bf-account-replay-link {
+  min-height: 36px;
+}

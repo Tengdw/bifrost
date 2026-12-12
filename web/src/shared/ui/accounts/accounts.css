@@ -149,13 +149,19 @@
   gap: 16px;
 }
 
-.bf-accounts-row .bf-accounts-actions button {
+.bf-accounts-row .bf-accounts-actions :is(button, a) {
   min-height: 24px;
   padding: 0;
   border-radius: 4px;
   font-size: 13px;
   line-height: 24px;
   white-space: nowrap;
+}
+
+.bf-account-replay-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 .bf-accounts-actions .bf-accounts-muted {
@@ -279,7 +285,7 @@
     padding-block: 10px;
   }
 
-  .bf-accounts-row .bf-accounts-actions button {
+  .bf-accounts-row .bf-accounts-actions :is(button, a) {
     min-height: 36px;
   }
 }

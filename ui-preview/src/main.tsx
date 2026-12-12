@@ -4,6 +4,13 @@ import { AmountFormattersContext } from "../../web/src/shared/AmountFormattersCo
 import { createAmountFormatters } from "../../web/src/shared/displayAmount";
 import { allAccounts } from "../../web/src/features/dashboard/model";
 import { Button, Panel, TopBar } from "../../web/src/shared/ui/components";
+import { AccountReplayLink } from "../../web/src/shared/ui/accounts/AccountViews";
+import {
+  accountReplayOrigin,
+  changeReplaySelection,
+  followAccountReplayReturn,
+} from "../../web/src/features/replay/accountReplayNavigation";
+import { subscribeWorkspaceLocation } from "../../web/src/workspaceNavigation";
 import "./base.css";
 import { Overview } from "./Overview";
 import { Collection } from "./Collection";
@@ -38,34 +45,37 @@ const scenarios = {
 };
 type Scenario = keyof typeof scenarios;
 
-function currentPage(): Page {
-  const slug = location.hash.slice(2);
+function currentPage(hash: string): Page {
+  const slug = hash.slice(2).split("?", 1)[0];
   return Object.hasOwn(pages, slug) ? (slug as Page) : "dashboard";
 }
 
 function usePage(signedIn: boolean) {
-  const [page, setPage] = useState(currentPage);
+  const [hash, setHash] = useState(() => location.hash);
+  const page = currentPage(hash);
   useEffect(() => {
     const change = () => {
-      if (!signedIn && currentPage() !== "login") {
+      if (!signedIn && currentPage(location.hash) !== "login") {
         history.replaceState(null, "", "#/login");
       }
-      setPage(currentPage());
-      window.scrollTo(0, 0);
+      const nextHash = location.hash;
+      setHash(nextHash);
+      if (currentPage(nextHash) !== "accounts" || !accountReplayOrigin()) window.scrollTo(0, 0);
     };
-    window.addEventListener("hashchange", change);
+    const unsubscribe = subscribeWorkspaceLocation(change);
     change();
-    return () => window.removeEventListener("hashchange", change);
+    return unsubscribe;
   }, [signedIn]);
   useEffect(() => {
     document.title = pages[page] + " · 离线原型";
   }, [page]);
-  return page;
+  const params = new URLSearchParams(hash.split("?")[1]);
+  return { page, replayAccountId: page === "replay" ? params.get("accountId") : null };
 }
 
 function App() {
   const [signedIn, setSignedIn] = useState(true);
-  const route = usePage(signedIn);
+  const { page: route, replayAccountId } = usePage(signedIn);
   const page = signedIn ? route : "login";
   const [registry, setRegistry] = useState(accountsInitial);
   const addedAccounts = registry.slice(accountsInitial.length).map((item) => ({
@@ -74,19 +84,16 @@ function App() {
   }));
   const disabled = registry.filter((item) => !item.enabled).map((item) => String(item.id - 1));
   function changeSession(active: boolean) {
+    history.pushState(null, "", active ? "#/dashboard" : "#/login");
     setSignedIn(active);
-    location.hash = active ? "/dashboard" : "/login";
   }
   const [scenario, setScenario] = useState<Scenario>("complete");
   const [account, onAccount] = useState<string>(allAccounts);
   const collection = page === "holdings" || page === "positions" || page === "replay";
   const identity = page === "accounts" || page === "security" || page === "login";
   const active = collection ? "holdings" : page;
-  function openReplay() {
-    onAccount("0");
-    setScenario("complete");
-    location.hash = "/replay";
-  }
+  const linkedAccount = replayAccountId === "0" ? replayAccountId : undefined;
+  const replayOrigin = page === "replay" ? accountReplayOrigin() : undefined;
   return (
     <AmountFormattersContext.Provider value={previewAmounts}>
       {page !== "login" && (
@@ -135,15 +142,28 @@ function App() {
         <Collection
           page={collection ? page : null}
           scenario={scenario}
-          account={account}
-          onAccount={onAccount}
+          account={linkedAccount ?? account}
+          onAccount={(next) => {
+            onAccount(next);
+            if (linkedAccount) changeReplaySelection("#/replay");
+          }}
+          replayReturn={
+            replayOrigin && (
+              <AccountReplayLink
+                href="#/accounts"
+                onClick={(event) => followAccountReplayReturn(event, replayOrigin)}
+              >
+                返回账号管理
+              </AccountReplayLink>
+            )
+          }
           addedAccounts={addedAccounts}
           disabled={disabled}
           onCollected={() => setScenario("complete")}
         />
         <Identity
           page={identity ? page : null}
-          onReplay={openReplay}
+          onReplay={() => setScenario("complete")}
           accounts={registry}
           setAccounts={setRegistry}
           onSession={changeSession}

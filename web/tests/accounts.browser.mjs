@@ -172,7 +172,7 @@ try {
   });
   await row.getByText("币安", { exact: true }).waitFor();
   await row.getByText("已启用", { exact: true }).waitFor();
-  await row.getByRole("button", { name: "持仓变动" }).waitFor();
+  await row.getByRole("link", { name: "持仓变动" }).waitFor();
   await row.getByText("现货、资金、赚币、合约", { exact: true }).waitFor();
   for (const [width, height] of [
     [1440, 1000],
@@ -198,11 +198,12 @@ try {
     await capture("accounts-" + width);
   }
 
-  const replay = row.getByRole("button", { name: "持仓变动" });
+  const replay = row.getByRole("link", { name: "持仓变动" });
   await replay.focus();
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "主账号 · 持仓变动" }).waitFor();
-  await page.getByRole("button", { name: "关闭持仓变动" }).click();
+  await page.getByRole("link", { name: "返回账号管理" }).click();
+  await replay.waitFor();
   assert.equal(
     await replay.evaluate((button) => button === document.activeElement),
     true,
@@ -388,10 +389,7 @@ try {
   console.log("别名 · 回车、失焦、失败回退和 Escape 取消通过");
 
   const okxRow = list.getByRole("listitem").filter({ has: alias });
-  assert.equal(
-    await okxRow.getByRole("button", { name: "持仓变动" }).count(),
-    0,
-  );
+  assert.equal(await okxRow.getByRole("link", { name: "持仓变动" }).count(), 0);
   const rotate = okxRow.getByRole("button", { name: /轮换凭据/ });
   await rotate.click();
   const rotation = page.getByRole("dialog", {

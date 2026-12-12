@@ -17,7 +17,12 @@ import {
 } from "../../shared/accountScopes";
 import { Latest } from "./Latest";
 import { Replay } from "../replay/Replay";
-import { navigateWorkspace } from "../../workspaceNavigation";
+import {
+  accountReplayOrigin,
+  changeReplaySelection,
+  followAccountReplayReturn,
+} from "../replay/accountReplayNavigation";
+import { AccountReplayLink } from "../../shared/ui/accounts/AccountViews";
 import {
   collectionTabs,
   CollectionChip,
@@ -155,6 +160,7 @@ export function Workspace({
   const [items, setItems] = useState<Account[]>([]);
   const [accountsReady, setAccountsReady] = useState(false);
   const [selection, setSelected] = useState<string[]>([]);
+  const replayOrigin = tab === "replay" ? accountReplayOrigin() : undefined;
   const replayAccountId = tab === "replay" ? params.get("accountId") : null;
   const linkedAccount = items.find(({ id }) => id === replayAccountId);
   const selected = replayAccountId
@@ -214,7 +220,7 @@ export function Workspace({
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
-    if (replayAccountId) navigateWorkspace("/latest?tab=replay");
+    if (replayAccountId) changeReplaySelection("/latest?tab=replay");
     setLatestBatchId(null);
     if (!tasks.length) setStatuses([]);
     const scopes = new Set(
@@ -527,6 +533,16 @@ export function Workspace({
       tabs={tabs}
       controls={controls}
       replay={replay}
+      replayReturn={
+        replayOrigin && (
+          <AccountReplayLink
+            href="/accounts"
+            onClick={(event) => followAccountReplayReturn(event, replayOrigin)}
+          >
+            返回账号管理
+          </AccountReplayLink>
+        )
+      }
       accountIds={selected}
       revision={version}
       accountNames={items}

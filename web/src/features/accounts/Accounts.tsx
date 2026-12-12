@@ -13,9 +13,14 @@ import type { Account, AccountProvider, OkxRegion } from "../../api/snapshots";
 import {
   AccountDialog,
   AccountList,
+  AccountReplayLink,
   AccountToolbar,
 } from "../../shared/ui/accounts/AccountViews";
 import { Button } from "../../shared/ui/components";
+import {
+  accountReplayOrigin,
+  followAccountReplayLink,
+} from "../replay/accountReplayNavigation";
 import { scopeLabel } from "../../shared/accountScopes";
 
 const credentialLabels = {
@@ -48,16 +53,14 @@ export function Accounts({
   providers,
   onChange,
   onUnauthorized,
-  onReplay,
-  expandedAccountId,
+  replayAvailable,
 }: {
   items?: Account[];
   feedback?: ReactNode;
   providers: AccountProvider[];
   onChange: (account: Account) => void;
   onUnauthorized: () => void;
-  onReplay?: (account: Account, trigger: HTMLElement) => void;
-  expandedAccountId?: string;
+  replayAvailable: boolean;
 }) {
   const [action, setAction] = useState<AccountAction>();
   const [providerId, setProviderId] = useState<string>();
@@ -68,6 +71,7 @@ export function Accounts({
   const providerSelectId = useId();
   const submitting = useRef(false);
   const renaming = useRef(new Set<string>());
+  const replayOrigin = accountReplayOrigin();
   const target = action && action.kind !== "bind" ? action.account : undefined;
   const provider = providers.find(
     (entry) => entry.provider === (target?.provider ?? providerId),
@@ -209,19 +213,20 @@ export function Accounts({
           ),
           actions: (
             <>
-              {onReplay && account.features.tradeReplay && (
-                <Button
-                  variant="link"
-                  aria-expanded={expandedAccountId === account.id}
-                  aria-controls={
-                    expandedAccountId === account.id
-                      ? "account-replay"
-                      : undefined
+              {replayAvailable && account.features.tradeReplay && (
+                <AccountReplayLink
+                  href={
+                    "/latest?" +
+                    new URLSearchParams({
+                      tab: "replay",
+                      accountId: account.id,
+                    })
                   }
-                  onClick={(event) => onReplay(account, event.currentTarget)}
-                >
-                  持仓变动
-                </Button>
+                  restoreFocus={replayOrigin === account.id}
+                  onClick={(event) =>
+                    followAccountReplayLink(event, account.id)
+                  }
+                />
               )}
               {!account.disabledAt && (
                 <>
@@ -259,7 +264,7 @@ export function Accounts({
                 </>
               )}
               {account.disabledAt &&
-                !(onReplay && account.features.tradeReplay) && (
+                !(replayAvailable && account.features.tradeReplay) && (
                   <span className="bf-accounts-muted">—</span>
                 )}
             </>

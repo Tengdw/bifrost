@@ -3,8 +3,13 @@ import type { Dispatch, FormEvent, ReactNode, SetStateAction } from "react";
 import {
   AccountDialog,
   AccountList,
+  AccountReplayLink,
   AccountToolbar,
 } from "../../web/src/shared/ui/accounts/AccountViews";
+import {
+  accountReplayOrigin,
+  followAccountReplayLink,
+} from "../../web/src/features/replay/accountReplayNavigation";
 import { Button } from "../../web/src/shared/ui/components";
 import "./identity.css";
 import { LoginPanel } from "../../web/src/shared/ui/LoginPanel";
@@ -183,6 +188,7 @@ function Accounts({ accounts, setAccounts, onReplay }: AccountsProps) {
         description="仅用于演示只读资产采集，停用账号将保留历史快照与核对记录。"
         rows={accounts.map((account) => {
           const canReplay = account.id === accountsInitial[0].id;
+          const accountId = String(account.id - 1);
           return {
             id: account.id,
             alias: (
@@ -198,7 +204,16 @@ function Accounts({ accounts, setAccounts, onReplay }: AccountsProps) {
             scopes: accountScopes[account.exchange],
             actions: (
               <>
-                {canReplay && <Button variant="link" onClick={onReplay}>持仓变动</Button>}
+                {canReplay && (
+                  <AccountReplayLink
+                    href={"#/replay?accountId=" + accountId}
+                    restoreFocus={accountReplayOrigin() === accountId}
+                    onClick={(event) => {
+                      followAccountReplayLink(event, accountId);
+                      if (event.defaultPrevented) onReplay();
+                    }}
+                  />
+                )}
                 {account.enabled && (
                   <>
                     <Button variant="link" onClick={() => setAction({ kind: "rotate", account })}>
