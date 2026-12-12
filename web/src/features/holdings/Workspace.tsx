@@ -272,7 +272,7 @@ export function Workspace({
     return () => c.abort();
   }, [managed, version, onUnauthorized]);
   useEffect(() => {
-    if (!managed) return;
+    if (!managed || linkedAccountUnavailable) return;
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -325,9 +325,9 @@ export function Workspace({
       c.abort();
       clearTimeout(timer);
     };
-  }, [managed, tasks, version, onUnauthorized]);
+  }, [managed, linkedAccountUnavailable, tasks, version, onUnauthorized]);
   useEffect(() => {
-    if (!managed || !latestBatchId) return;
+    if (!managed || linkedAccountUnavailable || !latestBatchId) return;
     const c = new AbortController();
     sync(latestBatchId, c.signal)
       .then((rows) => {
@@ -338,7 +338,7 @@ export function Workspace({
         if (!c.signal.aborted) setLatestStatuses(undefined);
       });
     return () => c.abort();
-  }, [managed, latestBatchId]);
+  }, [managed, linkedAccountUnavailable, latestBatchId]);
   async function request() {
     if (sendingRef.current || !canCollect) return;
     sendingRef.current = true;
@@ -504,7 +504,9 @@ export function Workspace({
           正在跟踪采集进度…
         </p>
       )}
-      {error && <Alert type="info" message={error} />}
+      {error && !(linkedAccountUnavailable && error === syncReadError) && (
+        <Alert type="info" message={error} />
+      )}
       {canSummarizeProgress ? (
         <details className="collection-progress">
           <summary>

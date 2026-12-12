@@ -153,7 +153,7 @@ try {
       await calendarGate.promise;
     }
     if (failedPaths.has(pathname)) {
-      return route.fulfill({ status: 500, json: { code: "read_failed" } });
+      return route.fulfill({ status: 503, json: { code: "read_failed" } });
     }
     if (searchParams.get("basis") === "day_close") {
       const closedDays = dailyRows().filter((day) => day.date < today);
@@ -583,6 +583,35 @@ try {
     assert.equal(searchParams.get("basis"), "latest");
   }
   console.log("总览失败时仅一次自动选批，保留历史、同日读数及独立重试。");
+
+  failedPaths.add(calendarPath);
+  failedPaths.add(todayPath);
+  await page.reload();
+  await todayFailure.waitFor();
+  const calendarFailure = calendar.getByText("日历读取失败", { exact: true });
+  await calendarFailure.waitFor();
+  const calendarGrid = calendar.getByRole("group", { name: "2026 年 11 月" });
+  const dayButtons = calendarGrid.getByRole("button");
+  assert.equal(await dayButtons.and(page.locator(":enabled")).count(), 1);
+  assert.equal(await dayButtons.and(page.locator('[tabindex="0"]')).count(), 1);
+  await calendar.getByRole("button", { name: "重新读取" }).focus();
+  await page.keyboard.press("Tab");
+  await unavailableToday.and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("ArrowRight");
+  await unavailableToday.and(page.locator(":focus")).waitFor();
+  await page.keyboard.press("Enter");
+  await dialogFailure.waitFor();
+  const beforeCombinedFailureRetry = requests.length;
+  failedPaths.delete(todayPath);
+  await dialogFailure.getByRole("button", { name: "重新读取" }).press("Enter");
+  await todayDialog.getByText("$301.38", { exact: true }).waitFor();
+  assert.deepEqual(
+    requests.slice(beforeCombinedFailureRetry).map(({ pathname }) => pathname),
+    [todayPath],
+  );
+  await page.keyboard.press("Escape");
+  await todayButton.and(page.locator(":focus")).waitFor();
+  await calendarFailure.waitFor();
 
   const preview = await browser.newPage({ offline: true });
   preview.setDefaultTimeout(8000);

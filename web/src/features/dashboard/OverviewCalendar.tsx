@@ -85,10 +85,12 @@ export function OverviewCalendar({
     daysByDate.set(latestDate, today);
   }
   const latestObservation = daysByDate.get(latestDate)?.observedAt;
+  const detailDates = new Set(daysByDate.keys());
+  if (todayNotice && month === latestMonth) detailDates.add(latestDate);
   const tabbableDay =
-    focusedDay && daysByDate.has(focusedDay)
+    focusedDay && detailDates.has(focusedDay)
       ? focusedDay
-      : [...daysByDate.keys()].sort()[0];
+      : [...detailDates].sort()[0];
   const selectedToday = selectedDay === latestDate;
   // 已结束日月历中的今日占位只用于日期导航。
   const calendarDay =
@@ -113,7 +115,7 @@ export function OverviewCalendar({
       target >= firstDate && target <= lastDate;
       target = shiftDate(target, step)
     ) {
-      if (!daysByDate.has(target)) continue;
+      if (!detailDates.has(target)) continue;
       grid.current
         ?.querySelector<HTMLButtonElement>(`[data-date="${target}"]`)
         ?.focus();
@@ -130,9 +132,9 @@ export function OverviewCalendar({
   function closeDetail() {
     onDay(null);
     const returnDate =
-      focusedDay && daysByDate.has(focusedDay)
+      focusedDay && detailDates.has(focusedDay)
         ? focusedDay
-        : selectedDay && daysByDate.has(selectedDay)
+        : selectedDay && detailDates.has(selectedDay)
           ? selectedDay
           : tabbableDay;
     const returnDay = grid.current?.querySelector<HTMLButtonElement>(
@@ -219,7 +221,7 @@ export function OverviewCalendar({
               key={date}
               data-date={date}
               aria-current={inProgress ? "date" : undefined}
-              disabled={!day}
+              disabled={!detailDates.has(date)}
               tabIndex={date === tabbableDay ? 0 : -1}
               onFocus={() => setFocusedDay(date)}
               onKeyDown={(event) => moveDay(event, date)}

@@ -219,6 +219,9 @@ try {
         if (pausePositionRead && selected.includes(binanceId)) {
           await pausePositionRead;
         }
+        if (scenario === "unauthorized") {
+          return route.fulfill({ status: 401, json: { code: "unauthorized" } });
+        }
         if (scenario === "failure") {
           return route.fulfill({ status: 503, json: { code: "unavailable" } });
         }
@@ -571,6 +574,11 @@ try {
     requestsFor("positions").at(-1).searchParams.getAll("accountIds"),
     [okxId],
   );
+  scenario = "unauthorized";
+  await read.click();
+  await page.getByRole("region", { name: "登录工作区" }).waitFor();
+  assert.equal(await panel.count(), 0);
+  assert.equal(await page.getByText("仓位读取失败", { exact: true }).count(), 0);
   assert.equal(requestsFor("refresh").length, 0);
   assert(requests.every(({ method }) => method === "GET"));
   assert.deepEqual(errors, []);

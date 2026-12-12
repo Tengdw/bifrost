@@ -424,16 +424,37 @@ try {
   assert.equal(await collect.isDisabled(), true);
   assert.deepEqual(refreshRequests, []);
 
-  const portfolioReads = [];
+  const otherBatchId = "00000000-0000-4000-8000-000000000085";
+  const otherBatchURL = origin + "/api/v1/sync/" + otherBatchId;
+  const activeSyncURL = origin + "/api/v1/sync/active";
+  await page.route(activeSyncURL, (route) =>
+    route.fulfill({
+      json: [
+        {
+          batchId: otherBatchId,
+          accountId: primary.id,
+          wallet: "spot",
+          state: "running",
+          lastSuccessAt: null,
+          reason: null,
+        },
+      ],
+    }),
+  );
+  await page.route(otherBatchURL, (route) =>
+    route.fulfill({ status: 503, json: { code: "read_failed" } }),
+  );
+  const collectionReads = [];
   page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (/^\/api\/v1\/(overview|holdings)$/.test(url.pathname)) {
-      portfolioReads.push(url);
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/v1\/(overview|holdings|positions|sync\/[^/]+)$/.test(pathname)) {
+      collectionReads.push(pathname);
     }
   });
   await page.goto(entry(""));
   await page.getByText("所选账号不可用，请重新选择。").waitFor();
-  assert.deepEqual(portfolioReads, [], "失效链接打开时不得读取持仓");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(collectionReads, [], "失效链接打开时不得读取持仓或采集状态");
   await Promise.all([
     page.waitForResponse((response) =>
       response.url().endsWith("/api/v1/accounts"),
@@ -441,7 +462,10 @@ try {
     page.getByRole("button", { name: "重新读取", exact: true }).click(),
   ]);
   await page.getByText("所选账号不可用，请重新选择。").waitFor();
-  assert.deepEqual(portfolioReads, [], "重读失效链接只重新核对账号列表");
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(collectionReads, [], "重读失效链接只重新核对账号列表");
+  await page.unroute(activeSyncURL);
+  await page.unroute(otherBatchURL);
   const scopedRead = page.waitForRequest((request) => {
     const url = new URL(request.url());
     return url.pathname === "/api/v1/overview";

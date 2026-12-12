@@ -266,6 +266,7 @@ export function Latest({
             complete={overview.coverage.quality === "complete"}
             unobservedScopes={unobservedScopes}
             uncollectedAccountIds={uncollectedAccountIds}
+            onUnauthorized={onUnauthorized}
           />
         </>
       )}

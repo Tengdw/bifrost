@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { positions } from "../../api/snapshots";
+import { positions, RequestError } from "../../api/snapshots";
 import type { Account } from "../../api/snapshots";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
 import { accountLabel, scopeLabel } from "../../shared/accountScopes";
@@ -30,6 +30,7 @@ export function Positions({
   complete,
   unobservedScopes,
   uncollectedAccountIds,
+  onUnauthorized,
 }: {
   accountIds: string[];
   accountNames: Account[];
@@ -37,6 +38,7 @@ export function Positions({
   complete: boolean;
   unobservedScopes: PositionCoverageGap[];
   uncollectedAccountIds: ReadonlySet<string>;
+  onUnauthorized: () => void;
 }) {
   const formats = useProviderAmountFormatters();
   const [direction, setDirection] = useState<PositionDirection>("all");
@@ -56,12 +58,16 @@ export function Positions({
         if (!controller.signal.aborted)
           setRead({ key: queryKey, kind: "ready", data });
       })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setRead({ key: queryKey, kind: "error" });
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof RequestError && error.status === 401) {
+          onUnauthorized();
+          return;
+        }
+        setRead({ key: queryKey, kind: "error" });
       });
     return () => controller.abort();
-  }, [accountKey, batchId, queryKey]);
+  }, [accountKey, batchId, queryKey, onUnauthorized]);
 
   let state: PositionsViewState = { kind: "loading" };
   if (read?.key === queryKey && read.kind === "error") {
