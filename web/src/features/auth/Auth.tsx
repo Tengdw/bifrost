@@ -1,6 +1,7 @@
 import { displayTime } from "../../shared/displayTime";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./auth.css";
+import { LoginPanel } from "../../shared/ui/LoginPanel";
 
 const authPath = "/api/v1/auth";
 
@@ -65,26 +66,20 @@ async function createPasskey() {
 
 export function Login({ onLogin }: { onLogin: () => void }) {
   const supported = passkeySupported();
-  const [passwordForm, setPasswordForm] = useState(!supported);
+  const [method, setMethod] = useState<"password" | "passkey" | null>(null);
+  const passwordForm = !supported || method === "password";
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const passwordInput = useRef<HTMLInputElement>(null);
-  const passkeyButton = useRef<HTMLButtonElement>(null);
-  const switchedMethod = useRef(false);
+  const signingIn = useRef(false);
 
-  useEffect(() => {
-    if (!switchedMethod.current) return;
-    if (passwordForm) passwordInput.current?.focus();
-    else passkeyButton.current?.focus();
-  }, [passwordForm]);
-
-  function chooseMethod(password: boolean) {
-    switchedMethod.current = true;
+  function switchMethod() {
     setError("");
-    setPasswordForm(password);
+    setMethod(passwordForm ? "passkey" : "password");
   }
 
   async function signIn(run: () => Promise<unknown>, password: boolean) {
+    if (signingIn.current) return;
+    signingIn.current = true;
     setPending(true);
     setError("");
     try {
@@ -94,7 +89,14 @@ export function Login({ onLogin }: { onLogin: () => void }) {
       if (e instanceof AuthError && e.status === 429) {
         setError("尝试次数过多，请稍后再试。");
       } else if (!password) {
-        setError("无法使用这把 Passkey 登录。可以重试或使用账号密码。");
+        const interrupted =
+          e instanceof DOMException &&
+          (e.name === "NotAllowedError" || e.name === "AbortError");
+        setError(
+          interrupted
+            ? "Passkey 验证未完成，可能已取消或超时。可以重试或使用账号密码。"
+            : "无法使用这把 Passkey 登录。可以重试或使用账号密码。",
+        );
       } else {
         setError(
           e instanceof AuthError && e.status === 401
@@ -103,6 +105,7 @@ export function Login({ onLogin }: { onLogin: () => void }) {
         );
       }
     } finally {
+      signingIn.current = false;
       setPending(false);
     }
   }
@@ -121,75 +124,26 @@ export function Login({ onLogin }: { onLogin: () => void }) {
   }
 
   return (
-    <section className="bf-auth bf-login" aria-labelledby="bifrost-login-title">
-      <div className="bf-login-intro">
-        <p className="bf-auth-brand">Bifrost</p>
-        <p className="bf-login-intro-title">数字资产账本</p>
-        <p>查看只读账号的资产分布、持仓与采集记录。</p>
-      </div>
-      <div className="bf-login-content">
-        <div>
-          <h1 id="bifrost-login-title">登录工作区</h1>
-          <p>
-            {passwordForm
-              ? "使用工作区管理员的用户名和密码。"
-              : "使用已绑定的 Passkey 验证身份。"}
-          </p>
-        </div>
-        {passwordForm ? (
-          <form onSubmit={signInWithPassword} aria-busy={pending}>
-            <label>
-              用户名
-              <input
-                ref={passwordInput}
-                name="username"
-                required
-                maxLength={64}
-                autoComplete="username"
-              />
-            </label>
-            <label>
-              密码
-              <input
-                name="password"
-                type="password"
-                required
-                maxLength={1024}
-                autoComplete="current-password"
-              />
-            </label>
-            <button className="bf-auth-primary" disabled={pending}>
-              登录
-            </button>
-          </form>
-        ) : (
-          <button
-            ref={passkeyButton}
-            className="bf-auth-primary"
-            disabled={pending}
-            onClick={() => void signIn(usePasskey, false)}
-          >
-            使用 Passkey 登录
-          </button>
-        )}
-        {supported && (
-          <button
-            className="bf-auth-switch"
-            type="button"
-            disabled={pending}
-            onClick={() => chooseMethod(!passwordForm)}
-          >
-            {passwordForm ? "返回 Passkey 登录" : "使用账号密码"}
-          </button>
-        )}
-        {pending && <p role="status">正在验证身份…</p>}
-        {error && (
-          <p className="bf-auth-error" role="alert">
-            {error}
-          </p>
-        )}
-      </div>
-    </section>
+    <LoginPanel
+      error={error}
+      pending={pending}
+      focusOnMount={method !== null}
+      note={
+        supported ? undefined : "此浏览器无法使用 Passkey，请使用账号密码。"
+      }
+      password={passwordForm ? { onSubmit: signInWithPassword } : undefined}
+      onPasskey={
+        passwordForm ? undefined : () => void signIn(usePasskey, false)
+      }
+      switchMethod={
+        supported
+          ? {
+              label: passwordForm ? "返回 Passkey 登录" : "使用账号密码",
+              onClick: switchMethod,
+            }
+          : undefined
+      }
+    />
   );
 }
 

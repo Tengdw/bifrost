@@ -7,6 +7,7 @@ import {
 } from "../../web/src/shared/ui/accounts/AccountViews";
 import { Button } from "../../web/src/shared/ui/components";
 import "./identity.css";
+import { LoginPanel } from "../../web/src/shared/ui/LoginPanel";
 
 type IdentityPage = "accounts" | "security" | "login";
 type Exchange = "币安" | "OKX";
@@ -375,48 +376,23 @@ function Login({ onLogin, passkey }: { onLogin: (passkey?: Passkey) => void; pas
   const [message, setMessage] = useState("");
 
   return (
-    <section className="panel identity-login-card" aria-labelledby="identity-login-title">
-      <header className="identity-login-heading">
-        <h1 id="identity-login-title">登录工作区</h1>
-        <p className="muted">只读资产账本工作区</p>
-        <p id="identity-login-demo" className="muted">
-          离线模拟。已填入示例账号与密码，点击即可登录。
-        </p>
-      </header>
-      <button
-        type="button"
-        className="primary"
-        onClick={() => {
-          if (passkey) onLogin(passkey);
-          else setMessage("暂无 Passkey，请使用示例账号密码登录。");
-        }}
-      >
-        使用 Passkey 登录
-      </button>
-      {message && (
-        <p className="negative identity-login-message" role="alert">
-          {message}
-        </p>
-      )}
-      <div className="muted identity-login-divider">或使用管理员账号与密码</div>
-      <form
-        autoComplete="off"
-        onSubmit={(event) => {
+    <LoginPanel
+      note="离线模拟。已填入示例账号与密码，点击即可登录。"
+      error={message}
+      onPasskey={() => {
+        if (passkey) onLogin(passkey);
+        else setMessage("暂无 Passkey，请使用示例账号密码登录。");
+      }}
+      password={{
+        usernameLabel: "管理员账号",
+        submitLabel: "账号密码登录",
+        readOnlyValues: { username: "示例管理员", password: "示例密码" },
+        onSubmit: (event) => {
           event.preventDefault();
           onLogin();
-        }}
-      >
-        <label className="identity-field">
-          管理员账号
-          <input type="text" value="示例管理员" readOnly aria-describedby="identity-login-demo" />
-        </label>
-        <label className="identity-field">
-          密码
-          <input type="password" value="示例密码" readOnly aria-describedby="identity-login-demo" />
-        </label>
-        <button type="submit">账号密码登录</button>
-      </form>
-    </section>
+        },
+      }}
+    />
   );
 }
 
@@ -449,8 +425,9 @@ export function Identity({ page, onReplay, accounts, setAccounts, onSession }: I
   }
 
   if (!page) return null;
+  if (page === "login") return <Login onLogin={login} passkey={passkeys[0]} />;
   return (
-    <div className={page === "login" ? "identity identity-login" : "identity"}>
+    <div className="identity">
       {page === "accounts" && <Accounts accounts={accounts} setAccounts={setAccounts} onReplay={onReplay} />}
       {page === "security" && (
         <Security
@@ -464,7 +441,6 @@ export function Identity({ page, onReplay, accounts, setAccounts, onSession }: I
           }}
         />
       )}
-      {page === "login" && <Login onLogin={login} passkey={passkeys[0]} />}
     </div>
   );
 }
