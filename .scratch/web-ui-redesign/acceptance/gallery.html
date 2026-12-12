@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bifrost 07A 设计对照</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #171717; background: #f8f8f8; }
+    body { margin: 0 auto; max-width: 1550px; padding: 24px; }
+    h1 { font-size: 26px; margin: 0 0 12px; }
+    h2 { font-size: 16px; margin: 0 0 8px; }
+    a { color: #2855b8; }
+    :focus-visible { outline: 2px solid #3564c5; outline-offset: 3px; }
+    .filters, ul { display: flex; align-items: center; gap: 12px 20px; flex-wrap: wrap; }
+    select { background: #fff; max-width: 100%; font: inherit; min-height: 44px; margin-inline-start: 6px; }
+    .pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; margin-block: 18px; }
+    figure, details { margin: 0; padding: 12px; background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; }
+    img { display: block; width: 100%; height: auto; border: 1px solid #e4e4e7; box-sizing: border-box; }
+    ul { padding-left: 22px; }
+    code { overflow-wrap: anywhere; }
+    @media (max-width: 680px) {
+      body { padding: 14px; }
+      .pairs { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <h1>Bifrost 07A 设计对照</h1>
+  <div class="filters">
+    <label>页面<select id="page"></select></label>
+    <label>视口<select id="width"></select></label>
+    <a id="preview">当前离线构建截图</a>
+    <a id="checks">测试结果</a>
+    <a id="environment">构建环境</a>
+  </div>
+  <p>正式构建 <code id="revision"></code>。使用隔离合成数据，点击截图查看原尺寸。</p>
+  <details open>
+    <summary>本页异常及扩展状态</summary>
+    <ul id="cases"></ul>
+  </details>
+  <div class="pairs">
+    <figure>
+      <h2>冻结离线原型 · <span id="baseline-width"></span></h2>
+      <a id="baseline-link"><img id="baseline-image" alt=""></a>
+    </figure>
+    <figure>
+      <h2>正式 Web · <span id="formal-width"></span></h2>
+      <a id="formal-link"><img id="formal-image" alt=""></a>
+    </figure>
+  </div>
+  <script>
+    const data = /* GALLERY_DATA */;
+    const root = encodeURIComponent(data.run) + "/";
+    const byId = (id) => document.getElementById(id);
+    const page = byId("page");
+    const width = byId("width");
+    for (const item of data.pages) page.add(new Option(item.label, item.id));
+    for (const pixels of data.widths) width.add(new Option(pixels + "px", pixels));
+    byId("revision").textContent = data.revision;
+    byId("checks").href = root + "checks.tsv";
+    byId("environment").href = root + "environment.txt";
+
+    function render() {
+      const selection = new URLSearchParams(location.hash.slice(1));
+      const item = data.pages.find(({ id }) => id === selection.get("page")) ?? data.pages[0];
+      const pixels = data.widths.find((value) => String(value) === selection.get("width")) ?? 1440;
+      page.value = item.id;
+      width.value = pixels;
+      const filename = item.id + "-" + pixels + ".png";
+      byId("preview").href = root + "preview/" + filename;
+      for (const [key, path, label] of [
+        ["baseline", "baseline/" + filename, "冻结原型"],
+        ["formal", "formal/" + item.formal + "-" + pixels + ".png", "正式 Web"],
+      ]) {
+        const link = byId(key + "-link");
+        const image = byId(key + "-image");
+        link.href = root + path;
+        image.src = link.href;
+        image.alt = label + " · " + item.label + " · " + pixels + "px";
+        byId(key + "-width").textContent = pixels + "px";
+      }
+      byId("cases").replaceChildren(...item.cases.map(([label, path]) => {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = root + "formal/" + path + ".png";
+        link.textContent = label;
+        li.append(link);
+        return li;
+      }));
+    }
+
+    function update() {
+      location.hash = new URLSearchParams({ page: page.value, width: width.value }).toString();
+    }
+
+    page.addEventListener("change", update);
+    width.addEventListener("change", update);
+    window.addEventListener("hashchange", render);
+    render();
+  </script>
+</body>
+</html>
