@@ -4,13 +4,14 @@
 
 ## 复现
 
-在已合入修复的验收工作树执行下列命令。脚本使用已有的两端 Node 依赖、Chrome、Go 1.25.7、预缓存 Go 模块及 PostgreSQL 18。Chrome 与本机回环服务需要在允许启动浏览器和访问回环的环境执行。本机已有工具默认从 `/private/tmp/bifrost-113e-07a/tools` 读取，其他环境可覆盖 `TOOLS`、`PGBIN`、`BIFROST_GO_BIN_DIR`、`CHROME_BIN`、`GOCACHE` 和 `GOMODCACHE`。如需更换主机目录，可指定 `BASELINE_DIR` 和 `EVIDENCE_DIR`。临时服务端口默认 18775。
+在 `codex/web-ui-redesign-07a` 的集成工作区执行下列命令。脚本使用已有的两端 Node 依赖、Chrome、Go 1.25.7、预缓存 Go 模块及 PostgreSQL 18。Chrome 与本机回环服务需要在允许启动浏览器和访问回环的环境执行。本机已有工具默认从 `/private/tmp/bifrost-113e-07a/tools` 读取，其他环境可覆盖 `TOOLS`、`PGBIN`、`BIFROST_GO_BIN_DIR`、`CHROME_BIN`、`GOCACHE` 和 `GOMODCACHE`。如需更换主机目录，可指定 `BASELINE_DIR` 和 `EVIDENCE_DIR`。临时服务端口默认 18775。
 
 ```sh
+cd /Users/tengdw/.codex/worktrees/113e/bifrost
 bash .scratch/web-ui-redesign/acceptance/verify.sh
 ```
 
-一次运行包含 Web lint、格式检查、单元测试及构建，离线构建及断网回归，正式产物隔离，全量 `web/tests/*.browser.mjs`，以及正式工作区 smoke。脚本校验冻结基准 SHA-256，每次生成独立运行目录，保存版本、各项退出码、日志和截图。全部自动化通过后生成 [设计对照页](file:///private/tmp/bifrost-113e-07a/evidence/index.html)，可直接打开并切换七页和四档宽度。当前离线构建是第三份参考，冻结基准取自 01 票的 `e635bbc1377c82ba493a31c4ed42a90f01742f9f`。只读展示地址 [127.0.0.1:5189](http://127.0.0.1:5189) 由集成工作区单独维护，本轮检查时尚未响应。
+一次运行包含 Web lint、格式检查、单元测试及构建，离线构建及断网回归，正式产物隔离，全量 `web/tests/*.browser.mjs`，以及正式工作区 smoke。脚本校验冻结基准 SHA-256，每次生成独立运行目录，保存版本、各项退出码、日志和截图。全部自动化通过后生成[设计对照页](file:///private/tmp/bifrost-113e-07a/evidence/index.html)，可直接打开并切换七页和四档宽度。对照页提供正式、冻结原型和当前离线构建三套截图，冻结基准取自 01 票的 `e635bbc1377c82ba493a31c4ed42a90f01742f9f`。
 
 - 正式页面测试使用 `web/dist`。测试以回环服务或 Playwright 同源请求替换注入合成 HTTP 响应，验证 readonly 特有能力、snapshot 限制、响应竞争和失败。Passkey 的成功注册使用 Chrome 虚拟认证器，异常由已确认的浏览器或 HTTP 边界注入。
 - Go 流程使用 `BIFROST_PORT=18775 bash scripts/workspace-demo.sh verify-browser`。现有脚本初始化一次性 PostgreSQL 与临时演示管理员，以 `synthetic` 模式提供同源 API 和正式构建。浏览器使用合成交易所凭据，覆盖写入与读回、币安和 OKX、精度与真实 WebAuthn 服务流程。既有 smoke 少数竞争或失败分支使用脚本内的同源响应替换。服务、数据库和临时凭据退出时清理。
@@ -19,7 +20,7 @@ bash .scratch/web-ui-redesign/acceptance/verify.sh
 
 ## US-01 至 US-49
 
-下表 49 项对应的测试均在本轮通过。浏览器名称对应运行目录下的日志文件名。带有 `workspace-smoke` 的条目另有同一行为的隔离 Go/PostgreSQL 复核。
+下表保留初验对 49 条故事的测试映射，所列脚本均在最终全量验收中通过。浏览器名称对应运行目录下的日志文件名。带有 `workspace-smoke` 的条目另有同一行为的隔离 Go/PostgreSQL 复核。
 
 | 故事 | 浏览器及请求证据 |
 | --- | --- |
@@ -73,9 +74,17 @@ bash .scratch/web-ui-redesign/acceptance/verify.sh
 | US-48 | `login` 验证取消、不支持、选项服务异常及密码 401、429、503 的提示与可用重试。 |
 | US-49 | `login`、`shared-shell` 验证未授权只探测能力、登录后能力失败可重读、原始路径及三种工作区路由裁剪。`workspace-smoke` 验证密码与 Passkey 的真实认证路径。 |
 
-## 本轮结果
+## 最终验收
 
-2026-12-12 验证源码 `aaaa01a2efbe0eb819d4e9c7d7e00b9c4e20348c`，对应布局修复后的集成分支。验收提交只添加脚本和文档。使用 Chrome 158、Node 26.8.1、Go 1.25.7 和 PostgreSQL 18.7。证据目录为 `/private/tmp/bifrost-113e-07a/evidence/run-20261212-183717-CtFJzJ`。
+2026-12-12 19:23（北京时间）在集成工作区 `/Users/tengdw/.codex/worktrees/113e/bifrost` 执行全量脚本，源码 HEAD 与集成分支均为 `b978f0d609950f08015c5b1a07bfc2cfa5571d77`。环境为 Node 24.14.0、npm 11.9.0、Go 1.25.7（darwin/arm64）、PostgreSQL 18.7 和 Chrome 158.0.8127.108。
+
+证据目录为 `/private/tmp/bifrost-113e-07a/evidence/run-20261212-192330-aV1Ym4/`。`environment.txt` 记录版本，`checks.tsv` 记录 23 项退出码均为 0。28 张冻结图哈希、Web lint 和格式、16 项单测、两端生产构建和产物隔离、13 个正式浏览器脚本、隔离 Go/PostgreSQL smoke、离线断网和对照页生成均通过。正式构建仍有 Vite 大分块提示，退出码为 0。
+
+对照页及截图另存于集成工作区 `.bifrost/07a/index.html` 和 `.bifrost/07a/screenshots/`，同目录保留对照页引用的运行证据。正式构建展示以合成数据提供本地只读访问，已验证首页 GET 返回 200，写入请求返回 405。 [本地展示](http://127.0.0.1:5189/)
+
+## 实施方初验记录
+
+2026-12-12 初验源码 `aaaa01a2efbe0eb819d4e9c7d7e00b9c4e20348c`，对应布局修复后的集成分支。初验提交 `f80056f` 添加验收脚本和文档。使用 Chrome 158.0.8127.108、Node 26.8.1、npm 11.19.0、Go 1.25.7 和 PostgreSQL 18.7。证据目录为 `/private/tmp/bifrost-113e-07a/evidence/run-20261212-183717-CtFJzJ`。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -86,9 +95,10 @@ bash .scratch/web-ui-redesign/acceptance/verify.sh
 | 两端隔离 | `build-isolation.log` 验证离线产物仅有单个 HTML，正式分块缺少离线模拟文案。离线七页四档和导航、场景、弹窗通过，未发出 HTTP 请求。 |
 | 设计对照入口 | 28 张正式基础图、28 张冻结基准与 28 张当前离线图。另链接 40 项关键截图，包括加载、空数据、价格缺失、缺流水、失败、确认弹窗和认证异常。Chrome 断网直接打开并逐档切换，链接检查通过，见 `gallery-browser.log`。 |
 
-如需在浏览器手动操作正式合成工作区，可在同一工作树用以下命令临时启动。服务地址为 [localhost:18775](http://localhost:18775)，账号为 `demo`，随机密码从启动输出指向的临时文件读取。用 Ctrl+C 结束。
+如需在浏览器手动操作正式合成工作区，可从集成工作区用以下命令临时启动。账号为 `demo`，随机密码从启动输出指向的临时文件读取。用 Ctrl+C 结束。 [临时合成工作区](http://localhost:18775)
 
 ```sh
+cd /Users/tengdw/.codex/worktrees/113e/bifrost
 TOOLS=/private/tmp/bifrost-113e-07a/tools
 export PGBIN="$TOOLS/postgres18/native/bin" PATH="$HOME/.local/share/mise/installs/go/1.25.7/bin:$PATH"
 export GOCACHE="$TOOLS/go-cache" GOMODCACHE="$TOOLS/go-mod" GOPROXY=off GOTOOLCHAIN=local
@@ -113,6 +123,23 @@ BIFROST_PORT=18775 BIFROST_PUBLIC_ORIGIN=http://localhost:18775 bash scripts/wor
 
 账号管理 1280px 的账号专项全页截图曾把置顶导航拼接到图尾。正式基础图选用同一次正式构建的账号联动测试截图，截图时将导航放进正常文档流，原有导航与焦点断言继续执行。正式宽度验收没有发现页面级横向溢出，宽表横向滚动在各自容器内。
 
-## 审查交接
+## 独立审查
 
-独立 Standards / Spec 审查由集成负责人发起，11 票保留 `in-progress` 与审查复选框。readonly 下的真实交易所接入使用契约合成响应覆盖，Passkey 使用虚拟认证器。Vite 正式构建有存量大分块体积提示，构建退出码为零。
+两条独立审查均以 `e635bbc` 为基准、`aaaa01a` 为初审候选，最终复核候选为 `b978f0d`。
+
+### Standards
+
+初审至复审核对账号选区在不同页面和请求状态下的传递、失效链接的采集与轮询范围、仓位 401 和读取竞态。`1a27e98` 复审确认 P0/P1 均为零。合入 `a4ac601` 和 `b978f0d` 后，最终独立复核无未解决 P0/P1。相关回归见最终运行的 `account-replay.log`、`latest-holdings.log`、`positions.log` 和 `dashboard-performance-calendar.log`。
+
+### Spec
+
+初审至复审核对账号多选与标签切换、采集范围、固定批次的今日读数、降级区间及金额显隐。`1a27e98` 复审确认 P0/P1 均为零。合入 `a4ac601` 和 `b978f0d` 后，最终独立复核无未解决 P0/P1。相关回归见最终运行的 `dashboard-overview.log`、`dashboard-performance-calendar.log` 和 `dashboard.log`。
+
+| 版本 | 修复与复审记录 |
+| --- | --- |
+| `763dc5f` | 修复账号多选关闭后无法重开、失效的重放入口扩大采集范围、总览读取失败时今日读数跨批，以及隐藏金额后恢复走势指标的问题。 |
+| `dd94712` → `1a27e98` | 合并 `763dc5f` 后复审，修复标签切换丢失选区并扩大读取范围、降级时区间错位，以及今日读取失败时的弹窗反馈。 |
+| `a4ac601` | 修复余下 P2，约束失效链接下的采集轮询范围，统一仓位读取遇到 401 时的会话失效处理，并保留日历与今日请求组合故障下的弹窗反馈及重试。 |
+| `b978f0d` | 修复账号列表仍在读取或延迟返回 503 时可误开今日格的问题。账号列表重试成功后恢复今日明细。 |
+
+复核真实 Chrome 日志后，撤销对 `web/tests/dashboard-performance-calendar.browser.mjs` 第 640 行 `todayButton.waitFor()` 的疑问。最终运行的 `dashboard-performance-calendar.log` 记录账号列表等待和读取失败时禁用今日格、重试成功后恢复明细，该脚本在 `checks.tsv` 中退出码为 0。[11 票](../issues/11-integration-review.md)已完成。
