@@ -23,6 +23,8 @@ const scopeChangeReason = "日初和期末的采集范围不同";
 
 interface Props {
   performance: Performance | null;
+  historicalSummary?: boolean;
+  today?: Daily | null;
   range: number;
   latestDate: string;
   onRange: (range: number) => void;
@@ -33,6 +35,8 @@ interface Props {
 
 export function OverviewTrend({
   performance,
+  historicalSummary = false,
+  today: dailyToday,
   range,
   latestDate,
   onRange,
@@ -71,7 +75,17 @@ export function OverviewTrend({
     },
   ] as const;
   const metric = metrics[hidden ? metrics.length - 1 : metricIndex];
-  const days = performance?.days ?? [];
+  const historyDays = performance?.days ?? [];
+  // 今日点复用单日读数，区间摘要仍使用 API 按已结束日计算的结果。
+  const days =
+    historicalSummary && performance && dailyToday
+      ? [
+          ...historyDays
+            .filter(({ date }) => date < latestDate)
+            .slice(1 - range),
+          dailyToday,
+        ]
+      : historyDays;
   const today = days.find((day) => day.date === latestDate);
   const values = days.map((day) => day[metric.field]);
   const pointLabels = days.map((day) => {
@@ -181,7 +195,7 @@ export function OverviewTrend({
               type="button"
               key={field}
               aria-pressed={metric.field === field}
-              onClick={() => setMetricIndex(index)}
+              onClick={hidden ? undefined : () => setMetricIndex(index)}
             >
               {label}
             </button>
@@ -227,6 +241,7 @@ export function OverviewTrend({
             <div className="overview-trend-foot bf-overview-between">
               {today && <TodayStatus observedAt={today.observedAt} />}
               <span>
+                {historicalSummary && "区间摘要 "}
                 {performance.from} — {performance.to}
               </span>
             </div>

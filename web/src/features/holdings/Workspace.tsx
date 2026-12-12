@@ -163,11 +163,13 @@ export function Workspace({
   const replayOrigin = tab === "replay" ? accountReplayOrigin() : undefined;
   const replayAccountId = tab === "replay" ? params.get("accountId") : null;
   const linkedAccount = items.find(({ id }) => id === replayAccountId);
-  const selected = replayAccountId
-    ? linkedAccount
-      ? [linkedAccount.id]
-      : []
-    : selection;
+  const linkedAccountUnavailable = replayAccountId !== null && !linkedAccount;
+  const selected =
+    replayAccountId === null
+      ? selection
+      : linkedAccount
+        ? [linkedAccount.id]
+        : [];
   const replayAccount =
     selected.length === 1
       ? items.find(({ id }) => id === selected[0])
@@ -185,7 +187,9 @@ export function Workspace({
   const [manualBatchIds, setManualBatchIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const refreshAccounts = enabledSelection(items, selected);
+  const refreshAccounts = linkedAccountUnavailable
+    ? []
+    : enabledSelection(items, selected);
   const refreshScopes = orderedScopes(
     refreshAccounts.flatMap((account) => account.wallets),
   );
@@ -226,7 +230,7 @@ export function Workspace({
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
-    if (replayAccountId) changeReplaySelection("/latest?tab=replay");
+    if (replayAccountId !== null) changeReplaySelection("/latest?tab=replay");
     setLatestBatchId(null);
     if (!tasks.length) setStatuses([]);
     const scopes = new Set(
@@ -445,7 +449,7 @@ export function Workspace({
               mode="multiple"
               allowClear
               aria-label="账号范围"
-              placeholder="全部账号"
+              placeholder={linkedAccountUnavailable ? "请选择账号" : "全部账号"}
               value={selected}
               onChange={selectAccounts}
               options={items.map((a) => ({
@@ -520,7 +524,7 @@ export function Workspace({
           replayAccount.provider === "okx"
             ? "OKX 暂未接入交易重放。"
             : "所选账号暂未接入交易重放。";
-      } else if (replayAccountId && accountsReady) {
+      } else if (linkedAccountUnavailable && accountsReady) {
         message = "所选账号不可用，请重新选择。";
       } else if (!accountsReady && !error) {
         message = "正在读取账号…";

@@ -50,6 +50,7 @@ export function AccountRange({
                 .map(({ id }) => id);
               if (selected.length === 0) return;
               event.currentTarget.closest("dialog")?.close();
+              setDraft(null);
               onChange(selected.length === 1 ? selected[0] : selected);
             }}
           >

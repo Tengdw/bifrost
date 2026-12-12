@@ -535,13 +535,17 @@ try {
       pathname,
     );
     if (history) {
-      assert.equal(searchParams.get("basis"), "latest");
+      const batch = searchParams.get("batchId");
+      const historical = !batch && !history[2];
+      assert.equal(
+        searchParams.get("basis"),
+        historical ? "day_close" : "latest",
+      );
       assert.equal(searchParams.has("accountFallback"), false);
       assert.equal(
         searchParams.get("excludeUnhealthy"),
-        searchParams.has("accountIds") ? null : "true",
+        historical || searchParams.has("accountIds") ? null : "true",
       );
-      const batch = searchParams.get("batchId");
       historyReads.push({ pathname, batch });
       const current = isolation
         ? {
@@ -573,8 +577,8 @@ try {
         return route.fulfill({
           json: {
             from: yesterday,
-            to: today,
-            days,
+            to: historical ? yesterday : today,
+            days: historical ? days.slice(0, 1) : days,
             pnlUsd: null,
             netFlowUsd: null,
             returnRate: null,
