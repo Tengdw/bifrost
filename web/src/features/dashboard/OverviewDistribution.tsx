@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
 import { useAmountsHidden } from "../../shared/amountPrivacy";
 import { displayTime } from "../../shared/displayTime";
-import { chartColors, otherChartColor } from "../../shared/ui/chartColors";
+import { distributionColors } from "../../shared/ui/chartColors";
 import { Button, Panel } from "../../shared/ui/components";
 import { symbolAllocation } from "./allocation";
 import { Chart } from "./Chart";
@@ -18,9 +18,6 @@ import { OverviewDialog } from "./OverviewDialog";
 import "./overview.css";
 
 const modes = ["按标的", "按钱包"] as const;
-const symbolColors = ["BTC", "ETH", "USDT", "交易账户净权益", "MU", "BNB"];
-const walletColors = ["spot", "funding", "earn", "usdm", "trading"];
-
 export function OverviewDistribution({
   overview,
   allAccountsExcluded = false,
@@ -50,19 +47,20 @@ export function OverviewDistribution({
   const groups: AllocationGroup[] = bySymbol
     ? symbols.groups
     : (overview?.wallets ?? []);
-  const entries = groups.map((group, index) => {
-    const slot = bySymbol
-      ? symbolColors.indexOf(group.name)
-      : walletColors.indexOf(group.key);
-    return {
-      ...group,
-      color:
-        group === symbols.other || group.share === null
-          ? otherChartColor
-          : (chartColors[slot < 0 ? index % chartColors.length : slot] ??
-            otherChartColor),
-    };
-  });
+  const colors = distributionColors(
+    groups.map((group) =>
+      group === symbols.other || group.share === null
+        ? null
+        : bySymbol
+          ? group.name
+          : group.key,
+    ),
+    bySymbol ? "symbol" : "wallet",
+  );
+  const entries = groups.map((group, index) => ({
+    ...group,
+    color: colors[index],
+  }));
   const slices = entries.flatMap((entry) =>
     entry.share === null ? [] : [{ ...entry, share: entry.share }],
   );

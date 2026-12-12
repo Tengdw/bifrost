@@ -849,6 +849,12 @@ try {
   await legend.getByText("0005（XHKG）", { exact: true }).waitFor();
   await legend.getByText("0005（XSES）", { exact: true }).waitFor();
   await legend.getByText("ETH", { exact: true }).waitFor();
+  const swatches = await legend.locator("li > i").evaluateAll((dots) =>
+    dots.map((dot) => getComputedStyle(dot).backgroundColor),
+  );
+  assert.ok(swatches.length >= 6);
+  assert.equal(new Set(swatches).size, swatches.length);
+  assert.equal(swatches.at(-1), "rgb(161, 161, 170)");
   const other = legend.getByRole("button", { name: "其他", exact: true });
   assert.equal(
     await legend.getByText("BNB", { exact: true }).isVisible(),

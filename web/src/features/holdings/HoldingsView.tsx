@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
-import { chartColors } from "../../shared/ui/chartColors";
+import { distributionColors } from "../../shared/ui/chartColors";
 import { Button, Panel } from "../../shared/ui/components";
 import { CollectionChip, CollectionTable } from "./CollectionLayout";
 
@@ -10,44 +10,55 @@ export function HoldingsSummary({
   complete,
   reason,
   status,
+  statusSummary,
+  notice,
 }: {
   total: string;
   subtotal: string;
   complete: boolean;
   reason?: ReactNode;
   status: ReactNode;
+  statusSummary: string;
+  notice?: ReactNode;
 }) {
   return (
-    <div className="collection-holdings-grid">
-      <Panel padded className="collection-valuation" aria-label="本批资产">
-        <div className="between">
-          <h2>本批资产估值摘要</h2>
-          <CollectionChip tone={complete ? "good" : "bad"}>
-            {complete ? "估值完整" : "估值待核对"}
-          </CollectionChip>
+    <Panel padded className="collection-valuation" aria-label="本批资产">
+      <div className="between">
+        <h2>本批资产估值摘要</h2>
+        <CollectionChip tone={complete ? "good" : "bad"}>
+          {complete ? "估值完整" : "估值待核对"}
+        </CollectionChip>
+      </div>
+      <dl className="collection-valuation-totals">
+        <div>
+          <dt className="muted">组合总额（USD）</dt>
+          <dd className="collection-total-line">
+            <strong className="collection-total">{total}</strong>
+          </dd>
+          {reason && <p className="muted">{reason}</p>}
         </div>
-        <dl className="collection-valuation-totals">
-          <div>
-            <dt className="muted">组合总额（USD）</dt>
-            <dd className="collection-total-line">
-              <strong className="collection-total">{total}</strong>
-            </dd>
-            {reason && <p className="muted">{reason}</p>}
-          </div>
-          <div>
-            <dt className="muted">已估值小计（USD）</dt>
-            <dd className="collection-total-line">
-              <strong className="collection-total">{subtotal}</strong>
-            </dd>
-            <p className="muted">仅统计已获取有效价格的持仓</p>
-          </div>
-        </dl>
-      </Panel>
-      <Panel padded aria-label="采集状态与估值完整性">
-        <h2>采集状态与估值完整性</h2>
-        <div className="collection-status-list">{status}</div>
-      </Panel>
-    </div>
+        <div>
+          <dt className="muted">已估值小计（USD）</dt>
+          <dd className="collection-total-line">
+            <strong className="collection-total">{subtotal}</strong>
+          </dd>
+          <p className="muted">仅统计已获取有效价格的持仓</p>
+        </div>
+      </dl>
+      <section aria-label="采集状态与估值完整性">
+        {notice}
+        <details className="collection-valuation-details" open={!complete}>
+          <summary>
+            <span className="muted">{statusSummary}</span>
+            <span className="collection-accent">
+              <span className="collection-show-details">展开明细</span>
+              <span className="collection-collapse">收起明细</span>
+            </span>
+          </summary>
+          <div className="collection-status-list">{status}</div>
+        </details>
+      </section>
+    </Panel>
   );
 }
 
@@ -79,6 +90,10 @@ export function HoldingsDistribution({
   chartNote: string;
   labels?: Record<DistributionMode, string>;
 }) {
+  const colors = distributionColors(
+    groups.map((group) => group.key),
+    mode,
+  );
   const shares = groups.map(({ share }) => Number(share ?? "0"));
   const chartShares = shares.every((share) => share >= 0) ? shares : [];
   let angle = 0;
@@ -86,13 +101,11 @@ export function HoldingsDistribution({
     if (share <= 0) return [];
     const start = Math.min(angle, 360);
     angle += 360 * share;
-    return [
-      `${chartColors[index % chartColors.length]} ${start}deg ${Math.min(angle, 360)}deg`,
-    ];
+    return [`${colors[index]} ${start}deg ${Math.min(angle, 360)}deg`];
   });
 
   return (
-    <div className="collection-holdings-grid collection-breakdown">
+    <div className="collection-holdings-grid">
       <Panel padded aria-label="资产分布">
         <div className="between">
           <h2>资产分布</h2>
@@ -139,7 +152,7 @@ export function HoldingsDistribution({
                     style={{
                       background:
                         chartShares[index] > 0
-                          ? chartColors[index % chartColors.length]
+                          ? colors[index]
                           : "var(--bf-border)",
                     }}
                   />

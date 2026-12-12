@@ -556,6 +556,13 @@ function Holdings({
               ]
             : []),
         ];
+  const scopes = indices.flatMap((index) =>
+    wallets.filter((wallet) => accountWallets[index].includes(wallet)).map((wallet) => ({ index, wallet })),
+  );
+  const completeCount = scopes.filter(({ index, wallet }) =>
+    wasCollected(batch, index, wallet) &&
+    !summary.missing.some((row) => row.index === index && row.wallet === wallet),
+  ).length;
   const denominator = summary.subtotal ?? 0;
   const unobservedWallets = coverage
     .map(({ wallet, omitted }) => ({
@@ -567,6 +574,7 @@ function Holdings({
   return (
     <>
       <HoldingsSummary
+        statusSummary={`${indices.length} 个账号 · ${completeCount} / ${scopes.length} 项估值完整`}
         total={amount(summary.total, 2)}
         subtotal={amount(summary.subtotal, 2)}
         complete={summary.total !== null}

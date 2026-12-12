@@ -123,7 +123,7 @@ try {
   await button("停用").first().click();
   await button("确认停用").click();
   await link("最新采集").click();
-  await page.locator("summary").click();
+  await page.locator("#collection-wallet-selection").click();
   assert.equal(await page.getByRole("checkbox", { name: "现货" }).count(), 0);
   for (const checkbox of await page.getByRole("checkbox").all()) await checkbox.uncheck();
   assert.equal(await button("立即采集").isDisabled(), true);

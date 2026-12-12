@@ -7,10 +7,13 @@
 @value positive: #15803d;
 @value negative: #dc2626;
 @value gold: #8b682e;
-@value chartTeal: #219b94;
-@value chartAmber: #e6aa42;
-@value chartViolet: #9074c8;
-@value chartBlue: #7691cb;
+@value chartTeal: #008c82;
+@value chartAmber: #f39826;
+@value chartViolet: #8956c5;
+@value chartBlue: #147da5;
+@value chartYellow: #e3be38;
+@value chartPink: #d55283;
+@value chartNavy: #344362;
 @value chartOther: #a1a1aa;
 
 :global(:root) {

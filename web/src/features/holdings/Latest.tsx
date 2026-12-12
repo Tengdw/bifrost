@@ -374,6 +374,17 @@ function HoldingsDetails({
     visibleCoverage.length ? visibleCoverage : [o.coverage]
   ).every((coverage) => coverage?.quality === "complete");
 
+  const observedRows = o.accountRows.filter(
+    ({ accountId }) => !uncollectedAccountIds.has(accountId),
+  );
+  const scopes = observedRows.flatMap(({ wallets }) => wallets);
+  const completeCount = scopes.filter(
+    ({ coverage }) => coverage.quality === "complete",
+  ).length;
+  const statusSummary = uncollectedAccountIds.size
+    ? `${observedRows.length + uncollectedAccountIds.size} 个账号 · ${uncollectedAccountIds.size} 个本批未采集`
+    : `${observedRows.length} 个账号 · ${completeCount} / ${scopes.length} 项估值完整`;
+
   const renderAccount = (id: string) => {
     const account = accounts.get(id);
     return <span title={id}>{account ? accountLabel(account) : id}</span>;
@@ -398,6 +409,13 @@ function HoldingsDetails({
   return (
     <>
       <HoldingsSummary
+        key={o.batchId}
+        statusSummary={statusSummary}
+        notice={
+          notices.length > 0 && (
+            <Alert type="warning" message={diagnosticText(notices)} />
+          )
+        }
         complete={o.totalUsd !== null}
         total={usdAmount(o.totalUsd)}
         subtotal={usdAmount(o.pricedSubtotalUsd)}
@@ -415,24 +433,19 @@ function HoldingsDetails({
                   ? "已采集，部分资产待核对"
                   : "暂无成功观察"}
             </p>
-            {o.accountRows
-              .filter(({ accountId }) => !uncollectedAccountIds.has(accountId))
-              .map(({ accountId, wallets }) => (
-                <div className="collection-status-item" key={accountId}>
-                  <strong>{renderAccount(accountId)}</strong>
-                  <p>
-                    {wallets
-                      .map(
-                        ({ wallet, coverage }) =>
-                          `${holdingScopeLabel(wallet)} · ${coverage.quality === "complete" ? "估值完整" : coverage.reasons.includes(wallet + " 未观察") ? "未观察" : "待核对"}`,
-                      )
-                      .join("；")}
-                  </p>
-                </div>
-              ))}
-            {notices.length > 0 && (
-              <Alert type="warning" message={diagnosticText(notices)} />
-            )}
+            {observedRows.map(({ accountId, wallets }) => (
+              <div className="collection-status-item" key={accountId}>
+                <strong>{renderAccount(accountId)}</strong>
+                <p>
+                  {wallets
+                    .map(
+                      ({ wallet, coverage }) =>
+                        `${holdingScopeLabel(wallet)} · ${coverage.quality === "complete" ? "估值完整" : coverage.reasons.includes(wallet + " 未观察") ? "未观察" : "待核对"}`,
+                    )
+                    .join("；")}
+                </p>
+              </div>
+            ))}
             {diagnostics.length > 0 && (
               <details>
                 <summary>采集诊断</summary>

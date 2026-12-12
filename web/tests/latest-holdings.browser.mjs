@@ -397,6 +397,14 @@ try {
     console.error(queries, await page.locator("body").innerText());
     throw error;
   });
+  const details = summary.locator(".collection-valuation-details");
+  const toggle = details.locator(":scope > summary");
+  assert.match(await toggle.innerText(), /2 个账号 · 3 \/ 3 项估值完整/);
+  assert.equal(await details.evaluate((el) => el.open), false);
+  await toggle.press("Enter");
+  await details.getByText("已有本批观察").waitFor();
+  await toggle.press("Enter");
+  assert.equal(await details.evaluate((el) => el.open), false);
   assert.equal(await holdings.getAttribute("aria-current"), "page");
   assert.equal(await replay.count(), 0);
 
@@ -587,6 +595,11 @@ try {
   await stale.getByText("123.45", { exact: true }).waitFor();
   assert.equal(await page.getByText(/合成停用账号 本批未采集/).count(), 1);
   await page.getByText("本批完整总额未知，完整权益占比留空。").waitFor();
+  assert.equal(await details.evaluate((el) => el.open), true);
+  assert.match(await toggle.innerText(), /3 个账号 · 1 个本批未采集/);
+  await toggle.click();
+  await summary.getByText(/合成停用账号 本批未采集/).waitFor();
+  await toggle.click();
   await capture("holdings-missing-390");
 
   await page.evaluate(() =>
