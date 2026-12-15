@@ -59,3 +59,65 @@ func TestStartupSkipsAlreadyObservedAccountInSameSlot(t *testing.T) {
 		t.Fatalf("a restart created %d batches for an already-observed account", batches)
 	}
 }
+
+func TestSchedulerReacquiresLockAfterDatabaseDisconnect(t *testing.T) {
+	url := os.Getenv("BIFROST_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ctx, pool, nil)
+	lost, err := svc.acquireSchedulerLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lost.Close(context.Background())
+	var terminated bool
+	if err := pool.QueryRow(ctx, "SELECT pg_terminate_backend($1, 2000)", int32(lost.PgConn().PID())).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate test scheduler connection: %v, %v", terminated, err)
+	}
+	other, err := svc.acquireSchedulerLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(context.Background())
+	collected := make(chan struct{}, 1)
+	svc.AllAccounts = func(context.Context) ([]string, error) {
+		collected <- struct{}{}
+		return nil, context.Canceled
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.runScheduler(lost)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-collected:
+		t.Fatal("scheduled while another session held the lock")
+	case <-done:
+		t.Fatal("scheduler exited on connection loss")
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if err := other.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-collected:
+	case <-ctx.Done():
+		t.Fatal("scheduler did not resume after lock release")
+	}
+	if duplicate, err := svc.acquireSchedulerLock(ctx); err == nil {
+		duplicate.Close(ctx)
+		t.Fatal("resumed without holding the scheduler lock")
+	}
+}

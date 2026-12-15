@@ -23,20 +23,9 @@ func dayStart(at time.Time) time.Time {
 
 // StartScheduler 用独立连接持有单实例锁，旧进程退出时由数据库释放。
 func (s *Service) StartScheduler(ctx context.Context, enabled bool) error {
-	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
+	conn, err := s.acquireSchedulerLock(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "open scheduler connection failed", "reason", applog.FailureReason(err))
-		return fmt.Errorf("cannot establish scheduler connection")
-	}
-	var acquired bool
-	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", scheduleLockID).Scan(&acquired); err != nil || !acquired {
-		reason := "lock_held"
-		if err != nil {
-			reason = applog.FailureReason(err)
-		}
-		slog.ErrorContext(ctx, "acquire scheduler lock failed", "reason", reason)
-		_ = conn.Close(ctx)
-		return fmt.Errorf("cannot acquire workspace collector lock; check for another running instance")
+		return err
 	}
 	if s.requestGate != nil {
 		if err := s.requestGate.Restore(ctx); err != nil {
@@ -49,24 +38,73 @@ func (s *Service) StartScheduler(ctx context.Context, enabled bool) error {
 		_ = conn.Close(ctx)
 		return err
 	}
-	go func() {
-		defer conn.Close(context.Background())
-		if !enabled {
+	if !enabled {
+		go func() {
 			<-s.ctx.Done()
-			return
-		}
-		s.scheduleLoop(conn)
-	}()
+			_ = conn.Close(context.Background())
+		}()
+		return nil
+	}
+	go s.runScheduler(conn)
 	return nil
 }
 
-func (s *Service) scheduleLoop(lock *pgx.Conn) {
-	for s.ctx.Err() == nil {
-		if err := lock.Ping(s.ctx); err != nil {
-			if s.ctx.Err() == nil {
-				slog.ErrorContext(s.ctx, "collection scheduler stopped", "operation", "ping_scheduler_connection", "reason", applog.FailureReason(err))
+func (s *Service) acquireSchedulerLock(ctx context.Context) (*pgx.Conn, error) {
+	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
+	if err != nil {
+		slog.ErrorContext(ctx, "open scheduler connection failed", "reason", applog.FailureReason(err))
+		return nil, fmt.Errorf("cannot establish scheduler connection")
+	}
+	var acquired bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", scheduleLockID).Scan(&acquired); err != nil || !acquired {
+		reason := "lock_held"
+		if err != nil {
+			reason = applog.FailureReason(err)
+		}
+		slog.ErrorContext(ctx, "acquire scheduler lock failed", "reason", reason)
+		_ = conn.Close(ctx)
+		return nil, fmt.Errorf("cannot acquire workspace collector lock; check for another running instance")
+	}
+	return conn, nil
+}
+
+// 仅重新建立锁会话。启动时的 Recover 会中断同一进程中仍在执行的刷新。
+func (s *Service) runScheduler(conn *pgx.Conn) {
+	delay := time.Second
+	for {
+		if conn != nil {
+			err := s.scheduleLoop(conn)
+			_ = conn.Close(context.Background())
+			if s.ctx.Err() != nil {
+				return
 			}
+			slog.ErrorContext(s.ctx, "collection scheduler connection lost", "reason", applog.FailureReason(err))
+		}
+		select {
+		case <-s.ctx.Done():
 			return
+		case <-time.After(delay):
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+		var err error
+		conn, err = s.acquireSchedulerLock(ctx)
+		cancel()
+		if err != nil {
+			delay = min(delay*2, time.Minute)
+			continue
+		}
+		slog.InfoContext(s.ctx, "collection scheduler lock restored")
+		delay = time.Second
+	}
+}
+
+func (s *Service) scheduleLoop(lock *pgx.Conn) error {
+	for s.ctx.Err() == nil {
+		pingCtx, stopPing := context.WithTimeout(s.ctx, 10*time.Second)
+		pingErr := lock.Ping(pingCtx)
+		stopPing()
+		if pingErr != nil {
+			return pingErr
 		}
 		now := time.Now()
 		slot := now.Truncate(collectionInterval)
@@ -81,9 +119,10 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) {
 		case <-timer.C:
 		case <-s.ctx.Done():
 			timer.Stop()
-			return
+			return s.ctx.Err()
 		}
 	}
+	return s.ctx.Err()
 }
 
 func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error {
