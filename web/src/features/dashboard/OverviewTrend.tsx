@@ -113,7 +113,12 @@ export function OverviewTrend({
       metric.label,
       hidden ? maskDiagnostic(detail) : detail,
       inProgress && "进行中",
-      day.observedAt && displayTime(day.observedAt),
+      day.closingEstimatedAt
+        ? `期末回补估算 ${displayTime(day.closingEstimatedAt)}`
+        : day.observedAt && displayTime(day.observedAt),
+      metric.field !== "closingUsd" &&
+        day.openingEstimatedAt &&
+        "期初含回补估算",
       metric.field === "closingUsd" &&
         (day.equityScopeChanged ??
           day.returnMissingReason === scopeChangeReason) &&

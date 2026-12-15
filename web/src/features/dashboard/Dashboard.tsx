@@ -110,7 +110,9 @@ export function Dashboard({
               coverageAccounts={coverageAccounts}
               overviewMissing={overviewMissing}
             >
-              <p className="today-status">今日 · 进行中</p>
+              <p className="today-status">
+                今日 · 进行中{today?.openingEstimatedAt && " · 期初为回补估算"}
+              </p>
               <dl className="bf-overview-today">
                 <OverviewReading
                   label="资产变化"

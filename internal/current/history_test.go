@@ -95,8 +95,8 @@ func TestHistoryUsesLastCompleteBatchWithinBeijingDay(t *testing.T) {
 	}
 	insert(start.Add(23*time.Hour+30*time.Minute), nil, 129, "funding")
 	late := insert(next, &next, 130, "usdm")
-	insert(midnight, &midnight, 132, "")
-	insert(midnight.AddDate(0, 0, 1).Add(time.Hour), nil, 140, "")
+	origin := insert(midnight, &midnight, 132, "")
+	resume := insert(midnight.AddDate(0, 0, 1).Add(time.Hour), nil, 140, "")
 
 	svc := NewService(ctx, pool, nil)
 	handler := svc.Handler()
@@ -114,6 +114,24 @@ func TestHistoryUsesLastCompleteBatchWithinBeijingDay(t *testing.T) {
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-13"+selection), `"openingUsd":"132"`, `"closingUsd":"140"`, `"assetChangeUsd":"8"`, `"pnlUsd":"8"`, `"returnRate":"0.0606060606060606"`, `"netFlowUsd":null`, `"returnMissingReason":null`)
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-14"+selection), `"openingUsd":"140"`, `"closingUsd":null`, `"pnlUsd":null`, `"returnRate":null`)
 	assertHistoryJSON(t, get("/api/v1/calendar"+selection+"&month=2023-05"), `"recordedChangeSumUsd":"8"`, `"changeDays":1`, `"recordedPnlSumUsd":"8"`, `"pnlDays":1`)
+
+	// 回补只改变历史估值，原观察时间不变，次日沿用同一个期初。
+	at := midnight.Add(23*time.Hour + 45*time.Minute)
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.historical_estimates VALUES
+		($1,$2,$3,$4,'spot','USD','USD',135,1,135,'synthetic','synthetic')`, at, origin, resume, account); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(ctx, "DELETE FROM bifrost.historical_estimates WHERE origin_batch=$1", origin); err != nil {
+			t.Error(err)
+		}
+	})
+	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection), `"closingEstimatedAt":`, `"closingUsd":"135"`)
+	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-13"+selection), `"openingEstimatedAt":`, `"openingUsd":"135"`, `"assetChangeUsd":"5"`)
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.current_items(batch_id,account_id,wallet,item_key,asset,asset_class,quantity,price_usd) VALUES($1,$2,'spot','extra','USD','other',2,1)`, origin, account); err != nil {
+		t.Fatal(err)
+	}
+	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection), `"closingUsd":"134"`)
 
 	// 旧币安采集可能在请求前记录时间，实际完成时已经超过窗口。
 	if _, err := pool.Exec(ctx, `UPDATE bifrost.current_runs

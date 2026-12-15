@@ -1166,6 +1166,10 @@ components:
           type: string
           format: date
           description: 日终视图按北京时间标注的已结束自然日。
+        estimatedAt:
+          type: string
+          format: date-time
+          description: 日终权益采用回补时的估值时点。asOf 和 batchId 仍标识原实采。
         observedAt:
           description: 最新批次中计入汇总的账号最近实际观察时间。没有成功观察时为空。
           anyOf:
@@ -1278,6 +1282,14 @@ components:
           anyOf:
           - {type: string, format: date-time}
           - {type: 'null'}
+        openingEstimatedAt:
+          type: string
+          format: date-time
+          description: 期初使用回补时的估值时点，实采时省略。
+        closingEstimatedAt:
+          type: string
+          format: date-time
+          description: 期末使用回补时的估值时点，observedAt 仍指原实采时间。
         openingUsd:
           "$ref": "#/components/schemas/NullableDecimal"
           description: 前一日按同一规则选出的所选范围期末权益。无完整估值时为空。

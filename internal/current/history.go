@@ -26,6 +26,7 @@ type historyCoverage struct {
 }
 
 type dayOverview struct {
+	EstimatedAt *time.Time `json:"estimatedAt,omitempty"`
 	holdings.Overview
 	CloseDate      string          `json:"date"`
 	CloseBatch     string          `json:"batchId,omitempty"`
@@ -38,6 +39,8 @@ type dayOverview struct {
 }
 
 type dailySummary struct {
+	OpeningEstimatedAt   *time.Time       `json:"openingEstimatedAt,omitempty"`
+	ClosingEstimatedAt   *time.Time       `json:"closingEstimatedAt,omitempty"`
 	Date                 string           `json:"date"`
 	ObservedAt           *time.Time       `json:"observedAt"`
 	OpeningUSD           *decimal.Decimal `json:"openingUsd"`
@@ -55,6 +58,7 @@ type dailySummary struct {
 }
 
 type dailyObservation struct {
+	estimatedAt      *time.Time
 	id               string
 	accounts         []string
 	recordedAccounts []string
@@ -144,11 +148,33 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	rows, err := s.pool.Query(ctx, historyDaysSQL+`
 		SELECT d.start_at,b.requested_at,b.id::text,b.expected_scopes,b.accounts,chosen.accounts,chosen.recorded_accounts,r.account_id::text,r.wallet,r.observed_at,
 		       COALESCE(r.reason,''),COALESCE(r.quantity_complete,false),i.asset,i.asset_class,
-		       i.quantity::text,i.price_usd::text,COALESCE(r.payload->'Components'->i.item_key->>'valuationBlockedReason','')
+		       est.at,COALESCE(e.quantity,i.quantity)::text,COALESCE(e.price_usd,i.price_usd)::text,COALESCE(r.payload->'Components'->i.item_key->>'valuationBlockedReason','')
 		`+historyPicksSQL+`
 		JOIN bifrost.current_batches b ON b.id=chosen.id
+		-- 只采用同日最后一个整刻的完整回补。实采范围和观察时间仍由原批次决定。
+		LEFT JOIN LATERAL (
+			SELECT sample.estimated_at AS at
+			FROM bifrost.historical_estimates sample
+			JOIN bifrost.current_batches resumed ON resumed.id=sample.resume_batch
+			WHERE sample.origin_batch=chosen.complete_id
+			  AND sample.estimated_at=d.start_at + interval '23 hours 45 minutes'
+			  AND sample.estimated_at > b.requested_at + $6::interval
+			  AND sample.estimated_at < resumed.requested_at
+			  AND NOT EXISTS (
+				SELECT 1 FROM bifrost.current_items original
+				WHERE original.batch_id=b.id AND NOT EXISTS (
+					SELECT 1 FROM bifrost.historical_estimates v
+					WHERE v.estimated_at=sample.estimated_at AND v.origin_batch=b.id
+					  AND v.resume_batch=sample.resume_batch AND v.account_id=original.account_id
+					  AND v.wallet=original.wallet AND v.item_key=original.item_key AND v.asset=original.asset
+				)
+			  )
+			LIMIT 1
+		) est ON true
 		LEFT JOIN bifrost.current_runs r ON r.batch_id=b.id AND r.account_id::text=ANY(chosen.accounts)
 		LEFT JOIN bifrost.current_items i ON (i.batch_id,i.account_id,i.wallet)=(r.batch_id,r.account_id,r.wallet)
+		LEFT JOIN bifrost.historical_estimates e ON e.estimated_at=est.at AND e.origin_batch=b.id
+		  AND e.account_id=i.account_id AND e.wallet=i.wallet AND e.item_key=i.item_key AND e.asset=i.asset
 		ORDER BY d.start_at,r.account_id,r.wallet,i.item_key
 	`, from, jsonList(holdings.WalletNames), selected, int(to.Sub(from)/(24*time.Hour)), outsideObservationWindow, observationWindow)
 	if err != nil {
@@ -157,20 +183,20 @@ func (s *Service) loadHistory(ctx context.Context, from, to, now time.Time, sele
 	defer rows.Close()
 	for rows.Next() {
 		var date, requested time.Time
-		var observedAt *time.Time
+		var observedAt, estimatedAt *time.Time
 		var id, reason, blockedReason string
 		var accountPtr, walletPtr *string
 		var expected, accounts []byte
 		var dayAccounts, recordedAccounts []string
 		var asset, class, qty, usd *string
 		var complete bool
-		if err := rows.Scan(&date, &requested, &id, &expected, &accounts, &dayAccounts, &recordedAccounts, &accountPtr, &walletPtr, &observedAt, &reason, &complete, &asset, &class, &qty, &usd, &blockedReason); err != nil {
+		if err := rows.Scan(&date, &requested, &id, &expected, &accounts, &dayAccounts, &recordedAccounts, &accountPtr, &walletPtr, &observedAt, &reason, &complete, &asset, &class, &estimatedAt, &qty, &usd, &blockedReason); err != nil {
 			return history{}, err
 		}
 		key := date.In(beijing).Format(dateLayout)
 		b := h.closes[key]
 		if b == nil {
-			b = &dailyObservation{id: id, wallets: make(map[string]map[string]bool), items: make(map[string][]holdings.Item)}
+			b = &dailyObservation{id: id, estimatedAt: estimatedAt, wallets: make(map[string]map[string]bool), items: make(map[string][]holdings.Item)}
 			var participants []string
 			if err := json.Unmarshal(accounts, &participants); err != nil {
 				return history{}, err
@@ -324,11 +350,13 @@ func (h history) overview(date time.Time) dayOverview {
 	b := h.closes[date.Format(dateLayout)]
 	var expected scopePlan
 	var equityAccounts []string
+	var estimatedAt *time.Time
 	accounts := h.selected
 	if b != nil {
 		expected = b.expected
 		accounts = b.accounts
 		equityAccounts = b.recordedAccounts
+		estimatedAt = b.estimatedAt
 	}
 	snapshots := make([]holdings.Snapshot, 0, len(accounts))
 	for _, id := range accounts {
@@ -363,7 +391,7 @@ func (h history) overview(date time.Time) dayOverview {
 		}
 		overview.TotalUSD = nil
 	}
-	return dayOverview{Overview: overview, CloseDate: date.Format(dateLayout), CloseBatch: overview.Batch, ObservedAt: coverage.ObservedAt, Quality: coverage, expected: expected, selected: accounts, equityAccounts: equityAccounts}
+	return dayOverview{EstimatedAt: estimatedAt, Overview: overview, CloseDate: date.Format(dateLayout), CloseBatch: overview.Batch, ObservedAt: coverage.ObservedAt, Quality: coverage, expected: expected, selected: accounts, equityAccounts: equityAccounts}
 }
 
 func (h history) closingOverview(date time.Time) dayOverview {
@@ -377,7 +405,7 @@ func (h history) day(date time.Time) dailySummary {
 	isToday := h.today != nil && date.Equal(h.stamp)
 	close := h.closingOverview(date)
 	result := dailySummary{
-		Date: close.CloseDate, ObservedAt: close.Quality.ObservedAt, ClosingUSD: close.TotalUSD, Coverage: close.Quality,
+		ClosingEstimatedAt: close.EstimatedAt, Date: close.CloseDate, ObservedAt: close.Quality.ObservedAt, ClosingUSD: close.TotalUSD, Coverage: close.Quality,
 		ComparableAccountIDs: []string{}, NewAccountIDs: []string{},
 	}
 	comparison, reduced := h.comparisons[result.Date]
@@ -397,6 +425,7 @@ func (h history) day(date time.Time) dailySummary {
 		open.Quality.Accounts = []string{}
 	}
 	result.OpeningUSD = open.TotalUSD
+	result.OpeningEstimatedAt = open.EstimatedAt
 	result.EquityScopeChanged = open.Quality.ObservedAt != nil && close.Quality.ObservedAt != nil &&
 		(!slices.Equal(open.equityAccounts, close.equityAccounts) || !sameScopes(open.expected, close.expected))
 	if !reduced {

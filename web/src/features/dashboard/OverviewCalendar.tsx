@@ -5,6 +5,7 @@ import {
   maskDiagnostic,
   useAmountsHidden,
 } from "../../shared/amountPrivacy";
+import { displayTime } from "../../shared/displayTime";
 import { Button, Panel } from "../../shared/ui/components";
 import { numberClass, percent, useDashboardAmounts } from "./format";
 import { shiftDate, shiftMonth } from "./model";
@@ -340,6 +341,17 @@ function OverviewDayReadings({
         </p>
       )}
       <p className="overview-note">{note}</p>
+      {daily.openingEstimatedAt && (
+        <p className="overview-note">
+          期初采用 {displayTime(daily.openingEstimatedAt)} 的回补估算。
+        </p>
+      )}
+      {daily.closingEstimatedAt && (
+        <p className="overview-note">
+          期末按 {displayTime(daily.closingEstimatedAt)}{" "}
+          的历史行情和停采前持仓估算，合约已计入成交和资金费。
+        </p>
+      )}
       <dl className="overview-daily-detail">
         {values.map(([label, text, tone]) => (
           <div className="kv bf-overview-between" key={label}>
