@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   maskDiagnostic,
   setAmountsHidden,
@@ -9,7 +9,7 @@ import type { CoverageAccount } from "../../shared/coverageMessages";
 import { displayTime } from "../../shared/displayTime";
 import { Button } from "../../shared/ui/components";
 import { useDashboardAmounts } from "./format";
-import type { Overview } from "./model";
+import { shanghaiDate, shiftDate, type Overview } from "./model";
 import "./overview.css";
 
 export function OverviewHeading({ children }: { children: ReactNode }) {
@@ -18,6 +18,33 @@ export function OverviewHeading({ children }: { children: ReactNode }) {
       <h1>资产分析</h1>
       <div className="bf-overview-filters">{children}</div>
     </div>
+  );
+}
+
+function ObservationTime({ observedAt }: { observedAt: string }) {
+  const [today, setToday] = useState(shanghaiDate);
+  const stale = Date.parse(observedAt) < Date.parse(today + "T00:00:00+08:00");
+
+  useEffect(() => {
+    if (stale) return;
+    const midnight = Date.parse(shiftDate(today, 1) + "T00:00:00+08:00");
+    const timer = window.setTimeout(
+      () => setToday(shanghaiDate()),
+      midnight - Date.now(),
+    );
+    return () => window.clearTimeout(timer);
+  }, [today, stale]);
+
+  return (
+    <p className="stamp bf-overview-note" data-stale={stale}>
+      {stale && (
+        <>
+          <strong aria-hidden="true">! </strong>
+          <span className="dashboard-visually-hidden">今日尚未更新，</span>
+        </>
+      )}
+      观察时间 <time dateTime={observedAt}>{displayTime(observedAt)}</time>
+    </p>
   );
 }
 
@@ -90,12 +117,7 @@ export function OverviewSummary({
             </Button>
           </div>
           {showObservedAt && overview?.observedAt && (
-            <p className="stamp bf-overview-note">
-              观察时间{" "}
-              <time dateTime={overview.observedAt}>
-                {displayTime(overview.observedAt)}
-              </time>
-            </p>
+            <ObservationTime observedAt={overview.observedAt} />
           )}
           {partialEquity && hasFallback && (
             <p className="bf-overview-note">含上次估值</p>

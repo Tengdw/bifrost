@@ -1080,6 +1080,11 @@ try {
   await legend.getByText("$55.00", { exact: true }).waitFor();
   await legend.getByText("—", { exact: true }).waitFor();
 
+  const stamp = equity.locator(".stamp");
+  const warning = stamp.getByText("!", { exact: true });
+  const stampColor = () => stamp.evaluate((el) => getComputedStyle(el).color);
+  assert.equal(await warning.count(), 0);
+  assert.notEqual(await stampColor(), "rgb(217, 45, 32)");
   const beforeMidnight = dashboardReads();
   const untilMidnight = await page.evaluate(
     (date) => Date.parse(date + "T16:00:01Z") - Date.now(),
@@ -1087,6 +1092,8 @@ try {
   );
   await page.clock.fastForward(untilMidnight);
   await page.clock.runFor(100);
+  await warning.waitFor();
+  assert.equal(await stampColor(), "rgb(217, 45, 32)");
   assert.deepEqual(dashboardReads(), beforeMidnight);
   const nextDayHistory = waitForHistory(batchMissingPrice, [], "2026-11-17");
   await page.getByText("7 天", { exact: true }).click();

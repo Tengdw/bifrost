@@ -31,7 +31,7 @@ import {
   CollectionTable,
   CollectionToolbar,
 } from "./CollectionLayout";
-import { Panel } from "../../shared/ui/components";
+import { Button, Panel } from "../../shared/ui/components";
 
 type CollectionMode = "readonly" | "synthetic" | "snapshot";
 
@@ -148,6 +148,16 @@ function enabledSelection(accounts: Account[], selected: string[]) {
   );
 }
 
+function scopeKey(row: SyncStatus) {
+  return row.accountId + "/" + row.wallet;
+}
+
+function updateProgress(previous: SyncStatus[], updates: SyncStatus[]) {
+  const rows = new Map(previous.map((row) => [scopeKey(row), row]));
+  for (const row of updates) rows.set(scopeKey(row), row);
+  return [...rows.values()];
+}
+
 export function Workspace({
   mode,
   requestedTab,
@@ -191,6 +201,7 @@ export function Workspace({
     batchId: string;
     rows: SyncStatus[];
   }>();
+  const [rowRefresh, setRowRefresh] = useState(false);
   const [tasks, setTasks] = useState<string[]>([]);
   const [manualBatchIds, setManualBatchIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
@@ -232,18 +243,24 @@ export function Workspace({
       manualBatchIds.includes(batchId) ||
       (state !== "succeeded" && state !== "running"),
   );
-  const visibleStatuses = activeStatuses.length
-    ? activeStatuses
-    : keepTrackedStatuses || !batchStatuses.length
+  const visibleStatuses =
+    rowRefresh && selectedTrackedStatuses.length
       ? selectedTrackedStatuses
-      : batchStatuses;
+      : activeStatuses.length
+        ? activeStatuses
+        : keepTrackedStatuses || !batchStatuses.length
+          ? selectedTrackedStatuses
+          : batchStatuses;
 
   function selectAccounts(ids: string[]) {
     setSelected(ids);
     if (linkedAccountId !== null)
       navigateAccountReplayWorkspace(collectionHref(tab, null));
     setLatestBatchId(null);
-    if (!tasks.length) setStatuses([]);
+    if (!tasks.length) {
+      setStatuses([]);
+      setRowRefresh(false);
+    }
     const scopes = new Set(
       enabledSelection(items, ids).flatMap((account) => account.wallets),
     );
@@ -281,6 +298,7 @@ export function Workspace({
           const rows = await activeSync(c.signal);
           if (c.signal.aborted) return;
           if (rows.length) {
+            setRowRefresh(false);
             setStatuses(rows);
             setTasks((current) => [
               ...new Set([...current, ...rows.map((row) => row.batchId)]),
@@ -294,7 +312,9 @@ export function Workspace({
           await Promise.all(tasks.map((id) => sync(id, c.signal)))
         ).flat();
         if (c.signal.aborted) return;
-        setStatuses(rows);
+        setStatuses((previous) =>
+          rowRefresh ? updateProgress(previous, rows) : rows,
+        );
         setError((current) => (current === syncReadError ? "" : current));
         if (rows.some((r) => r.state === "running"))
           timer = setTimeout(() => void poll(), 1000);
@@ -325,7 +345,14 @@ export function Workspace({
       c.abort();
       clearTimeout(timer);
     };
-  }, [managed, linkedAccountUnavailable, tasks, version, onUnauthorized]);
+  }, [
+    managed,
+    linkedAccountUnavailable,
+    tasks,
+    rowRefresh,
+    version,
+    onUnauthorized,
+  ]);
   useEffect(() => {
     if (!managed || linkedAccountUnavailable || !latestBatchId) return;
     const c = new AbortController();
@@ -339,25 +366,47 @@ export function Workspace({
       });
     return () => c.abort();
   }, [managed, linkedAccountUnavailable, latestBatchId]);
-  async function request() {
-    if (sendingRef.current || !canCollect) return;
+  function canRefreshRow(row: SyncStatus) {
+    return (
+      row.state !== "running" &&
+      refreshAccounts.some(
+        (account) =>
+          account.id === row.accountId && account.wallets.includes(row.wallet),
+      )
+    );
+  }
+
+  async function request(target?: SyncStatus) {
+    if (sendingRef.current || !(target ? canRefreshRow(target) : canCollect))
+      return;
     sendingRef.current = true;
     setError("");
     setSending(true);
     try {
-      const ids = refreshAccounts.map(({ id }) => id);
-      const result = await refresh(ids, selectedScopes ?? undefined);
+      const result = target
+        ? await refresh([target.accountId], [target.wallet])
+        : await refresh(
+            refreshAccounts.map(({ id }) => id),
+            selectedScopes,
+          );
       if (!result.length) setError("本次选择没有可采集的钱包。");
       else {
         const batchIds = result.map((row) => row.batchId);
         setManualBatchIds(batchIds);
-        setStatuses(
-          result.map((row) => ({
-            ...row,
-            state: "running",
-            lastSuccessAt: null,
-            reason: null,
-          })),
+        setRowRefresh(!!target);
+        const started: SyncStatus[] = result.map((row) => ({
+          ...row,
+          state: "running",
+          lastSuccessAt: null,
+          reason: null,
+        }));
+        setStatuses((previous) =>
+          target
+            ? updateProgress(
+                visibleStatuses === batchStatuses ? batchStatuses : previous,
+                started,
+              )
+            : started,
         );
         setTasks((current) => [...new Set([...current, ...batchIds])]);
         if (result.some((r) => r.state === "already_running"))
@@ -399,6 +448,7 @@ export function Workspace({
         "请求失败原因",
         "下次重试",
         "说明",
+        "操作",
       ]}
       numeric={[3]}
       empty="暂无采集任务"
@@ -438,6 +488,16 @@ export function Workspace({
           <td className="collection-reason">
             {diagnosticText(statusDetail(row))}
           </td>
+          <td>
+            <Button
+              variant="link"
+              disabled={sending || !canRefreshRow(row)}
+              aria-label={`重新采集 ${accountLabels.get(row.accountId) ?? row.accountId} ${scopeLabel(row.wallet)}`}
+              onClick={() => void request(row)}
+            >
+              重新采集
+            </Button>
+          </td>
         </tr>
       ))}
     </CollectionTable>
@@ -448,7 +508,10 @@ export function Workspace({
       canCollect={canCollect}
       busy={sending}
       onRead={() => {
-        if (!tasks.length) setStatuses([]);
+        if (!tasks.length) {
+          setStatuses([]);
+          setRowRefresh(false);
+        }
         setVersion((v) => v + 1);
       }}
       onCollect={() => void request()}

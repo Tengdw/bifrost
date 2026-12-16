@@ -1,0 +1,516 @@
+{
+  "designSystem": {
+    "displayName": "Ledger 07A",
+    "manifestJson": {
+      "identity": {
+        "name": "Ledger 07A"
+      },
+      "version": 1,
+      "isGeneratingComponents": false,
+      "designMd": "---\nname: Ledger 07A\ncolors:\n  surface: '#fbf8ff'\n  surface-dim: '#dad9e3'\n  surface-bright: '#fbf8ff'\n  surface-container-lowest: '#ffffff'\n  surface-container-low: '#f4f2fd'\n  surface-container: '#eeedf7'\n  surface-container-high: '#e8e7f1'\n  surface-container-highest: '#e3e1ec'\n  on-surface: '#1a1b22'\n  on-surface-variant: '#434652'\n  inverse-surface: '#2f3038'\n  inverse-on-surface: '#f1effa'\n  outline: '#737784'\n  outline-variant: '#c3c6d4'\n  surface-tint: '#285aba'\n  primary: '#104bab'\n  on-primary: '#ffffff'\n  primary-container: '#3564c5'\n  on-primary-container: '#e2e8ff'\n  inverse-primary: '#b1c5ff'\n  secondary: '#006a65'\n  on-secondary: '#ffffff'\n  secondary-container: '#87f1e9'\n  on-secondary-container: '#006f69'\n  tertiary: '#6d4a00'\n  on-tertiary: '#ffffff'\n  tertiary-container: '#8c6000'\n  on-tertiary-container: '#ffe5c2'\n  error: '#ba1a1a'\n  on-error: '#ffffff'\n  error-container: '#ffdad6'\n  on-error-container: '#93000a'\n  primary-fixed: '#dae2ff'\n  primary-fixed-dim: '#b1c5ff'\n  on-primary-fixed: '#001946'\n  on-primary-fixed-variant: '#00419e'\n  secondary-fixed: '#8af4ec'\n  secondary-fixed-dim: '#6cd8d0'\n  on-secondary-fixed: '#00201e'\n  on-secondary-fixed-variant: '#00504c'\n  tertiary-fixed: '#ffdeae'\n  tertiary-fixed-dim: '#fabc52'\n  on-tertiary-fixed: '#281900'\n  on-tertiary-fixed-variant: '#604100'\n  background: '#fbf8ff'\n  on-background: '#1a1b22'\n  surface-variant: '#e3e1ec'\ntypography:\n  headline-lg:\n    fontFamily: Inter\n    fontSize: 28px\n    fontWeight: '600'\n    lineHeight: 36px\n    letterSpacing: -0.02em\n  headline-md:\n    fontFamily: Inter\n    fontSize: 20px\n    fontWeight: '600'\n    lineHeight: 28px\n    letterSpacing: -0.015em\n  headline-sm:\n    fontFamily: Inter\n    fontSize: 16px\n    fontWeight: '600'\n    lineHeight: 24px\n    letterSpacing: -0.01em\n  body-lg:\n    fontFamily: Inter\n    fontSize: 15px\n    fontWeight: '400'\n    lineHeight: 22px\n  body-md:\n    fontFamily: Inter\n    fontSize: 14px\n    fontWeight: '400'\n    lineHeight: 20px\n  body-sm:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '400'\n    lineHeight: 18px\n  label-lg:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '500'\n    lineHeight: 18px\n  label-md:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '500'\n    lineHeight: 16px\n  label-sm:\n    fontFamily: Inter\n    fontSize: 11px\n    fontWeight: '500'\n    lineHeight: 14px\n    letterSpacing: 0.02em\nrounded:\n  sm: 0.125rem\n  DEFAULT: 0.25rem\n  md: 0.375rem\n  lg: 0.5rem\n  xl: 0.75rem\n  full: 9999px\nspacing:\n  gutter: 1rem\n  margin: 1.5rem\n  space-xs: 0.25rem\n  space-sm: 0.5rem\n  space-md: 1rem\n  space-lg: 1.5rem\n  space-xl: 2rem\n---\n\n## Brand & Style\n\nThis design system is built for a desktop-first financial ledger and portfolio accounting application. The target audience consists of analytical users, personal wealth managers, and finance-literate individuals who require high information density, immediate numerical scannability, and zero visual distraction.\n\nThe UI evokes calm, clinical precision and institutional trustworthiness. It adopts a **Corporate / Modern** minimalism approach—stripping away decorative chrome, brand logos, icons, and sidebars in favor of a pure, content-first ledger workspace. Hierarchy is established through crisp 1px structural borders, high-contrast typography, and disciplined whitespace rather than gradients or heavy shadows.\n\n## Colors\n\nThe palette is anchored in a high-clarity light mode designed for extended desktop reading:\n\n- **Canvas & Surfaces:** The application background uses a cool, neutral light gray (`#F8F8F8`) to reduce glare, while all data cards, tables, and the top navigation bar sit on pure white (`#FFFFFF`) surfaces.\n- **Borders:** Structural separation is handled by a 1px hairline border (`#E4E4E7`).\n- **Typography:** Primary text and financial amounts use deep charcoal (`#171717`) for maximum contrast. Secondary labels, timestamps, and metadata use muted zinc (`#71717A`).\n- **Interactive & Primary Accent:** Cobalt blue (`#3564C5`) is reserved for primary actions, active navigation states, selected controls, and the primary line chart series.\n- **Semantic Status:** Positive returns, profits, and normal states use forest green (`#15803D`). Losses, negative variances, and missing-price alerts use crimson red (`#DC2626`).\n- **Chart Series:** Multi-dimensional charts follow a strict five-color sequence: Cobalt Blue (`#3564C5`), Teal (`#219B94`), Amber Gold (`#E6AA42`), Muted Violet (`#9074C8`), and Neutral Gray (`#A1A1AA`).\n\n## Typography\n\nThe system pairs `Inter` for Latin characters and numerals with system-native CJK sans-serif fallbacks (`PingFang SC` on macOS, `Microsoft YaHei` on Windows) to ensure crisp rendering across bilingual financial ledgers.\n\n- **Tabular Numerals:** All monetary values, percentages, dates, and table columns must enforce `font-variant-numeric: tabular-nums` so digits align vertically across rows for instant scanning and comparison.\n- **Hierarchy:** Large KPI totals use `headline-lg` (28px, SemiBold) with tight tracking. Card titles use `headline-sm` (16px, SemiBold). Dense ledger tables use `body-sm` (13px) for cell values and `label-md` (12px) for column headers.\n\n## Layout & Spacing\n\nThe layout uses a **Fixed Grid** tailored for desktop viewports, centered within a maximum container width of `1280px` with `24px` (`1.5rem`) outer margins.\n\n- **Grid Structure:** A 12-column grid with `16px` (`1rem`) gutters organizes summary KPI cards, analytical charts, and full-width ledger tables.\n- **Navigation Architecture:** There is no sidebar. A full-width, pure white (`#FFFFFF`) horizontal top navigation bar sits above the `#F8F8F8` canvas, separated by a `1px` `#E4E4E7` bottom border.\n- **Responsive Adaptation:** On desktop (`>= 1024px`), multi-column KPI rows and side-by-side chart/table splits are active. Below `1024px`, grid columns collapse to single-column stacked cards while preserving `16px` internal card padding (`space-md`).\n\n## Elevation & Depth\n\nThis design system relies on **Low-Contrast Outlines** rather than drop shadows or surface blurs.\n\n- **Surface Separation:** Depth is achieved strictly through contrast between the `#F8F8F8` page background and `#FFFFFF` card containers, reinforced by a crisp `1px solid #E4E4E7` border.\n- **No Heavy Shadows:** Cards, tables, and the top navigation bar sit flat on the canvas. Only transient overlays (such as date-picker popovers or dropdown menus) may use a subtle, tight ambient shadow (`0 4px 12px rgba(23, 23, 23, 0.06)`) paired with a `1px solid #E4E4E7` border.\n\n## Shapes\n\nThe shape language is **Soft** (`roundedness: 1`), using a restrained `0.25rem` (`4px`) base radius for buttons, inputs, and badges, and `0.5rem` (`8px`) for primary data cards and modal containers. This slight softening keeps the interface approachable while maintaining the sharp, structured geometry expected of a financial ledger.\n\n## Components\n\n- **Top Navigation Bar:** Pure white (`#FFFFFF`) background with a `1px solid #E4E4E7` bottom border. Contains **only** horizontal text links—no brand name, no logo, and no icons. Active links are styled in `#3564C5` with a `2px` bottom indicator bar; inactive links use `#71717A` and transition to `#171717` on hover.\n- **Cards:** `#FFFFFF` background, `1px solid #E4E4E7` border, `8px` border radius, and `16px`–`24px` (`space-md` to `space-lg`) internal padding.\n- **Buttons:**\n  - *Primary:* Solid `#3564C5` fill, `#FFFFFF` text, `4px` radius, `36px` height.\n  - *Secondary / Outline:* `#FFFFFF` fill, `1px solid #E4E4E7` border, `#171717` text, `#F8F8F8` hover state.\n- **Ledger Tables:** Pure white rows separated by `1px solid #E4E4E7` horizontal dividers. Column headers use `label-md` in `#71717A`. Numeric columns are right-aligned with `tabular-nums`. Profit/normal values render in `#15803D`; loss/missing-price values render in `#DC2626`.\n- **Inputs & Selectors:** `#FFFFFF` fill, `1px solid #E4E4E7` border, `4px` radius. Focus states apply a `1px solid #3564C5` border.\n- **Checkboxes & Radio Buttons:** `1px solid #E4E4E7` border in unselected state; solid `#3564C5` fill with white indicator when selected.\n- **Chips & Status Badges:** Compact `4px` radius pills. Normal/profit badges use subtle green tint with `#15803D` text; missing-price/loss badges use subtle red tint with `#DC2626` text.",
+      "source": "harness",
+      "tokens": {
+        "spacing": [
+          {
+            "value": "1rem",
+            "name": "gutter",
+            "id": "gutter"
+          },
+          {
+            "value": "1.5rem",
+            "name": "margin",
+            "id": "margin"
+          },
+          {
+            "id": "space-lg",
+            "name": "space-lg",
+            "value": "1.5rem"
+          },
+          {
+            "value": "1rem",
+            "id": "space-md",
+            "name": "space-md"
+          },
+          {
+            "id": "space-sm",
+            "value": "0.5rem",
+            "name": "space-sm"
+          },
+          {
+            "name": "space-xl",
+            "value": "2rem",
+            "id": "space-xl"
+          },
+          {
+            "id": "space-xs",
+            "value": "0.25rem",
+            "name": "space-xs"
+          }
+        ],
+        "surface": {
+          "light": {
+            "onSurface": "#434652",
+            "background": "#fbf8ff",
+            "foreground": "#1a1b22",
+            "outline": "#c3c6d4",
+            "surface": "#eeedf7"
+          },
+          "dark": {
+            "foreground": "#1a1b22",
+            "outline": "#c3c6d4",
+            "surface": "#eeedf7",
+            "background": "#fbf8ff",
+            "onSurface": "#434652"
+          }
+        },
+        "type": [
+          {
+            "lineHeight": "22px",
+            "weight": "400",
+            "family": "Inter",
+            "size": "15px",
+            "name": "Body LG",
+            "id": "body-lg"
+          },
+          {
+            "weight": "400",
+            "family": "Inter",
+            "name": "Body MD",
+            "lineHeight": "20px",
+            "id": "body-md",
+            "size": "14px"
+          },
+          {
+            "weight": "400",
+            "name": "Body SM",
+            "family": "Inter",
+            "id": "body-sm",
+            "lineHeight": "18px",
+            "size": "13px"
+          },
+          {
+            "size": "28px",
+            "id": "headline-lg",
+            "letterSpacing": "-0.02em",
+            "name": "Headline LG",
+            "lineHeight": "36px",
+            "weight": "600",
+            "family": "Inter"
+          },
+          {
+            "lineHeight": "28px",
+            "size": "20px",
+            "id": "headline-md",
+            "letterSpacing": "-0.015em",
+            "weight": "600",
+            "family": "Inter",
+            "name": "Headline MD"
+          },
+          {
+            "lineHeight": "24px",
+            "name": "Headline SM",
+            "letterSpacing": "-0.01em",
+            "weight": "600",
+            "family": "Inter",
+            "id": "headline-sm",
+            "size": "16px"
+          },
+          {
+            "lineHeight": "18px",
+            "size": "13px",
+            "name": "Label LG",
+            "id": "label-lg",
+            "weight": "500",
+            "family": "Inter"
+          },
+          {
+            "weight": "500",
+            "family": "Inter",
+            "id": "label-md",
+            "name": "Label MD",
+            "size": "12px",
+            "lineHeight": "16px"
+          },
+          {
+            "size": "11px",
+            "letterSpacing": "0.02em",
+            "id": "label-sm",
+            "lineHeight": "14px",
+            "name": "Label SM",
+            "weight": "500",
+            "family": "Inter"
+          }
+        ],
+        "radius": [
+          {
+            "id": "DEFAULT",
+            "name": "DEFAULT",
+            "value": "4px"
+          },
+          {
+            "value": "9999px",
+            "id": "full",
+            "name": "full"
+          },
+          {
+            "name": "lg",
+            "value": "0.5rem",
+            "id": "lg"
+          },
+          {
+            "id": "md",
+            "value": "0.375rem",
+            "name": "md"
+          },
+          {
+            "id": "sm",
+            "value": "0.125rem",
+            "name": "sm"
+          },
+          {
+            "id": "xl",
+            "name": "xl",
+            "value": "0.75rem"
+          }
+        ],
+        "colors": [
+          {
+            "role": "background",
+            "id": "background",
+            "foreground": "#1a1b22",
+            "name": "Background",
+            "value": "#fbf8ff"
+          },
+          {
+            "foreground": "#ffffff",
+            "name": "Error",
+            "role": "error",
+            "id": "error",
+            "value": "#ba1a1a"
+          },
+          {
+            "id": "error-container",
+            "value": "#ffdad6",
+            "foreground": "#93000a",
+            "role": "error-container",
+            "name": "Error Container"
+          },
+          {
+            "value": "#b1c5ff",
+            "name": "Inverse Primary",
+            "id": "inverse-primary",
+            "role": "inverse-primary"
+          },
+          {
+            "id": "inverse-surface",
+            "role": "inverse-surface",
+            "foreground": "#f1effa",
+            "name": "Inverse Surface",
+            "value": "#2f3038"
+          },
+          {
+            "role": "neutral",
+            "value": "#71717a",
+            "id": "neutral",
+            "name": "Neutral"
+          },
+          {
+            "id": "outline",
+            "name": "Outline",
+            "value": "#737784",
+            "role": "outline"
+          },
+          {
+            "name": "Outline Variant",
+            "role": "outline-variant",
+            "value": "#c3c6d4",
+            "id": "outline-variant"
+          },
+          {
+            "value": "#104bab",
+            "name": "Primary",
+            "role": "primary",
+            "foreground": "#ffffff",
+            "id": "primary"
+          },
+          {
+            "id": "primary-container",
+            "name": "Primary Container",
+            "foreground": "#e2e8ff",
+            "value": "#3564c5",
+            "role": "primary-container"
+          },
+          {
+            "role": "primary-fixed",
+            "name": "Primary Fixed",
+            "foreground": "#001946",
+            "id": "primary-fixed",
+            "value": "#dae2ff"
+          },
+          {
+            "role": "primary-fixed-dim",
+            "value": "#b1c5ff",
+            "id": "primary-fixed-dim",
+            "name": "Primary Fixed Dim"
+          },
+          {
+            "id": "secondary",
+            "foreground": "#ffffff",
+            "value": "#006a65",
+            "role": "secondary",
+            "name": "Secondary"
+          },
+          {
+            "role": "secondary-container",
+            "id": "secondary-container",
+            "value": "#87f1e9",
+            "name": "Secondary Container",
+            "foreground": "#006f69"
+          },
+          {
+            "foreground": "#00201e",
+            "value": "#8af4ec",
+            "role": "secondary-fixed",
+            "id": "secondary-fixed",
+            "name": "Secondary Fixed"
+          },
+          {
+            "role": "secondary-fixed-dim",
+            "id": "secondary-fixed-dim",
+            "value": "#6cd8d0",
+            "name": "Secondary Fixed Dim"
+          },
+          {
+            "value": "#fbf8ff",
+            "foreground": "#1a1b22",
+            "name": "Surface",
+            "id": "surface",
+            "role": "surface"
+          },
+          {
+            "id": "surface-bright",
+            "name": "Surface Bright",
+            "role": "surface-bright",
+            "value": "#fbf8ff"
+          },
+          {
+            "role": "surface-container",
+            "value": "#eeedf7",
+            "id": "surface-container",
+            "name": "Surface Container"
+          },
+          {
+            "name": "Surface Container High",
+            "value": "#e8e7f1",
+            "id": "surface-container-high",
+            "role": "surface-container-high"
+          },
+          {
+            "role": "surface-container-highest",
+            "value": "#e3e1ec",
+            "id": "surface-container-highest",
+            "name": "Surface Container Highest"
+          },
+          {
+            "value": "#f4f2fd",
+            "name": "Surface Container Low",
+            "id": "surface-container-low",
+            "role": "surface-container-low"
+          },
+          {
+            "name": "Surface Container Lowest",
+            "value": "#ffffff",
+            "role": "surface-container-lowest",
+            "id": "surface-container-lowest"
+          },
+          {
+            "value": "#dad9e3",
+            "id": "surface-dim",
+            "name": "Surface Dim",
+            "role": "surface-dim"
+          },
+          {
+            "role": "surface-tint",
+            "id": "surface-tint",
+            "name": "Surface Tint",
+            "value": "#285aba"
+          },
+          {
+            "foreground": "#434652",
+            "value": "#e3e1ec",
+            "name": "Surface Variant",
+            "id": "surface-variant",
+            "role": "surface-variant"
+          },
+          {
+            "role": "tertiary",
+            "id": "tertiary",
+            "value": "#6d4a00",
+            "name": "Tertiary",
+            "foreground": "#ffffff"
+          },
+          {
+            "id": "tertiary-container",
+            "name": "Tertiary Container",
+            "role": "tertiary-container",
+            "value": "#8c6000",
+            "foreground": "#ffe5c2"
+          },
+          {
+            "name": "Tertiary Fixed",
+            "value": "#ffdeae",
+            "foreground": "#281900",
+            "role": "tertiary-fixed",
+            "id": "tertiary-fixed"
+          },
+          {
+            "role": "tertiary-fixed-dim",
+            "id": "tertiary-fixed-dim",
+            "value": "#fabc52",
+            "name": "Tertiary Fixed Dim"
+          }
+        ]
+      }
+    },
+    "styleGuidelines": "## Brand & Style\n\nThis design system is built for a desktop-first financial ledger and portfolio accounting application. The target audience consists of analytical users, personal wealth managers, and finance-literate individuals who require high information density, immediate numerical scannability, and zero visual distraction.\n\nThe UI evokes calm, clinical precision and institutional trustworthiness. It adopts a **Corporate / Modern** minimalism approach—stripping away decorative chrome, brand logos, icons, and sidebars in favor of a pure, content-first ledger workspace. Hierarchy is established through crisp 1px structural borders, high-contrast typography, and disciplined whitespace rather than gradients or heavy shadows.\n\n## Layout & Spacing\n\nThe layout uses a **Fixed Grid** tailored for desktop viewports, centered within a maximum container width of `1280px` with `24px` (`1.5rem`) outer margins.\n\n- **Grid Structure:** A 12-column grid with `16px` (`1rem`) gutters organizes summary KPI cards, analytical charts, and full-width ledger tables.\n- **Navigation Architecture:** There is no sidebar. A full-width, pure white (`#FFFFFF`) horizontal top navigation bar sits above the `#F8F8F8` canvas, separated by a `1px` `#E4E4E7` bottom border.\n- **Responsive Adaptation:** On desktop (`>= 1024px`), multi-column KPI rows and side-by-side chart/table splits are active. Below `1024px`, grid columns collapse to single-column stacked cards while preserving `16px` internal card padding (`space-md`).\n\n## Elevation & Depth\n\nThis design system relies on **Low-Contrast Outlines** rather than drop shadows or surface blurs.\n\n- **Surface Separation:** Depth is achieved strictly through contrast between the `#F8F8F8` page background and `#FFFFFF` card containers, reinforced by a crisp `1px solid #E4E4E7` border.\n- **No Heavy Shadows:** Cards, tables, and the top navigation bar sit flat on the canvas. Only transient overlays (such as date-picker popovers or dropdown menus) may use a subtle, tight ambient shadow (`0 4px 12px rgba(23, 23, 23, 0.06)`) paired with a `1px solid #E4E4E7` border.\n\n## Components\n\n- **Top Navigation Bar:** Pure white (`#FFFFFF`) background with a `1px solid #E4E4E7` bottom border. Contains **only** horizontal text links—no brand name, no logo, and no icons. Active links are styled in `#3564C5` with a `2px` bottom indicator bar; inactive links use `#71717A` and transition to `#171717` on hover.\n- **Cards:** `#FFFFFF` background, `1px solid #E4E4E7` border, `8px` border radius, and `16px`–`24px` (`space-md` to `space-lg`) internal padding.\n- **Buttons:**\n  - *Primary:* Solid `#3564C5` fill, `#FFFFFF` text, `4px` radius, `36px` height.\n  - *Secondary / Outline:* `#FFFFFF` fill, `1px solid #E4E4E7` border, `#171717` text, `#F8F8F8` hover state.\n- **Ledger Tables:** Pure white rows separated by `1px solid #E4E4E7` horizontal dividers. Column headers use `label-md` in `#71717A`. Numeric columns are right-aligned with `tabular-nums`. Profit/normal values render in `#15803D`; loss/missing-price values render in `#DC2626`.\n- **Inputs & Selectors:** `#FFFFFF` fill, `1px solid #E4E4E7` border, `4px` radius. Focus states apply a `1px solid #3564C5` border.\n- **Checkboxes & Radio Buttons:** `1px solid #E4E4E7` border in unselected state; solid `#3564C5` fill with white indicator when selected.\n- **Chips & Status Badges:** Compact `4px` radius pills. Normal/profit badges use subtle green tint with `#15803D` text; missing-price/loss badges use subtle red tint with `#DC2626` text.",
+    "theme": {
+      "bodyFont": "INTER",
+      "bodyFontFamily": "Inter",
+      "colorMode": "LIGHT",
+      "colorVariant": "FIDELITY",
+      "customColor": "#3564c5",
+      "designMd": "---\nname: Ledger 07A\ncolors:\n  surface: '#fbf8ff'\n  surface-dim: '#dad9e3'\n  surface-bright: '#fbf8ff'\n  surface-container-lowest: '#ffffff'\n  surface-container-low: '#f4f2fd'\n  surface-container: '#eeedf7'\n  surface-container-high: '#e8e7f1'\n  surface-container-highest: '#e3e1ec'\n  on-surface: '#1a1b22'\n  on-surface-variant: '#434652'\n  inverse-surface: '#2f3038'\n  inverse-on-surface: '#f1effa'\n  outline: '#737784'\n  outline-variant: '#c3c6d4'\n  surface-tint: '#285aba'\n  primary: '#104bab'\n  on-primary: '#ffffff'\n  primary-container: '#3564c5'\n  on-primary-container: '#e2e8ff'\n  inverse-primary: '#b1c5ff'\n  secondary: '#006a65'\n  on-secondary: '#ffffff'\n  secondary-container: '#87f1e9'\n  on-secondary-container: '#006f69'\n  tertiary: '#6d4a00'\n  on-tertiary: '#ffffff'\n  tertiary-container: '#8c6000'\n  on-tertiary-container: '#ffe5c2'\n  error: '#ba1a1a'\n  on-error: '#ffffff'\n  error-container: '#ffdad6'\n  on-error-container: '#93000a'\n  primary-fixed: '#dae2ff'\n  primary-fixed-dim: '#b1c5ff'\n  on-primary-fixed: '#001946'\n  on-primary-fixed-variant: '#00419e'\n  secondary-fixed: '#8af4ec'\n  secondary-fixed-dim: '#6cd8d0'\n  on-secondary-fixed: '#00201e'\n  on-secondary-fixed-variant: '#00504c'\n  tertiary-fixed: '#ffdeae'\n  tertiary-fixed-dim: '#fabc52'\n  on-tertiary-fixed: '#281900'\n  on-tertiary-fixed-variant: '#604100'\n  background: '#fbf8ff'\n  on-background: '#1a1b22'\n  surface-variant: '#e3e1ec'\ntypography:\n  headline-lg:\n    fontFamily: Inter\n    fontSize: 28px\n    fontWeight: '600'\n    lineHeight: 36px\n    letterSpacing: -0.02em\n  headline-md:\n    fontFamily: Inter\n    fontSize: 20px\n    fontWeight: '600'\n    lineHeight: 28px\n    letterSpacing: -0.015em\n  headline-sm:\n    fontFamily: Inter\n    fontSize: 16px\n    fontWeight: '600'\n    lineHeight: 24px\n    letterSpacing: -0.01em\n  body-lg:\n    fontFamily: Inter\n    fontSize: 15px\n    fontWeight: '400'\n    lineHeight: 22px\n  body-md:\n    fontFamily: Inter\n    fontSize: 14px\n    fontWeight: '400'\n    lineHeight: 20px\n  body-sm:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '400'\n    lineHeight: 18px\n  label-lg:\n    fontFamily: Inter\n    fontSize: 13px\n    fontWeight: '500'\n    lineHeight: 18px\n  label-md:\n    fontFamily: Inter\n    fontSize: 12px\n    fontWeight: '500'\n    lineHeight: 16px\n  label-sm:\n    fontFamily: Inter\n    fontSize: 11px\n    fontWeight: '500'\n    lineHeight: 14px\n    letterSpacing: 0.02em\nrounded:\n  sm: 0.125rem\n  DEFAULT: 0.25rem\n  md: 0.375rem\n  lg: 0.5rem\n  xl: 0.75rem\n  full: 9999px\nspacing:\n  gutter: 1rem\n  margin: 1.5rem\n  space-xs: 0.25rem\n  space-sm: 0.5rem\n  space-md: 1rem\n  space-lg: 1.5rem\n  space-xl: 2rem\n---\n\n## Brand & Style\n\nThis design system is built for a desktop-first financial ledger and portfolio accounting application. The target audience consists of analytical users, personal wealth managers, and finance-literate individuals who require high information density, immediate numerical scannability, and zero visual distraction.\n\nThe UI evokes calm, clinical precision and institutional trustworthiness. It adopts a **Corporate / Modern** minimalism approach—stripping away decorative chrome, brand logos, icons, and sidebars in favor of a pure, content-first ledger workspace. Hierarchy is established through crisp 1px structural borders, high-contrast typography, and disciplined whitespace rather than gradients or heavy shadows.\n\n## Colors\n\nThe palette is anchored in a high-clarity light mode designed for extended desktop reading:\n\n- **Canvas & Surfaces:** The application background uses a cool, neutral light gray (`#F8F8F8`) to reduce glare, while all data cards, tables, and the top navigation bar sit on pure white (`#FFFFFF`) surfaces.\n- **Borders:** Structural separation is handled by a 1px hairline border (`#E4E4E7`).\n- **Typography:** Primary text and financial amounts use deep charcoal (`#171717`) for maximum contrast. Secondary labels, timestamps, and metadata use muted zinc (`#71717A`).\n- **Interactive & Primary Accent:** Cobalt blue (`#3564C5`) is reserved for primary actions, active navigation states, selected controls, and the primary line chart series.\n- **Semantic Status:** Positive returns, profits, and normal states use forest green (`#15803D`). Losses, negative variances, and missing-price alerts use crimson red (`#DC2626`).\n- **Chart Series:** Multi-dimensional charts follow a strict five-color sequence: Cobalt Blue (`#3564C5`), Teal (`#219B94`), Amber Gold (`#E6AA42`), Muted Violet (`#9074C8`), and Neutral Gray (`#A1A1AA`).\n\n## Typography\n\nThe system pairs `Inter` for Latin characters and numerals with system-native CJK sans-serif fallbacks (`PingFang SC` on macOS, `Microsoft YaHei` on Windows) to ensure crisp rendering across bilingual financial ledgers.\n\n- **Tabular Numerals:** All monetary values, percentages, dates, and table columns must enforce `font-variant-numeric: tabular-nums` so digits align vertically across rows for instant scanning and comparison.\n- **Hierarchy:** Large KPI totals use `headline-lg` (28px, SemiBold) with tight tracking. Card titles use `headline-sm` (16px, SemiBold). Dense ledger tables use `body-sm` (13px) for cell values and `label-md` (12px) for column headers.\n\n## Layout & Spacing\n\nThe layout uses a **Fixed Grid** tailored for desktop viewports, centered within a maximum container width of `1280px` with `24px` (`1.5rem`) outer margins.\n\n- **Grid Structure:** A 12-column grid with `16px` (`1rem`) gutters organizes summary KPI cards, analytical charts, and full-width ledger tables.\n- **Navigation Architecture:** There is no sidebar. A full-width, pure white (`#FFFFFF`) horizontal top navigation bar sits above the `#F8F8F8` canvas, separated by a `1px` `#E4E4E7` bottom border.\n- **Responsive Adaptation:** On desktop (`>= 1024px`), multi-column KPI rows and side-by-side chart/table splits are active. Below `1024px`, grid columns collapse to single-column stacked cards while preserving `16px` internal card padding (`space-md`).\n\n## Elevation & Depth\n\nThis design system relies on **Low-Contrast Outlines** rather than drop shadows or surface blurs.\n\n- **Surface Separation:** Depth is achieved strictly through contrast between the `#F8F8F8` page background and `#FFFFFF` card containers, reinforced by a crisp `1px solid #E4E4E7` border.\n- **No Heavy Shadows:** Cards, tables, and the top navigation bar sit flat on the canvas. Only transient overlays (such as date-picker popovers or dropdown menus) may use a subtle, tight ambient shadow (`0 4px 12px rgba(23, 23, 23, 0.06)`) paired with a `1px solid #E4E4E7` border.\n\n## Shapes\n\nThe shape language is **Soft** (`roundedness: 1`), using a restrained `0.25rem` (`4px`) base radius for buttons, inputs, and badges, and `0.5rem` (`8px`) for primary data cards and modal containers. This slight softening keeps the interface approachable while maintaining the sharp, structured geometry expected of a financial ledger.\n\n## Components\n\n- **Top Navigation Bar:** Pure white (`#FFFFFF`) background with a `1px solid #E4E4E7` bottom border. Contains **only** horizontal text links—no brand name, no logo, and no icons. Active links are styled in `#3564C5` with a `2px` bottom indicator bar; inactive links use `#71717A` and transition to `#171717` on hover.\n- **Cards:** `#FFFFFF` background, `1px solid #E4E4E7` border, `8px` border radius, and `16px`–`24px` (`space-md` to `space-lg`) internal padding.\n- **Buttons:**\n  - *Primary:* Solid `#3564C5` fill, `#FFFFFF` text, `4px` radius, `36px` height.\n  - *Secondary / Outline:* `#FFFFFF` fill, `1px solid #E4E4E7` border, `#171717` text, `#F8F8F8` hover state.\n- **Ledger Tables:** Pure white rows separated by `1px solid #E4E4E7` horizontal dividers. Column headers use `label-md` in `#71717A`. Numeric columns are right-aligned with `tabular-nums`. Profit/normal values render in `#15803D`; loss/missing-price values render in `#DC2626`.\n- **Inputs & Selectors:** `#FFFFFF` fill, `1px solid #E4E4E7` border, `4px` radius. Focus states apply a `1px solid #3564C5` border.\n- **Checkboxes & Radio Buttons:** `1px solid #E4E4E7` border in unselected state; solid `#3564C5` fill with white indicator when selected.\n- **Chips & Status Badges:** Compact `4px` radius pills. Normal/profit badges use subtle green tint with `#15803D` text; missing-price/loss badges use subtle red tint with `#DC2626` text.",
+      "font": "INTER",
+      "headlineFont": "INTER",
+      "headlineFontFamily": "Inter",
+      "labelFont": "INTER",
+      "labelFontFamily": "Inter",
+      "namedColors": {
+        "background": "#fbf8ff",
+        "error": "#ba1a1a",
+        "error_container": "#ffdad6",
+        "inverse_on_surface": "#f1effa",
+        "inverse_primary": "#b1c5ff",
+        "inverse_surface": "#2f3038",
+        "on_background": "#1a1b22",
+        "on_error": "#ffffff",
+        "on_error_container": "#93000a",
+        "on_primary": "#ffffff",
+        "on_primary_container": "#e2e8ff",
+        "on_primary_fixed": "#001946",
+        "on_primary_fixed_variant": "#00419e",
+        "on_secondary": "#ffffff",
+        "on_secondary_container": "#006f69",
+        "on_secondary_fixed": "#00201e",
+        "on_secondary_fixed_variant": "#00504c",
+        "on_surface": "#1a1b22",
+        "on_surface_variant": "#434652",
+        "on_tertiary": "#ffffff",
+        "on_tertiary_container": "#ffe5c2",
+        "on_tertiary_fixed": "#281900",
+        "on_tertiary_fixed_variant": "#604100",
+        "outline": "#737784",
+        "outline_variant": "#c3c6d4",
+        "primary": "#104bab",
+        "primary_container": "#3564c5",
+        "primary_fixed": "#dae2ff",
+        "primary_fixed_dim": "#b1c5ff",
+        "secondary": "#006a65",
+        "secondary_container": "#87f1e9",
+        "secondary_fixed": "#8af4ec",
+        "secondary_fixed_dim": "#6cd8d0",
+        "surface": "#fbf8ff",
+        "surface_bright": "#fbf8ff",
+        "surface_container": "#eeedf7",
+        "surface_container_high": "#e8e7f1",
+        "surface_container_highest": "#e3e1ec",
+        "surface_container_low": "#f4f2fd",
+        "surface_container_lowest": "#ffffff",
+        "surface_dim": "#dad9e3",
+        "surface_tint": "#285aba",
+        "surface_variant": "#e3e1ec",
+        "tertiary": "#6d4a00",
+        "tertiary_container": "#8c6000",
+        "tertiary_fixed": "#ffdeae",
+        "tertiary_fixed_dim": "#fabc52"
+      },
+      "overrideNeutralColor": "#71717a",
+      "overridePrimaryColor": "#3564c5",
+      "overrideSecondaryColor": "#219b94",
+      "overrideTertiaryColor": "#e6aa42",
+      "roundness": "ROUND_FOUR",
+      "spacing": {
+        "gutter": "1rem",
+        "margin": "1.5rem",
+        "space-lg": "1.5rem",
+        "space-md": "1rem",
+        "space-sm": "0.5rem",
+        "space-xl": "2rem",
+        "space-xs": "0.25rem"
+      },
+      "spacingScale": 2,
+      "typography": {
+        "body-lg": {
+          "fontFamily": "Inter",
+          "fontSize": "15px",
+          "fontWeight": "400",
+          "lineHeight": "22px"
+        },
+        "body-md": {
+          "fontFamily": "Inter",
+          "fontSize": "14px",
+          "fontWeight": "400",
+          "lineHeight": "20px"
+        },
+        "body-sm": {
+          "fontFamily": "Inter",
+          "fontSize": "13px",
+          "fontWeight": "400",
+          "lineHeight": "18px"
+        },
+        "headline-lg": {
+          "fontFamily": "Inter",
+          "fontSize": "28px",
+          "fontWeight": "600",
+          "letterSpacing": "-0.02em",
+          "lineHeight": "36px"
+        },
+        "headline-md": {
+          "fontFamily": "Inter",
+          "fontSize": "20px",
+          "fontWeight": "600",
+          "letterSpacing": "-0.015em",
+          "lineHeight": "28px"
+        },
+        "headline-sm": {
+          "fontFamily": "Inter",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "letterSpacing": "-0.01em",
+          "lineHeight": "24px"
+        },
+        "label-lg": {
+          "fontFamily": "Inter",
+          "fontSize": "13px",
+          "fontWeight": "500",
+          "lineHeight": "18px"
+        },
+        "label-md": {
+          "fontFamily": "Inter",
+          "fontSize": "12px",
+          "fontWeight": "500",
+          "lineHeight": "16px"
+        },
+        "label-sm": {
+          "fontFamily": "Inter",
+          "fontSize": "11px",
+          "fontWeight": "500",
+          "letterSpacing": "0.02em",
+          "lineHeight": "14px"
+        }
+      }
+    }
+  },
+  "name": "assets/fd63a10d3f2b45a6a7c56dcd6b53231d",
+  "version": "1"
+}

@@ -1,0 +1,59 @@
+{
+  "projectId": "11996857893471218736",
+  "title": "Bifrost · 浅色资产账本",
+  "screens": [
+    {
+      "screenId": "6a56389bf3ea42998f0695c7e46880f0",
+      "title": "资产分析 · 07A 无图标修订稿（修正）",
+      "deviceType": "DESKTOP",
+      "localSlug": "dashboard-07a"
+    },
+    {
+      "screenId": "04385ff1eda24ecdb8b4a17c5b223faf",
+      "title": "最新采集（持仓明细）· 07A 无图标修订稿（修正）",
+      "deviceType": "DESKTOP",
+      "localSlug": "holdings-07a"
+    },
+    {
+      "screenId": "91baa11cb8dc4c608b04447ff98537f7",
+      "title": "合约仓位 · 07A 无图标修订稿",
+      "deviceType": "DESKTOP",
+      "localSlug": "positions-07a"
+    },
+    {
+      "screenId": "25878081fff244b99f36c43bda57057c",
+      "title": "交易重放 · 07A 无图标修订稿（修正）",
+      "deviceType": "DESKTOP",
+      "localSlug": "replay-07a"
+    },
+    {
+      "screenId": "e27404f6010145ba8958b3090bc01bf9",
+      "title": "账号管理 07A",
+      "deviceType": "DESKTOP",
+      "localSlug": "accounts-07a"
+    },
+    {
+      "screenId": "db512447ffcf4d67b024316ad4c9d3f2",
+      "title": "登录安全 07A",
+      "deviceType": "DESKTOP",
+      "localSlug": "security-07a"
+    },
+    {
+      "screenId": "4e68f24deb4e4b90bf3e9c28b9170482",
+      "title": "登录工作区 07A",
+      "deviceType": "DESKTOP",
+      "localSlug": "login-07a"
+    }
+  ],
+  "designSystem": {
+    "assetId": "fd63a10d3f2b45a6a7c56dcd6b53231d",
+    "displayName": "Ledger 07A",
+    "primaryColor": "#3564C5",
+    "chartColors": [
+      "#3564C5",
+      "#219B94",
+      "#E6AA42",
+      "#9074C8"
+    ]
+  }
+}

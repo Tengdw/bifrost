@@ -183,6 +183,10 @@
   overflow-wrap: anywhere;
 }
 
+.bf-overview-note[data-stale="true"] {
+  color: #d92d20;
+}
+
 .bf-overview-sources {
   display: grid;
   gap: 2px;

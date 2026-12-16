@@ -318,9 +318,9 @@ try {
           status: 202,
           json: [
             {
-              batchId: posts.length === 3 ? manualSuccessBatch : refreshBatch,
-              accountId,
-              wallet: "spot",
+              batchId: posts.length >= 3 ? manualSuccessBatch : refreshBatch,
+              accountId: posts.at(-1).accountIds[0],
+              wallet: posts.at(-1).wallets[0],
               state: posts.length === 2 ? "already_running" : "started",
             },
           ],
@@ -347,6 +347,8 @@ try {
             {
               ...syncRow,
               batchId: manualSuccessBatch,
+              accountId: posts.at(-1).accountIds[0],
+              wallet: posts.at(-1).wallets[0],
               state: "succeeded",
               lastSuccessAt: observedAt,
             },
@@ -674,6 +676,8 @@ try {
   await collect.click();
   await collection.getByText("等待请求", { exact: true }).waitFor();
   assert.deepEqual(posts, [{ accountIds: [accountId], wallets: ["spot"] }]);
+  const retrySpot = progress.getByRole("button", { name: /重新采集 .*现货/ });
+  assert.equal(await retrySpot.isDisabled(), true);
   pollingPhase = "requesting";
   await collection.getByText("请求中", { exact: true }).waitFor();
   await collect.click();
@@ -704,7 +708,7 @@ try {
   ]);
 
   const rereadAfterSuccess = historicalStatusRead();
-  await collect.click();
+  await retrySpot.click();
   await rereadAfterSuccess;
   await expectText(subtotal, /^800\.00$/);
   // 读取的快照仍属于旧批次，应保留刚完成的手动采集明细。
@@ -716,6 +720,26 @@ try {
   assert.deepEqual(posts[2], { accountIds: [accountId], wallets: ["spot"] });
 
   await clearAccount();
+  await progressSummary.click();
+  const rowButtons = progress.getByRole("button", { name: /^重新采集/ });
+  assert.equal(await rowButtons.count(), successfulStatuses.length);
+  const retryTrading = progress.getByRole("button", {
+    name: /重新采集 .*OKX.*交易账户净权益/,
+  });
+  await capture("holdings-row-refresh-1440");
+  const afterTrading = historicalStatusRead();
+  await retryTrading.click();
+  await afterTrading;
+  assert.deepEqual(posts.slice(3), [
+    { accountIds: [okxId], wallets: ["trading"] },
+  ]);
+  assert.equal(await rowButtons.count(), successfulStatuses.length);
+  assert.equal(await retryTrading.isEnabled(), true);
+  await collection
+    .locator(".ant-select-selection-item")
+    .filter({ hasText: "现货" })
+    .waitFor();
+
   let resumeSelection;
   delaySelection = new Promise((resolve) => {
     resumeSelection = resolve;
