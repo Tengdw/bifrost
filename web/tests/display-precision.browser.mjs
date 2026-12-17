@@ -190,6 +190,7 @@ try {
   assert.equal(requests, 4);
   observedAt = null;
   await page.reload();
+  await page.locator(".collection-valuation-details > summary").click();
   await page.getByText("暂无成功观察", { exact: true }).waitFor();
   assert.equal(
     await page.getByText("2026-01-02 10:00:00", { exact: true }).count(),

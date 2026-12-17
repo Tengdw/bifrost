@@ -85,7 +85,11 @@ func (p *Provider) LiveQuote(ctx context.Context, symbol string, at time.Time) (
 // continues to use the actual collection time for independent snapshots.
 func (p *Provider) LiveQuoteAt(ctx context.Context, symbol string, target, asOf time.Time) (collection.Quote, bool, error) {
 	if p.ExtendedTradesAt(target) {
-		return p.quote(ctx, symbol, target, asOf, true, true)
+		q, ok, err := p.quote(ctx, symbol, target, asOf, true, true)
+		if ok && q.SelectedAt.IsZero() {
+			q.SelectedAt = target
+		}
+		return q, ok, err
 	}
 	return p.quote(ctx, symbol, asOf, asOf, true, false)
 }
@@ -140,8 +144,19 @@ func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time,
 			q, ok, err := p.intraday.get(ctx, key, func() (collection.Quote, bool, error) {
 				return p.intradayQuote(ctx, client, symbol, day, at)
 			})
+			if extended && !ok && !asOf.Before(day.close) {
+				if history, supportsHistory := p.client.(historicalMarketData); supportsHistory {
+					historical, found, historyErr := historicalEquityQuote(ctx, history, symbol, day, at)
+					if found {
+						q, ok, err = historical, true, nil
+					} else {
+						err = errors.Join(err, historyErr)
+					}
+				}
+			}
 			if ok && extended {
 				q.SourceSession = collection.EquityRegular
+				q.SelectedAt = at
 			}
 			return q, ok, err
 		}

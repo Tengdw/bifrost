@@ -207,16 +207,19 @@ func (s *Service) Handler() http.Handler {
 			}
 		}
 		start := 0
-		pinned := ""
+		pinned, cursorVersion := "", ""
 		if cursor := q.Get("cursor"); cursor != "" {
 			raw, e := base64.RawURLEncoding.DecodeString(cursor)
 			parts := strings.Split(string(raw), ":")
-			if e != nil || len(parts) != 3 {
+			if e != nil || len(parts) < 3 || len(parts) > 4 {
 				fail(w, 400, "invalid_cursor")
 				return
 			}
 			start, e = strconv.Atoi(parts[1])
 			pinned = parts[0]
+			if len(parts) == 4 {
+				cursorVersion = parts[3]
+			}
 			if e != nil || start < 0 || !validID(pinned) || parts[2] != queryKey(q) {
 				fail(w, 400, "invalid_cursor")
 				return
@@ -352,13 +355,25 @@ func (s *Service) Handler() http.Handler {
 					if value == nil {
 						quality = "unpriced"
 						reasons = append(reasons, item.MissingReason())
-					} else if batchValue == nil {
+					} else if batchValue == nil && !holdingPriceNotRequired(item, true) {
 						row["batchMissingPriceReason"] = item.MissingReason()
 					}
 				}
 				if !run.Result.Complete {
-					quality = "partial"
-					reasons = append(reasons, run.Result.Reasons...)
+					if snapshots == nil || snapshots.target == nil {
+						quality = "partial"
+						reasons = append(reasons, run.Result.Reasons...)
+					} else {
+						for _, reason := range run.Result.Reasons {
+							if !collection.IsMissingPriceReason(reason) {
+								quality = "partial"
+								reasons = append(reasons, reason)
+							}
+						}
+						if snapshots.quantity[[2]string{run.Account, run.Wallet}].State != "succeeded" {
+							quality = "partial"
+						}
+					}
 				}
 				row["valueUsd"] = value
 				row["coverage"] = holdings.Coverage{Quality: quality, Reasons: reasons, AsOf: run.Result.ObservedAt, Accounts: []string{run.Account}}
@@ -376,6 +391,14 @@ func (s *Service) Handler() http.Handler {
 				}
 			}
 		}
+		rowVersion := ""
+		if snapshots != nil && snapshots.target != nil && path == "/api/v1/holdings" {
+			rowVersion = holdingRowVersion(rows)
+		}
+		if pinned != "" && cursorVersion != rowVersion {
+			fail(w, http.StatusConflict, "holding_rows_changed")
+			return
+		}
 		if start < 0 || start > len(rows) {
 			fail(w, 400, "invalid_cursor")
 			return
@@ -383,7 +406,11 @@ func (s *Service) Handler() http.Handler {
 		end := min(start+limit, len(rows))
 		var next *string
 		if end < len(rows) {
-			v := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%d:%s", b.ID, end, queryKey(q))))
+			cursor := fmt.Sprintf("%s:%d:%s", b.ID, end, queryKey(q))
+			if rowVersion != "" {
+				cursor += ":" + rowVersion
+			}
+			v := base64.RawURLEncoding.EncodeToString([]byte(cursor))
 			next = &v
 		}
 		response := map[string]any{"items": rows[start:end], "nextCursor": next, "staleWallets": b.staleWallets(wallet, class)}

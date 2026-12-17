@@ -186,16 +186,32 @@ export async function latest(signal: AbortSignal, accountIds: string[] = []) {
   q.set("snapshotStatus", "true");
   let targetAt: string | null | undefined;
   let quantitySnapshots: z.infer<typeof pageSchema>["quantitySnapshots"] = [];
-  do {
-    const page = await get("holdings?" + q, signal, pageSchema);
-    if (!q.has("cursor")) {
-      targetAt = page.targetAt;
-      quantitySnapshots = page.quantitySnapshots;
+  let restarted = false;
+  while (true) {
+    try {
+      const page = await get("holdings?" + q, signal, pageSchema);
+      if (!q.has("cursor")) {
+        targetAt = page.targetAt;
+        quantitySnapshots = page.quantitySnapshots;
+      }
+      items.push(...page.items);
+      if (!page.nextCursor) break;
+      q.set("cursor", page.nextCursor);
+    } catch (error) {
+      if (
+        restarted ||
+        !q.has("cursor") ||
+        !(error instanceof RequestError) ||
+        error.status !== 409 ||
+        error.code !== "holding_rows_changed"
+      ) {
+        throw error;
+      }
+      restarted = true;
+      items.length = 0;
+      q.delete("cursor");
     }
-    items.push(...page.items);
-    if (!page.nextCursor) break;
-    q.set("cursor", page.nextCursor);
-  } while (true);
+  }
   return { overview, items, targetAt, quantitySnapshots };
 }
 

@@ -622,7 +622,7 @@ paths:
       - name: cursor
         in: query
         required: false
-        description: 前页返回的游标，绑定筛选条件。
+        description: 前页返回的游标，绑定筛选条件和批次。请求同轮快照状态时也绑定有序持仓行及沿用的数量观察。
         schema:
           type: string
       - name: limit
@@ -641,8 +641,13 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/HoldingPage"
+        '409':
+          description: 批次正在运行，或同批次的持仓行集已变化。收到 holding_rows_changed 时丢弃已读页面并从无游标的第一页重读。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
         default:
-          description: 400 参数无效；401/403 未授权；404 未找到；409 身份冲突；503 服务不可用。
+          description: 400 参数无效；401/403 未授权；404 未找到；503 服务不可用。
           content:
             application/json:
               schema:

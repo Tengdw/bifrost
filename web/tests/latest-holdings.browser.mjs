@@ -144,6 +144,8 @@ try {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   let mode = "synthetic";
   let valuation = "complete";
+  const pagination = [];
+  let changeHoldingRows = true;
   let pollingPhase = "";
   let historicalRetry = false;
   let delaySelection;
@@ -390,6 +392,25 @@ try {
       }
       case "/api/v1/holdings": {
         assert.equal(url.searchParams.get("batchId"), batchId);
+        if (changeHoldingRows) {
+          const cursor = url.searchParams.get("cursor");
+          pagination.push(cursor);
+          if (pagination.length === 1) {
+            return route.fulfill({
+              json: {
+                items: [{ ...cash, itemKey: "superseded", asset: "STALE-PAGE" }],
+                nextCursor: "old-row-set",
+              },
+            });
+          }
+          if (cursor === "old-row-set") {
+            return route.fulfill({
+              status: 409,
+              json: { code: "holding_rows_changed" },
+            });
+          }
+          changeHoldingRows = false;
+        }
         const items = [
           cash,
           valuation === "missing"
@@ -520,6 +541,8 @@ try {
     console.error(queries, await page.locator("body").innerText());
     throw error;
   });
+  assert.deepEqual(pagination, [null, "old-row-set", null]);
+  assert.equal(await page.getByText("STALE-PAGE", { exact: true }).count(), 0);
   const details = summary.locator(".collection-valuation-details");
   const toggle = details.locator(":scope > summary");
   assert.match(await toggle.innerText(), /2 个账号 · 3 \/ 3 项估值完整/);

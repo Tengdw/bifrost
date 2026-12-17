@@ -2,6 +2,7 @@ package current
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"time"
@@ -33,12 +34,17 @@ type holdingPriceTask struct {
 	shared, fallback holdingSnapshot
 }
 
+type holdingRecoveryKey struct {
+	instrument, provider, class string
+}
+
 type holdingSnapshots struct {
-	target   *time.Time
-	wallets  []holdingWalletSnapshot
-	quantity map[[2]string]holdingSnapshot
-	prices   map[string]holdingPriceTask
-	valued   map[[2]string][]valuation.Holding
+	target    *time.Time
+	wallets   []holdingWalletSnapshot
+	quantity  map[[2]string]holdingSnapshot
+	prices    map[string]holdingPriceTask
+	valued    map[[2]string][]valuation.Holding
+	recovered map[holdingRecoveryKey]*priceobservations.Observation
 }
 
 func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet string) (holdingSnapshots, error) {
@@ -99,7 +105,7 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 					result.valued[[2]string{account.AccountID, group.Wallet}] = group.Holdings
 				}
 			}
-			return nil
+			return result.readRecoveredQuotes(ctx, tx, b, wallet, asOf)
 		})
 		if err != nil {
 			return result, err
@@ -144,8 +150,48 @@ func readHoldingPriceTasks(ctx context.Context, tx pgx.Tx, result *holdingSnapsh
 	return rows.Err()
 }
 
-func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, hasQuantity bool, h *valuation.Holding) holdingSnapshot {
-	if (hasQuantity && item.Quantity.IsZero()) || (item.Asset == "USD" && item.Class == "other" && (item.AssetKind == "" || item.AssetKind == "cash")) {
+// readRecoveredQuotes checks prices for the batch's own quantities, including positions since closed.
+func (snap *holdingSnapshots) readRecoveredQuotes(ctx context.Context, tx pgx.Tx, batch Batch, wallet string, asOf time.Time) error {
+	snap.recovered = make(map[holdingRecoveryKey]*priceobservations.Observation)
+	prices := priceobservations.NewStore(tx)
+	for _, run := range batch.Runs {
+		if (wallet != "" && wallet != run.Wallet) || snap.quantity[[2]string{run.Account, run.Wallet}].State != "succeeded" {
+			continue
+		}
+		provider := batch.accountMetadata(run.Account).Provider
+		for _, item := range run.Result.Items {
+			if item.QuantityUnknown || item.ValuationBlockedReason != "" || holdingPriceNotRequired(item, true) {
+				continue
+			}
+			if _, ok := run.Result.Quotes[item.Key]; ok && item.Value() != nil {
+				continue
+			}
+			key := holdingRecoveryKey{item.InstrumentKey(provider), provider, item.Class}
+			task := snap.prices[key.instrument]
+			_, checked := snap.recovered[key]
+			if checked || (task.shared.State != "succeeded" && (provider != "okx" || task.fallback.State != "succeeded")) {
+				continue
+			}
+			quote, err := prices.QuoteAt(ctx, key.instrument, provider, item.Class, *snap.target, asOf)
+			if err != nil {
+				return fmt.Errorf("read recovered holding quote: %w", err)
+			}
+			if quote != nil && (quote.Origin != priceobservations.Live || !quote.TargetAt.Equal(*snap.target)) {
+				quote = nil
+			}
+			snap.recovered[key] = quote
+		}
+	}
+	return nil
+}
+
+func holdingPriceNotRequired(item holdings.Item, hasQuantity bool) bool {
+	return (hasQuantity && item.Quantity.IsZero()) ||
+		(item.Asset == "USD" && item.Class == "other" && (item.AssetKind == "" || item.AssetKind == "cash"))
+}
+
+func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, hasQuantity bool, h *valuation.Holding, recovered *priceobservations.Observation) holdingSnapshot {
+	if holdingPriceNotRequired(item, hasQuantity) {
 		return holdingSnapshot{State: "not_required"}
 	}
 	if snap.target == nil {
@@ -158,6 +204,9 @@ func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, ha
 	if provider == "okx" && item.Class != "us_equity" && task.fallback.State != "" {
 		usedFallback := h != nil && h.PriceSource.TargetAt != nil && h.PriceSource.TargetAt.Equal(*snap.target) &&
 			h.PriceSource.QuoteScope == task.fallback.QuoteScope
+		if recovered != nil {
+			usedFallback = recovered.Scope == priceobservations.OKXFallback
+		}
 		if task.shared.State != "succeeded" || usedFallback {
 			return task.fallback
 		}
@@ -170,7 +219,11 @@ func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, ha
 
 func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string, item holdings.Item, observed bool, h *valuation.Holding) *decimal.Decimal {
 	q := snap.quantity[[2]string{run.Account, run.Wallet}]
-	price := snap.priceStatus(provider, item, observed || h != nil && h.Quantity != nil, h)
+	recovered := snap.recovered[holdingRecoveryKey{item.InstrumentKey(provider), provider, item.Class}]
+	if !observed {
+		recovered = nil
+	}
+	price := snap.priceStatus(provider, item, observed || h != nil && h.Quantity != nil, h, recovered)
 	row["quantitySnapshot"], row["priceSnapshot"] = q, price
 	if h != nil {
 		row["valuation"] = h
@@ -184,17 +237,15 @@ func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string,
 	if price.State == "not_required" {
 		return &item.Quantity
 	}
-	if price.State == "succeeded" && h != nil && h.UnitUSD != nil && h.PriceSource.Origin == string(priceobservations.Live) &&
-		h.PriceSource.TargetAt != nil && h.PriceSource.TargetAt.Equal(*snap.target) && h.PriceSource.QuoteScope == price.QuoteScope {
-		value := item.Quantity.Mul(*h.UnitUSD)
-		return &value
-	}
-	crossedRound := run.Result.ObservedAt.After(snap.target.Add(collectionInterval))
-	if price.State == "succeeded" && (item.Class == "us_equity" || crossedRound) {
-		// 余额观察跨刻钟或美股盘中价已到期时，仍保留本批已核验的冻结金额。
-		if _, ok := run.Result.Quotes[item.Key]; ok {
-			return item.Value()
+	// 原批次已有核验报价时，严格金额由该批的数量和单价确定。
+	if _, ok := run.Result.Quotes[item.Key]; ok {
+		if value := item.Value(); value != nil {
+			return value
 		}
+	}
+	if price.State == "succeeded" && recovered != nil && string(recovered.Scope) == price.QuoteScope {
+		value := item.Quantity.Mul(recovered.Quote.Price)
+		return &value
 	}
 	return nil
 }
@@ -216,6 +267,21 @@ func (snap holdingSnapshots) carriedRows(run Run, provider, class string, actual
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// holdingRowVersion binds the cursor to ordered holdings and their carried quantity observations.
+func holdingRowVersion(rows []map[string]any) string {
+	hash := sha256.New()
+	for _, row := range rows {
+		var carriedID string
+		if row["quantity"] == nil {
+			if holding, ok := row["valuation"].(*valuation.Holding); ok {
+				carriedID = holding.QuantitySource.ObservationID
+			}
+		}
+		fmt.Fprintf(hash, "%q %q %q %q\n", row["accountId"], row["wallet"], row["itemKey"], carriedID)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 func logHoldingSnapshotError(ctx context.Context, err error) {
