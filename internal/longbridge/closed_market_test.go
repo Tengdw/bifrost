@@ -2,10 +2,13 @@ package longbridge
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
+
+	"bifrost/internal/collection"
 
 	"bifrost/internal/priceobservations"
 )
@@ -179,6 +182,8 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 		{"halted snapshot uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "halted", "103"},
 		{"timed-out snapshot uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "timeout", "103"},
 		{"wrong snapshot symbol uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "wrong symbol", "103"},
+		{"invalid snapshot is not proof of no trades", "MU.US", 0, -4 * time.Hour, false, "", "zero volume", ""},
+		{"invalid snapshot uses verified minute", "MU.US", 0, -4 * time.Hour, true, "", "zero volume", "103"},
 		{"regular close only after checking extension", "MU.US", 0, -4 * time.Hour, false, "", "", "100"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -197,6 +202,8 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 						return http.StatusOK, `{"code":0,"data":{"secu_quote":[{"symbol":"MU.US","trade_status":1}]}}`
 					case "timeout":
 						return http.StatusGatewayTimeout, "{}"
+					case "zero volume":
+						return http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":"103","timestamp":"%d","volume":"0"}}]}}`, trade.Unix())
 					case "wrong symbol":
 						return http.StatusOK, `{"code":0,"data":{"secu_quote":[{"symbol":"OTHER.US","trade_status":0}]}}`
 					}
@@ -217,6 +224,9 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 					}
 					switch {
 					case args.Period == "DAY":
+						if tt.wantPrice == "" {
+							t.Error("an invalid extended trade must not permit a regular close lookup")
+						}
 						body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"100","volume":"7"}]}`, parseClientTime(t, "2026-07-10T04:00:00Z").Unix())
 					case tt.candleAvailable:
 						body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"103","volume":"7","trade_session":2}]}`, trade.Unix())
@@ -230,6 +240,16 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 			})
 			provider := NewProviderWithExtendedTrades(client, target)
 			live, ok, err := provider.LiveQuoteAt(t.Context(), "MU", target, target.Add(48*time.Hour))
+			if tt.wantPrice == "" {
+				if ok || !errors.Is(err, collection.ErrEquitySessionUnverified) {
+					t.Errorf("live = %+v, %v, %v", live, ok, err)
+				}
+				history, found, err := NewProviderWithExtendedTrades(client, target).HistoricalQuote(t.Context(), "MU", target)
+				if found || !errors.Is(err, collection.ErrEquitySessionUnverified) {
+					t.Errorf("history = %+v, %v, %v", history, found, err)
+				}
+				return
+			}
 			if err != nil || !ok || live.Price.String() != tt.wantPrice || live.EquityFallback != "market_closed" || live.TradingDay != "2026-07-10" {
 				t.Fatalf("live = %+v, %v, %v", live, ok, err)
 			}

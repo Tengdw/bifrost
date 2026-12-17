@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,6 +44,7 @@ type Wallet struct {
 	deadline       time.Time
 	started        time.Time
 	progress       Progress
+	retries        *atomic.Int32
 	operation      operation
 	lastFailed     operation
 	terminal       error
@@ -69,7 +71,7 @@ func withWallet(ctx context.Context, gate *Gate, timeout time.Duration, priority
 	if started.IsZero() {
 		started = time.Now()
 	}
-	w := &Wallet{gate: gate, acquire: acquire, requestTimeout: timeout, priority: priority, deadline: deadline, started: started, publish: publish}
+	w := &Wallet{gate: gate, acquire: acquire, requestTimeout: timeout, priority: priority, deadline: deadline, started: started, publish: publish, retries: new(atomic.Int32)}
 	w.report(Queued, "", time.Time{})
 	return context.WithValue(ctx, walletKey{}, w), w
 }
@@ -78,6 +80,7 @@ func Active(ctx context.Context) bool { return ctx.Value(walletKey{}) != nil }
 
 func (w *Wallet) report(phase, code string, at time.Time) {
 	w.progress.RequestPhase = &phase
+	w.progress.RetryCount = int(w.retries.Load())
 	if code != "" {
 		w.recordFailure(code)
 	}
@@ -192,9 +195,9 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		w.diagnostic.finish(result)
 		w.diagnostic = nil
 	}()
-	retry := false
+	var retryErr error
 	for {
-		err, sent := w.attempt(ctx, scope, rateKey, key, retry, cooldown, prepare, send)
+		err, sent := w.attempt(ctx, scope, rateKey, key, retryErr, cooldown, prepare, send)
 		if err == nil {
 			return nil
 		}
@@ -227,7 +230,7 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		default:
 			return err
 		}
-		retry = true
+		retryErr = err
 	}
 }
 
@@ -271,10 +274,13 @@ func endpointHold(cooldown func() time.Time) blocked {
 	return blocked{}
 }
 
-func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoint, retry bool, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
-	latest := w.latestStart(ctx, retry)
+func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoint, retryErr error, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
+	latest := w.latestStart(ctx, retryErr != nil)
 	waitCtx, cancel := withLatestStart(ctx, latest)
 	defer cancel()
+	// A source's deadline can be earlier than the wallet's latest start.
+	// Decline waits that already exceed that deadline.
+	latest, _ = waitCtx.Deadline()
 	rules, _ := ctx.Value(quotasKey{}).([]Quota)
 	for {
 		wait := w.gate.pendingForBatch(scope, rateKey, w.started)
@@ -373,9 +379,16 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoin
 			}
 			continue
 		}
-		if retry {
-			w.progress.RetryCount++
+		if retryErr != nil && !w.takeRetry() {
+			w.gate.finishCircuit(scope, circuit, context.Canceled)
+			w.gate.abandonProbe(scope, probe)
+			free()
+			if release != nil {
+				release(false)
+			}
+			return retryErr, false
 		}
+		w.progress.RetryCount = int(w.retries.Load())
 		request, cancelRequest := context.WithTimeout(context.WithValue(ctx, managedRequestKey{}, true), w.requestTimeout)
 		started := time.Now().UTC()
 		w.diagnostic.send(w.progress.RetryCount, started)
@@ -402,6 +415,15 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoin
 		}
 		return err, true
 	}
+}
+
+func (w *Wallet) takeRetry() bool {
+	for used := w.retries.Load(); used < maxRetries; used = w.retries.Load() {
+		if w.retries.CompareAndSwap(used, used+1) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Wallet) wait(ctx context.Context, latest time.Time, hold blocked) error {

@@ -151,9 +151,9 @@ func (g *Gate) RequestStatuses() []RequestStatus {
 			case scope.ban != nil:
 				row.State, row.Reason = cooldownState("exchange_banned", scope.ban.until, scope.probe != nil, now), ExchangeBanned
 				row.NextRetryAt = futureTime(scope.ban.until, now)
-			case scope.rates[record.rateKey].After(now):
+			case scope.rateUntil(record.rateKey).After(now):
 				row.State, row.Reason = "rate_limited", RateLimited
-				row.NextRetryAt = futureTime(scope.rates[record.rateKey], now)
+				row.NextRetryAt = futureTime(scope.rateUntil(record.rateKey), now)
 			case c != nil && c.retryAfter.After(now):
 				row.State, row.Reason = "rate_limited", RateLimited
 				row.NextRetryAt = futureTime(c.retryAfter, now)

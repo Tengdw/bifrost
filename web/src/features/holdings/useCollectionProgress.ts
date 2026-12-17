@@ -9,16 +9,20 @@ export function useCollectionProgress({
   selected,
   enabled,
   includePriceDetails,
+  pricesOnly,
   revision,
   onUnauthorized,
 }: {
   selected: readonly string[];
   enabled: boolean;
   includePriceDetails: boolean;
+  pricesOnly: boolean;
   revision: number;
   onUnauthorized: () => void;
 }) {
-  const params = new URLSearchParams(selected.map((id) => ["accountIds", id]));
+  const params = new URLSearchParams();
+  if (pricesOnly) params.set("pricesOnly", "true");
+  else for (const id of selected) params.append("accountIds", id);
   if (includePriceDetails) params.set("includePriceDetails", "true");
   const query = params.toString();
   const [latest, setLatest] = useState<{

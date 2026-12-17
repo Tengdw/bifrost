@@ -71,15 +71,33 @@ func (p *Provider) extendedQuote(ctx context.Context, symbol string, day session
 	if err := p.verifyUSD(ctx, symbol, window.day); err != nil {
 		return collection.Quote{}, false, err
 	}
+	_, supportsHistory := p.client.(historicalMarketData)
+	checkMinute := supportsHistory && !at.Before(window.start.Add(time.Minute))
+	sources := 2
+	if checkMinute {
+		sources++
+	}
+	planMarketSources(ctx, sources, checkMinute)
 	prices, quoteErr := p.extendedSnapshot(ctx, symbol)
 	var point pricePoint
 	snapshotErr := quoteErr
 	if quoteErr == nil {
 		point, snapshotErr = sessionTrade(prices, window, at)
 	}
+	checkMinute = checkMinute && point.at.Before(at.Truncate(time.Minute))
+	if checkMinute {
+		planMarketSources(ctx, 2, true)
+	} else {
+		planMarketSources(ctx, 1, false)
+	}
 	trades, tradesErr := p.sessionTrades(ctx, symbol)
 	if latest := latestSessionTick(trades, window, at); latest.at.After(point.at) {
 		point = latest
+	}
+	planMarketSources(ctx, 1, false)
+	if tradesErr == nil && (errors.Is(snapshotErr, errEmptyExtendedQuote) || errors.Is(snapshotErr, errFutureExtendedTrade)) {
+		// If the minute is empty, prior-session evidence may still be needed.
+		planMarketSources(ctx, 2, false)
 	}
 	q, ok, minuteErr := p.extensionPrice(ctx, symbol, window, at, window.end, point)
 	if ok {
@@ -157,6 +175,9 @@ func (p *Provider) closedMarketQuote(ctx context.Context, symbol string, day ses
 	if err := p.verifyUSD(ctx, symbol, midnight(closedAt)); err != nil {
 		return collection.Quote{}, false, err
 	}
+	_, supportsHistory := p.client.(historicalMarketData)
+	hasPriorMinute := supportsHistory && len(day.priorExtendedWindows(closedAt, at)) != 0
+	planMarketSources(ctx, 3, hasPriorMinute)
 	prices, snapshotErr := p.extendedSnapshot(ctx, symbol)
 	trades, tradesErr := p.sessionTrades(ctx, symbol)
 	return p.priorSessionQuote(ctx, symbol, day, closedAt, at, prices, trades, collection.EquityMarketClosed, errors.Join(snapshotErr, tradesErr))
@@ -190,18 +211,24 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 	}
 	validBefore := day.closeValidBefore(at)
 	windows := day.priorExtendedWindows(closedAt, at)
-	for _, window := range windows {
-		point := priorSessionTrade(prices, window, at, trades)
+	for i, window := range windows {
+		sources := len(windows) - i
+		if sourceErr == nil {
+			sources++ // A verified regular close is still reachable.
+		}
+		planMarketSources(ctx, sources, false)
+		point, verificationErr := priorSessionTrade(prices, window, at, trades)
 		q, found, err := p.extensionPrice(ctx, symbol, window, at, validBefore, point)
 		if found {
 			q.EquityFallback = fallback
 			return q, true, nil
 		}
-		sourceErr = errors.Join(sourceErr, err)
+		sourceErr = errors.Join(sourceErr, verificationErr, err)
 	}
 	if sourceErr != nil {
 		return collection.Quote{}, false, sourceErr
 	}
+	planMarketSources(ctx, 1, false)
 	q, ok, err := p.closeQuote(ctx, symbol, closedAt)
 	if ok {
 		q.ValidBefore, q.SourceSession, q.EquityFallback = validBefore, collection.EquityRegular, fallback
@@ -245,12 +272,15 @@ func latestSessionTick(trades []sessionTick, window sessionWindow, at time.Time)
 	return latest
 }
 
-func priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Time, trades []sessionTick) pricePoint {
-	point, _ := sessionTrade(prices, window, at)
+func priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Time, trades []sessionTick) (pricePoint, error) {
+	point, err := sessionTrade(prices, window, at)
 	if tick := latestSessionTick(trades, window, at); tick.at.After(point.at) {
-		return tick
+		return tick, nil
 	}
-	return point
+	if errors.Is(err, collection.ErrEquitySessionUnverified) {
+		return pricePoint{}, err
+	}
+	return point, nil
 }
 
 func extendedTradeQuote(symbol string, point pricePoint, window sessionWindow, validBefore time.Time) collection.Quote {
@@ -281,7 +311,7 @@ func (c *Client) extendedQuotes(ctx context.Context, symbol string) (sessionSnap
 	if err != nil {
 		return sessionSnapshot{}, err
 	}
-	quotes, err := marketRequest(ctx, "/quote/quote", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
+	quotes, err := marketRequest(ctx, "/quote/quotes", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
 		return api.Quote(ctx, []string{symbol})
 	})
 	receivedAt := time.Now().UTC()

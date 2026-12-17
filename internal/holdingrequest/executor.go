@@ -83,6 +83,59 @@ func RunForked(ctx context.Context, work func(context.Context) error) error {
 	return err
 }
 
+// TryParallel runs two independent sources when spare slots are available.
+// Each still queues and passes through the same gate, with one retry budget.
+func TryParallel(ctx context.Context, first, second func(context.Context) error) (error, error, bool) {
+	binding, ok := ctx.Value(executorKey{}).(requestContext)
+	if !ok || !binding.executor.requests.canRunPair(binding.priority) {
+		return nil, nil, false
+	}
+	parent := ctx.Value(walletKey{}).(*Wallet)
+	var mu sync.Mutex
+	var retryProgress Progress
+	publish := func(progress Progress) {
+		mu.Lock()
+		defer mu.Unlock()
+		if progress.RetryReason != nil {
+			retryProgress = progress
+		} else {
+			progress.RetryReason, progress.RetryStage, progress.RetryPage = retryProgress.RetryReason, retryProgress.RetryStage, retryProgress.RetryPage
+		}
+		if parent.publish != nil {
+			parent.publish(progress)
+		}
+	}
+	run := func(work func(context.Context) error) (error, error) {
+		reader := &Wallet{
+			gate: parent.gate, acquire: parent.acquire, requestTimeout: parent.requestTimeout,
+			priority: parent.priority, deadline: parent.deadline, started: parent.started,
+			retries: parent.retries, publish: publish,
+		}
+		err := Run(context.WithValue(ctx, walletKey{}, reader), work)
+		return err, reader.terminal
+	}
+	type outcome struct{ err, terminal error }
+	done := make(chan outcome, 1)
+	go func() {
+		err, terminal := run(first)
+		done <- outcome{err, terminal}
+	}()
+	secondErr, terminal := run(second)
+	firstResult := <-done
+	if firstResult.terminal != nil {
+		terminal = firstResult.terminal
+	}
+	if terminal != nil {
+		parent.terminal = terminal
+	}
+	parent.progress.RetryCount = int(parent.retries.Load())
+	if retryProgress.RetryReason != nil {
+		parent.progress.RetryReason = retryProgress.RetryReason
+		parent.progress.RetryStage, parent.progress.RetryPage = retryProgress.RetryStage, retryProgress.RetryPage
+	}
+	return firstResult.err, secondErr, true
+}
+
 // WithRequest bounds a collector which has no managed HTTP adapter.
 func (e *Executor) WithRequest(ctx context.Context, priority Priority, work func(context.Context) error) error {
 	release, err := e.requests.acquire(ctx, priority)
@@ -108,6 +161,12 @@ type capacity struct {
 	mu               sync.Mutex
 	limit, used, low int
 	queues           [3]list.List
+}
+
+func (c *capacity) canRunPair(priority Priority) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.limit-c.used >= 2 && (priority == Normal || c.limit-1-c.low >= 2)
 }
 
 func (c *capacity) acquire(ctx context.Context, priority Priority) (func(), error) {

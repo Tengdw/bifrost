@@ -360,12 +360,15 @@ func (s *Service) Handler() http.Handler {
 					if value == nil {
 						quality = "unpriced"
 						reasons = append(reasons, item.MissingReason())
+						if snapshots != nil && !snapshots.independent && valued[[2]string{item.Key, item.InstrumentKey(provider)}] != nil {
+							row["batchMissingPriceReason"] = item.MissingReason()
+						}
 					} else if batchValue == nil {
 						row["batchMissingPriceReason"] = item.MissingReason()
 					}
 				}
 				if !run.Result.Complete {
-					if snapshots == nil || snapshots.target == nil {
+					if snapshots == nil || !snapshots.independent {
 						quality = "partial"
 						reasons = append(reasons, run.Result.Reasons...)
 					} else {
@@ -431,7 +434,7 @@ func (s *Service) Handler() http.Handler {
 		if snapshots != nil {
 			response["targetAt"], response["quantitySnapshots"] = snapshots.target, snapshots.wallets
 			if start == 0 && wallet == "" && class == "" && snapshots.target != nil {
-				if s.usesIndependentOverview(b) {
+				if snapshots.independent {
 					response["overview"] = snapshots.overview(b)
 				} else {
 					response["overview"] = b.Overview()

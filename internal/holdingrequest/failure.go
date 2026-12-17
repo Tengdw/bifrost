@@ -33,6 +33,8 @@ const (
 type Failure struct {
 	Code    string
 	RetryAt time.Time
+	// SharedRateLimit applies the Retry-After to every route in the provider scope.
+	SharedRateLimit bool
 }
 
 func (f *Failure) Error() string {

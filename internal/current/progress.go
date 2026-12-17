@@ -80,13 +80,14 @@ type priceRoundProgress struct {
 func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	selected := query["accountIds"]
-	details, specified := query["includePriceDetails"]
-	if err != nil || (specified && (len(details) != 1 || (details[0] != "true" && details[0] != "false"))) {
+	details, validDetails := progressFlag(query, "includePriceDetails")
+	pricesOnly, validPricesOnly := progressFlag(query, "pricesOnly")
+	if err != nil || !validDetails || !validPricesOnly || pricesOnly && len(selected) != 0 {
 		fail(w, http.StatusBadRequest, "invalid_query")
 		return
 	}
 	for key := range query {
-		if key != "accountIds" && key != "includePriceDetails" {
+		if key != "accountIds" && key != "includePriceDetails" && key != "pricesOnly" {
 			fail(w, http.StatusBadRequest, "invalid_query")
 			return
 		}
@@ -100,12 +101,15 @@ func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request
 		seen[id] = true
 	}
 	ctx := r.Context()
-	quantity, err := s.quantityRoundProgress(ctx, selected)
-	if err != nil {
-		collectionProgressReadError(w, r, err)
-		return
+	var quantity collectionRoundProgress
+	if !pricesOnly {
+		quantity, err = s.quantityRoundProgress(ctx, selected)
+		if err != nil {
+			collectionProgressReadError(w, r, err)
+			return
+		}
 	}
-	prices, err := s.priceRoundProgress(ctx, specified && details[0] == "true")
+	prices, err := s.priceRoundProgress(ctx, details)
 	if err != nil {
 		collectionProgressReadError(w, r, err)
 		return
@@ -114,6 +118,17 @@ func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request
 		Quantity collectionRoundProgress `json:"quantity"`
 		Prices   priceRoundProgress      `json:"prices"`
 	}{quantity, prices})
+}
+
+func progressFlag(query url.Values, key string) (enabled, valid bool) {
+	values, exists := query[key]
+	if !exists {
+		return false, true
+	}
+	if len(values) != 1 {
+		return false, false
+	}
+	return values[0] == "true", values[0] == "true" || values[0] == "false"
 }
 
 func collectionProgressReadError(w http.ResponseWriter, r *http.Request, err error) {

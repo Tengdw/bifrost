@@ -81,7 +81,7 @@ func (c *Client) LatestPrice(ctx context.Context, symbol string) (pricePoint, er
 	if err != nil {
 		return pricePoint{}, err
 	}
-	quotes, err := marketRequest(ctx, "/quote/quote", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
+	quotes, err := marketRequest(ctx, "/quote/quotes", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
 		return api.Quote(ctx, []string{symbol})
 	})
 	if err != nil {

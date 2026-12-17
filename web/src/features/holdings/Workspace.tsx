@@ -511,8 +511,10 @@ export function Workspace({
   );
   const progressUnavailable =
     linkedAccountUnavailable && (accountsReady || Boolean(error));
+  const pricesOnly = tab === "prices" && progressUnavailable;
   const progress = useCollectionProgress({
-    enabled: managed && !linkedAccountUnavailable,
+    enabled: managed && (!linkedAccountUnavailable || pricesOnly),
+    pricesOnly,
     includePriceDetails: tab === "prices",
     selected,
     revision: version + progressRevision,
@@ -581,7 +583,7 @@ export function Workspace({
       <CollectionProgress
         {...progress}
         quantityUnavailable={progressUnavailable}
-        pricesUnavailable={progressUnavailable}
+        pricesUnavailable={progressUnavailable && !pricesOnly}
       />
       {activeStatuses.length > 0 && (
         <p className="bf-panel-note" role="status">
@@ -659,7 +661,6 @@ export function Workspace({
           <CollectionPriceDetails
             round={progress.prices}
             error={progress.error}
-            unavailable={progressUnavailable}
             revision={version}
             onUnauthorized={onUnauthorized}
           />
