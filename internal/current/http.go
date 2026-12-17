@@ -32,6 +32,10 @@ func validID(s string) bool { var id pgtype.UUID; return id.Scan(s) == nil && id
 func (s *Service) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
+		if path == "/api/v1/valuation" && r.Method == "GET" {
+			s.serveValuation(w, r)
+			return
+		}
 		if path == "/api/v1/refresh" && r.Method == "POST" {
 			var req struct {
 				Accounts []string `json:"accountIds"`

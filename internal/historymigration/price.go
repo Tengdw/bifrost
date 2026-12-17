@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
 )
 
@@ -48,23 +49,13 @@ func legacyQuote(ref BatchRef, run *legacyRun, item legacyItem, observed *time.T
 }
 
 func instrumentKey(provider string, item legacyItem) string {
-	switch {
-	case item.InstrumentID != "":
-		return "instrument:" + item.InstrumentID
-	case item.Kind == "cash" || item.Asset == "USD":
-		return "cash:" + item.Asset
-	case provider == "binance" && item.Class == "us_equity" && item.Kind == "" && item.Market == "":
-		ticker := strings.TrimPrefix(item.Asset, "EQ_")
-		if item.Symbol != nil && *item.Symbol != "" {
-			ticker = *item.Symbol
-		}
-		return "legacy:us_equity:" + ticker
-	case item.Kind == "crypto" || (item.Class == "other" && item.Kind == "" && item.Market == ""):
-		return "crypto:" + item.Asset
-	default:
+	if item.Asset == "" {
 		return ""
 	}
-
+	return (holdings.Item{
+		Asset: item.Asset, Class: item.Class, Symbol: item.Symbol,
+		AssetKind: item.Kind, InstrumentID: item.InstrumentID, Market: item.Market,
+	}).InstrumentKey(provider)
 }
 
 // Only an explicit old valuation failure supplies failure evidence. A missing

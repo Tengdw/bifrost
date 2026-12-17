@@ -22,6 +22,7 @@ type Item struct {
 	Wallet, Key, Asset, Class string
 	Symbol                    *string
 	ValuationBlockedReason    string `json:"-"`
+	QuantityUnknown           bool   `json:"-"`
 	Quantity                  decimal.Decimal
 	Price                     *decimal.Decimal
 	AssetKind                 string
@@ -95,6 +96,9 @@ func (s Snapshot) coverage() Coverage {
 	return Coverage{"complete", []string{}, s.At, []string{s.Account}}
 }
 func (i Item) Value() *decimal.Decimal {
+	if i.QuantityUnknown {
+		return nil
+	}
 	if i.Quantity.IsZero() {
 		v := decimal.Zero
 		return &v
