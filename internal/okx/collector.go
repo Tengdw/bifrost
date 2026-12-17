@@ -171,7 +171,7 @@ func (c Collector) earn(ctx context.Context, r *collection.Result) error {
 		}
 		total, err := decimal.NewFromString(row.Amt)
 		if err != nil || total.IsNegative() {
-			r.MarkIncomplete(row.Ccy + " 活期简单赚币总余额不可用")
+			r.MarkIncompleteWithCode(collection.OKXFlexibleEarnBalanceInvalid, row.Ccy+" 活期简单赚币总余额不可用")
 			continue
 		}
 		addBalance(r, "earn", row.Ccy, row.Ccy, total, map[string]string{

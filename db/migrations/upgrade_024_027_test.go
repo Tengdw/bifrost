@@ -50,9 +50,10 @@ func TestPopulatedUpgradeFrom024(t *testing.T) {
 	var applied int
 	err := pool.QueryRow(ctx, "SELECT count(*) FROM bifrost.schema_migrations WHERE name = ANY($1)", []string{
 		"025_account_providers.sql", "026_current_scopes.sql", "027_okx_display_precision.sql", "028_retry_okx_option_precision.sql",
+		"041_equity_close_validity.sql", "042_quantity_failure_codes.sql",
 	}).Scan(&applied)
-	if err != nil || applied != 4 {
-		t.Fatalf("migration records for 025–028: got %d, want 4 (error: %v)", applied, err)
+	if err != nil || applied != 6 {
+		t.Fatalf("migration records for 025–028 and 041–042: got %d, want 6 (error: %v)", applied, err)
 	}
 
 	accountService, err := accounts.New(pool, key, nil)

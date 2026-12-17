@@ -3,8 +3,11 @@ package current
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
+
+	"bifrost/internal/applog"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -58,6 +61,7 @@ func (s *Service) serveObservations(w http.ResponseWriter, r *http.Request, id s
 	case nil:
 		reply(w, 200, result)
 	default:
+		slog.WarnContext(r.Context(), "read batch observations failed", "batch_id", id, "reason", applog.FailureReason(err))
 		fail(w, 503, "read_failed")
 	}
 }

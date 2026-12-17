@@ -53,8 +53,8 @@ func TestResolveLiveKeepsPartialPricesAndRestrictsOKXFallback(t *testing.T) {
 
 type equitySource struct{ quote collection.Quote }
 
-func (s equitySource) Quote(context.Context, string, time.Time) (collection.Quote, bool) {
-	return s.quote, true
+func (s equitySource) LiveQuote(context.Context, string, time.Time) (collection.Quote, bool, error) {
+	return s.quote, true, nil
 }
 
 func TestResolveLiveAcceptsOnlyApplicableEquityQuotes(t *testing.T) {

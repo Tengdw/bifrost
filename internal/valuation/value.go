@@ -2,8 +2,10 @@ package valuation
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"bifrost/internal/collection"
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
@@ -63,7 +65,10 @@ func quantitySource(state quantity.WalletState, target time.Time) Source {
 		// state code here and let latest-collection retain the raw evidence.
 		source.Reason = "quantity_attempt_" + string(state.Latest.State)
 		source.AttemptedAt = state.Latest.FinishedAt
-		source.FailureReason = holdingrequest.RecordedFailureCode(state.Latest.Reason)
+		source.FailureReasons = quantityFailureReasons(*state.Latest)
+		if len(source.FailureReasons) > 0 {
+			source.FailureReason = source.FailureReasons[0]
+		}
 	}
 	if state.Confirmed != nil {
 		at := state.Confirmed.Observation
@@ -78,6 +83,27 @@ func quantitySource(state quantity.WalletState, target time.Time) Source {
 		}
 	}
 	return source
+}
+
+func quantityFailureReasons(attempt quantity.Attempt) []string {
+	if len(attempt.FailureCodes) > 0 {
+		return attempt.FailureCodes
+	}
+	// Older observations predate stored codes. Recognize only known messages.
+	var codes []string
+	for _, reason := range strings.Split(attempt.Reason, "；") {
+		switch {
+		case strings.HasSuffix(reason, "活期简单赚币总余额不可用"):
+			codes = append(codes, collection.OKXFlexibleEarnBalanceInvalid)
+		case strings.HasPrefix(reason, "OKX 定期简单赚币本金账单"), strings.HasSuffix(reason, "定期简单赚币本金为负，账单待核对"):
+			codes = append(codes, collection.OKXFixedEarnPrincipalUnverified)
+		default:
+			if code := holdingrequest.RecordedFailureCode(reason); code != "" {
+				codes = append(codes, code)
+			}
+		}
+	}
+	return codes
 }
 
 func holdingFrom(version quantity.Version, provider string) Holding {
@@ -123,7 +149,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 				continue
 			}
 			h.QuantitySource = Source{State: Unverified, Reason: distributionReason, SourceAt: at.ObservedAt,
-				TargetAt: &at.TargetAt, ObservationID: at.ID, AttemptedAt: source.AttemptedAt, FailureReason: source.FailureReason}
+				TargetAt: &at.TargetAt, ObservationID: at.ID, AttemptedAt: source.AttemptedAt, FailureReason: source.FailureReason, FailureReasons: source.FailureReasons}
 			if err := r.addHolding(ctx, &wallet, &totals, provider, h); err != nil {
 				return Wallet{}, err
 			}

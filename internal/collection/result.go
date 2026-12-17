@@ -2,22 +2,29 @@
 package collection
 
 import (
+	"slices"
 	"time"
 
 	"bifrost/internal/holdings"
 )
 
+const (
+	OKXFlexibleEarnBalanceInvalid   = "okx_flexible_earn_balance_invalid"
+	OKXFixedEarnPrincipalUnverified = "okx_fixed_earn_principal_unverified"
+)
+
 type Result struct {
-	Items            []holdings.Item
-	ObservedAt       time.Time
-	Complete         bool
-	QuantityComplete *bool `json:"quantityComplete,omitempty"`
-	Reasons          []string
-	Positions        []Position
-	Quotes           map[string]Quote
-	Components       map[string]map[string]string
-	PositionReason   string `json:"positionReason,omitempty"`
-	Mode             string
+	Items                []holdings.Item
+	ObservedAt           time.Time
+	Complete             bool
+	QuantityComplete     *bool `json:"quantityComplete,omitempty"`
+	Reasons              []string
+	QuantityFailureCodes []string
+	Positions            []Position
+	Quotes               map[string]Quote
+	Components           map[string]map[string]string
+	PositionReason       string `json:"positionReason,omitempty"`
+	Mode                 string
 }
 
 // MarkIncomplete records a gap in the account balance or its attribution.
@@ -26,6 +33,18 @@ func (r *Result) MarkIncomplete(reason string) {
 	r.QuantityComplete = &complete
 	r.Complete = false
 	r.Reasons = append(r.Reasons, reason)
+}
+
+// MarkIncompleteWithCode keeps the durable classification alongside the collection evidence.
+func (r *Result) MarkIncompleteWithCode(code, reason string) {
+	r.MarkIncomplete(reason)
+	r.AddQuantityFailureCode(code)
+}
+
+func (r *Result) AddQuantityFailureCode(code string) {
+	if !slices.Contains(r.QuantityFailureCodes, code) {
+		r.QuantityFailureCodes = append(r.QuantityFailureCodes, code)
+	}
 }
 
 // MissingPrice keeps observed quantities usable even if a price is unavailable.

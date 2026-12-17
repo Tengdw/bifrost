@@ -31,7 +31,7 @@ func ReadAt(ctx context.Context, tx pgx.Tx, scope Scope, target, asOf time.Time)
 }
 
 func readWallet(ctx context.Context, tx pgx.Tx, scope Scope, target, asOf time.Time) (WalletState, error) {
-	const attempts = `SELECT id,observation_id::text,target_at,started_at,observed_at,finished_at,state,reason,facts
+	const attempts = `SELECT id,observation_id::text,target_at,started_at,observed_at,finished_at,state,reason,facts,failure_codes
 		FROM bifrost.quantity_observations WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND target_at<=$4
 		    AND ($5::timestamptz IS NULL OR
 		      CASE WHEN state='complete' THEN observed_at
@@ -46,7 +46,7 @@ func readWallet(ctx context.Context, tx pgx.Tx, scope Scope, target, asOf time.T
 		var facts *confirmationFacts
 		err := tx.QueryRow(ctx, attempts+suffix, scope.AccountID, scope.Provider, scope.Wallet, target, cutoff).
 			Scan(&seq, &attempt.ID, &attempt.TargetAt, &attempt.StartedAt, &attempt.ObservedAt,
-				&attempt.FinishedAt, &attempt.State, &attempt.Reason, &facts)
+				&attempt.FinishedAt, &attempt.State, &attempt.Reason, &facts, &attempt.FailureCodes)
 		return seq, attempt, facts, err
 	}
 
@@ -80,10 +80,10 @@ func ReadRecorded(ctx context.Context, tx pgx.Tx, scope Scope, id string) (*Atte
 	var seq int64
 	var attempt Attempt
 	var facts *confirmationFacts
-	err := tx.QueryRow(ctx, `SELECT id,observation_id::text,target_at,started_at,observed_at,finished_at,state,reason,facts
+	err := tx.QueryRow(ctx, `SELECT id,observation_id::text,target_at,started_at,observed_at,finished_at,state,reason,facts,failure_codes
 		FROM bifrost.quantity_observations WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND observation_id=$4`,
 		scope.AccountID, scope.Provider, scope.Wallet, id).Scan(&seq, &attempt.ID, &attempt.TargetAt,
-		&attempt.StartedAt, &attempt.ObservedAt, &attempt.FinishedAt, &attempt.State, &attempt.Reason, &facts)
+		&attempt.StartedAt, &attempt.ObservedAt, &attempt.FinishedAt, &attempt.State, &attempt.Reason, &facts, &attempt.FailureCodes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil
 	}

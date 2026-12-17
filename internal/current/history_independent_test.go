@@ -1,10 +1,13 @@
 package current
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,4 +357,27 @@ func historyRequest(t *testing.T, svc *Service, path string) *httptest.ResponseR
 	w := httptest.NewRecorder()
 	svc.Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 	return w
+}
+
+func TestHistoryAndObservationsLogRedactedReadFailures(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	pool.Close()
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	now := svc.now()
+	for _, path := range []string{
+		"/api/v1/performance?days=7",
+		"/api/v1/calendar?month=" + now.In(beijing).Format("2006-01"),
+		"/api/v1/calendar/" + dayStart(now).AddDate(0, 0, -1).Format(dateLayout),
+		"/api/v1/sync/" + uuid() + "/observations",
+	} {
+		logs.Reset()
+		w := historyRequest(t, svc, path)
+		if w.Code != 503 || !strings.Contains(w.Body.String(), "read_failed") ||
+			strings.Count(logs.String(), `"reason":"pool_closed"`) != 1 {
+			t.Errorf("%s HTTP %d %s log=%s", path, w.Code, w.Body, logs.String())
+		}
+	}
 }

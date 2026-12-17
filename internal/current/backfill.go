@@ -23,6 +23,21 @@ type ClosingPriceSource interface {
 	ClosingPrices(context.Context, priceobservations.Request) ([]priceobservations.Observation, error)
 }
 
+// A shared quote satisfies both coverage requirements. An OKX fallback
+// satisfies only holdings from OKX, even when the instrument is the same.
+type closingPriceGap struct {
+	request priceobservations.Request
+	shared  bool
+	okx     bool
+}
+
+func (gap closingPriceGap) count() int {
+	if gap.shared && gap.okx {
+		return 2
+	}
+	return 1
+}
+
 type closingBackfill struct {
 	source ClosingPriceSource
 	run    sync.Mutex
@@ -152,7 +167,7 @@ func closingTarget(date time.Time) time.Time {
 
 func (s *Service) backfillDay(ctx context.Context, date time.Time, priority holdingrequest.Priority) error {
 	target := closingTarget(date)
-	var candidates []priceobservations.Request
+	var candidates []closingPriceGap
 	err := s.execution.WithDatabase(ctx, priority, func(ctx context.Context) error {
 		var err error
 		candidates, err = s.closingPriceGaps(ctx, date, target)
@@ -164,7 +179,9 @@ func (s *Service) backfillDay(ctx context.Context, date time.Time, priority hold
 	b := s.backfill
 	b.update(func(status *BackfillStatus) {
 		status.TargetAt = &target
-		status.Pending += len(candidates)
+		for _, gap := range candidates {
+			status.Pending += gap.count()
+		}
 	})
 	for _, candidate := range candidates {
 		if err := s.backfillPrice(ctx, candidate, priority); err != nil {
@@ -176,7 +193,7 @@ func (s *Service) backfillDay(ctx context.Context, date time.Time, priority hold
 
 // Use the same quantity selection and account scope as date detail, including
 // cross-wallet attribution and the priority of a reconciled manual estimate.
-func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) ([]priceobservations.Request, error) {
+func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) ([]closingPriceGap, error) {
 	result, err := s.ValuationAt(ctx, valuation.Request{TargetAt: target, AsOf: target})
 	if err != nil {
 		return nil, err
@@ -185,7 +202,7 @@ func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	gaps := make(map[string]priceobservations.Request)
+	gaps := make(map[string]closingPriceGap)
 	for _, account := range result.Accounts {
 		if sample, ok := manual[date.Format(dateLayout)][account.AccountID]; ok &&
 			sameAccountScopes(valuationAccountScope(account), sample.scope) {
@@ -201,11 +218,16 @@ func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) 
 				if holding.Class == "us_equity" {
 					asset = (holdings.Item{Asset: asset, Class: holding.Class, Symbol: holding.Symbol}).DisplaySymbol()
 				}
-				prev, found := gaps[holding.InstrumentKey]
-				if !found || prev.Provider != "okx" && account.Provider == "okx" {
-					gaps[holding.InstrumentKey] = priceobservations.Request{Instrument: holding.InstrumentKey,
-						Asset: asset, Class: holding.Class, Provider: account.Provider, TargetAt: target}
+				gap := gaps[holding.InstrumentKey]
+				gap.shared = gap.shared || account.Provider != "okx" || holding.Class == "us_equity"
+				gap.okx = gap.okx || account.Provider == "okx" && holding.Class != "us_equity"
+				provider := account.Provider
+				if gap.okx {
+					provider = "okx"
 				}
+				gap.request = priceobservations.Request{Instrument: holding.InstrumentKey,
+					Asset: asset, Class: holding.Class, Provider: provider, TargetAt: target}
+				gaps[holding.InstrumentKey] = gap
 			}
 		}
 	}
@@ -214,35 +236,43 @@ func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) 
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	out := make([]priceobservations.Request, 0, len(keys))
+	out := make([]closingPriceGap, 0, len(keys))
 	for _, key := range keys {
 		out = append(out, gaps[key])
 	}
 	return out, nil
 }
 
-func (s *Service) backfillPrice(ctx context.Context, request priceobservations.Request, priority holdingrequest.Priority) error {
-	var retryAt time.Time
+func (s *Service) backfillPrice(ctx context.Context, gap closingPriceGap, priority holdingrequest.Priority) error {
+	request := gap.request
+	var retryAt, fallbackRetryAt time.Time
 	err := s.execution.WithDatabase(ctx, priority, func(ctx context.Context) error {
 		store := priceobservations.NewStore(s.pool)
 		key := priceobservations.Key{Instrument: request.Instrument, Scope: priceobservations.Shared}
 		var err error
 		retryAt, err = store.BackfillRetryAt(ctx, key, request.TargetAt)
-		if err != nil || request.Provider != "okx" {
+		if err != nil || !gap.okx {
 			return err
 		}
 		key.Scope = priceobservations.OKXFallback
-		fallback, err := store.BackfillRetryAt(ctx, key, request.TargetAt)
-		if fallback.After(retryAt) {
-			retryAt = fallback
-		}
+		fallbackRetryAt, err = store.BackfillRetryAt(ctx, key, request.TargetAt)
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	b := s.backfill
-	if retryAt.After(time.Now()) {
+	now := time.Now()
+	if fallbackRetryAt.After(now) {
+		if gap.shared {
+			// A cooldown on the fallback must not delay an eligible shared request.
+			request.Provider = "binance"
+			b.noteRetry(fallbackRetryAt)
+		} else if fallbackRetryAt.After(retryAt) {
+			retryAt = fallbackRetryAt
+		}
+	}
+	if retryAt.After(now) {
 		b.noteRetry(retryAt)
 		return nil
 	}
@@ -266,10 +296,11 @@ func (s *Service) backfillPrice(ctx context.Context, request priceobservations.R
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return s.saveClosingPrice(ctx, request, priority, results, priceErr)
+	return s.saveClosingPrice(ctx, gap, request.Provider, priority, results, priceErr)
 }
 
-func (s *Service) saveClosingPrice(ctx context.Context, request priceobservations.Request, priority holdingrequest.Priority, results []priceobservations.Observation, priceErr error) error {
+func (s *Service) saveClosingPrice(ctx context.Context, gap closingPriceGap, provider string, priority holdingrequest.Priority, results []priceobservations.Observation, priceErr error) error {
+	request := gap.request
 	now := time.Now().UTC()
 	next := now.Add(recentClosingCheck)
 	failureReason := priceobservations.MissingQuote
@@ -287,13 +318,13 @@ func (s *Service) saveClosingPrice(ctx context.Context, request priceobservation
 		results = []priceobservations.Observation{{Key: priceobservations.Key{Instrument: request.Instrument, Scope: priceobservations.Shared},
 			TargetAt: request.TargetAt, Origin: priceobservations.Backfill, Reason: failureReason}}
 	}
-	var filled bool
+	var sharedFilled, okxFilled bool
 	err := s.execution.WithDatabase(ctx, priority, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			store := priceobservations.NewStore(tx)
 			for _, result := range results {
 				if result.Instrument != request.Instrument || !result.TargetAt.Equal(request.TargetAt) ||
-					result.Origin != priceobservations.Backfill || (result.Scope != priceobservations.Shared && request.Provider != "okx") {
+					result.Origin != priceobservations.Backfill || (result.Scope != priceobservations.Shared && provider != "okx") {
 					return errors.New("historical price result does not match request")
 				}
 				result.AttemptedAt = now
@@ -301,7 +332,8 @@ func (s *Service) saveClosingPrice(ctx context.Context, request priceobservation
 					if _, err := store.Write(ctx, result); err != nil {
 						return err
 					}
-					filled = filled || result.Scope == priceobservations.Shared || request.Provider == "okx"
+					sharedFilled = sharedFilled || result.Scope == priceobservations.Shared
+					okxFilled = okxFilled || result.Scope == priceobservations.OKXFallback
 				} else {
 					if priceErr != nil {
 						result.Reason = failureReason
@@ -317,13 +349,21 @@ func (s *Service) saveClosingPrice(ctx context.Context, request priceobservation
 	if err != nil {
 		return err
 	}
-	if filled {
+	filled := 0
+	if gap.shared && sharedFilled {
+		filled++
+	}
+	if gap.okx && (sharedFilled || okxFilled) {
+		filled++
+	}
+	if filled > 0 {
 		s.backfill.update(func(status *BackfillStatus) {
-			status.Filled++
-			status.Pending--
+			status.Filled += filled
+			status.Pending -= filled
 			status.LastSuccessAt = &now
 		})
-	} else {
+	}
+	if filled < gap.count() {
 		s.backfill.noteRetry(next)
 	}
 	return nil

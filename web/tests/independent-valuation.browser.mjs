@@ -112,6 +112,10 @@ async function checkDetails(
     assert.equal(await dialog.isVisible(), true);
   }
   assert.match(await source.textContent(), /钱包采集失败 · 请求超时/);
+  if (page.url().startsWith(origin)) {
+    assert.match(await source.textContent(), /OKX 活期简单赚币余额无效/);
+    assert.match(await source.textContent(), /OKX 定期简单赚币本金账单待核对/);
+  }
   const pending = dialog
     .getByRole("button", { name: /资金.*数量来源 · 无可用来源/ })
     .first();
@@ -175,16 +179,24 @@ async function mockFormal(
       assert.equal(searchParams.get("basis"), "latest");
       assert.equal(searchParams.has("targetAt"), false);
       assert.equal(searchParams.has("asOf"), false);
-      return route.fulfill({
-        json: {
-          ...valuationExample(
-            ids,
-            (id) => selected.length === 0 || selected.includes(id),
-            recovered,
-          ),
-          ...responseAnchor,
-        },
-      });
+      const valuation = valuationExample(
+        ids,
+        (id) => selected.length === 0 || selected.includes(id),
+        recovered,
+      );
+      for (const account of valuation.accounts) {
+        for (const wallet of account.wallets) {
+          const btc = wallet.holdings.find((holding) => holding.asset === "BTC");
+          if (btc?.quantitySource.failureReason === "timeout") {
+            btc.quantitySource.failureReasons = [
+              "timeout",
+              "okx_flexible_earn_balance_invalid",
+              "okx_fixed_earn_principal_unverified",
+            ];
+          }
+        }
+      }
+      return route.fulfill({ json: { ...valuation, ...responseAnchor } });
     }
     if (enabled && historyPaths.includes(pathname)) {
       const selected = searchParams.getAll("accountIds");

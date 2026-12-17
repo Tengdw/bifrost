@@ -137,7 +137,14 @@ def asset_type_matches(path, content_type):
     return kind in ("application/javascript", "text/javascript")
 
 
-def verify_origin(app):
+ORIGIN_STARTUP_TIMEOUT = 15 * 60
+
+
+class OriginStartupTimeout(ValueError):
+    pass
+
+
+def verify_origin(app, starting=None):
     ports = [port for port in app["ports"] if port["target"] == 8080 and port["protocol"] == "tcp"]
     if len(ports) != 1:
         raise ValueError("Expected one published HTTP port for the application")
@@ -156,16 +163,20 @@ def verify_origin(app):
         finally:
             connection.close()
 
-    for _ in range(24):
+    deadline = time.monotonic() + ORIGIN_STARTUP_TIMEOUT
+    while True:
         try:
             status, content_type, page = get("/")
             if status == 200 and (content_type or "").startswith("text/html"):
                 break
         except (OSError, http.client.HTTPException):
             pass
-        time.sleep(0.5)
-    else:
-        raise ValueError("The application origin did not become ready")
+        if starting is not None and not starting():
+            raise ValueError("The requested release stopped or restarted before its origin became ready")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise OriginStartupTimeout("The application origin did not become ready within 15 minutes")
+        time.sleep(min(0.5, remaining))
     assets = frontend_assets(page)
     for path in assets:
         status, content_type, body = get(path)
@@ -274,12 +285,20 @@ def deploy(directory, release, expected):
             save_env(new_env)
             configured = True
             run(*COMPOSE, *START)
-            origin, assets = verify_origin(app)
-            new_container = output(*COMPOSE, "ps", "--quiet", "app")
-            live = output(*DOCKER, "inspect", "--format", "{{.Image}} {{.State.Status}} {{.RestartCount}}", new_container)
-            if live != f"{release_id} running 0":
+            new_container = output(*COMPOSE, "ps", "--all", "--quiet", "app")
+
+            def starting():
+                live = output(*DOCKER, "inspect", "--format",
+                              "{{.Image}} {{.State.Status}} {{.RestartCount}}", new_container)
+                return live == f"{release_id} running 0"
+
+            origin, assets = verify_origin(app, starting)
+            if not starting():
                 raise ValueError("The requested release is not running cleanly")
-        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError, KeyboardInterrupt):
+        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError, KeyboardInterrupt) as error:
+            if isinstance(error, OriginStartupTimeout):
+                print("The release container is still running. Check its startup logs and origin readiness.", file=sys.stderr)
+                raise
             try:
                 if state == "running" and (not migration_started or migration_ledger(client) == applied):
                     if configured:

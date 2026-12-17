@@ -40,6 +40,11 @@ function sourceStatus(source: ValuationSource, at: string) {
   return { level: "red", label: prefix + "超过 24 小时" };
 }
 
+const quantityFailureLabels = new Map([
+  ["okx_flexible_earn_balance_invalid", "OKX 活期简单赚币余额无效"],
+  ["okx_fixed_earn_principal_unverified", "OKX 定期简单赚币本金账单待核对"],
+]);
+
 function SourceHint({
   source,
   at,
@@ -56,7 +61,12 @@ function SourceHint({
   const [dismissed, setDismissed] = useState(false);
   const status = sourceStatus(source, at);
   if (!status) return null;
-  const failure = requestFailureLabels.get(source.failureReason ?? "");
+  const failures = (source.failureReasons ?? [source.failureReason ?? ""])
+    .map(
+      (code) =>
+        quantityFailureLabels.get(code) ?? requestFailureLabels.get(code),
+    )
+    .filter(Boolean);
   const open = !dismissed && (hover || focused || pinned);
   return (
     <div
@@ -110,7 +120,7 @@ function SourceHint({
         {source.state !== "backfilled" && (
           <span>
             {reasons.get(source.reason ?? "") ?? "来源待核对"}
-            {failure && " · " + failure}
+            {failures.length > 0 && " · " + failures.join(" · ")}
           </span>
         )}
       </span>

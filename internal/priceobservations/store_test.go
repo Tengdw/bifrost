@@ -123,3 +123,40 @@ func TestStoreSharesReplaysAndReadsPricesAsOf(t *testing.T) {
 		t.Fatalf("original missing-price observation: %+v, %v", failed, err)
 	}
 }
+
+func TestVerifiedCloseCannotCarryIntoNextRegularSession(t *testing.T) {
+	dsn := os.Getenv("BIFROST_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	// Friday closed at 16:00 EST, then Monday opens at 09:30 EDT.
+	closeAt := time.Date(2026, 3, 6, 21, 0, 0, 0, time.UTC)
+	nextOpen := time.Date(2026, 3, 9, 13, 30, 0, 0, time.UTC)
+	store := priceobservations.NewStore(pool)
+	key := priceobservations.Key{Instrument: "synthetic:MU:" + uuid.NewString(), Scope: priceobservations.Shared}
+	quote := (collection.Quote{Price: decimal.NewFromInt(90), PricedAt: closeAt, ReceivedAt: closeAt,
+		Source: "longbridge-daily-close", Path: "MU/USD", TradingDay: "2026-03-06", VerifiedClose: true}).WithUSDBasis("us_equity")
+	if _, err := store.Write(ctx, priceobservations.Observation{
+		Key: key, TargetAt: closeAt, AttemptedAt: closeAt, Origin: priceobservations.Live, Quote: &quote,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		at       time.Time
+		eligible bool
+	}{{nextOpen.Add(-time.Second), true}, {nextOpen, false}, {nextOpen.Add(15 * time.Minute), false}} {
+		got, err := store.QuoteAt(ctx, key.Instrument, "binance", tc.at, tc.at)
+		if err != nil || (got != nil) != tc.eligible {
+			t.Errorf("at %s got quote %v, error %v, want eligible %v", tc.at, got != nil, err, tc.eligible)
+		}
+	}
+}

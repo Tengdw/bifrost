@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 )
 
 type Scope string
@@ -60,7 +61,7 @@ type Request struct {
 }
 
 type EquitySource interface {
-	Quote(context.Context, string, time.Time) (collection.Quote, bool)
+	LiveQuote(context.Context, string, time.Time) (collection.Quote, bool, error)
 }
 
 // ResolveLive emits a shared result and, only if requested and needed, an OKX-specific result.
@@ -77,7 +78,15 @@ func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquityS
 		shared.Reason = MissingEquity
 		q, ok := book.Resolve(r.Asset, r.Class, r.AsOf)
 		if equity != nil {
-			q, ok = equity.Quote(ctx, r.Asset, r.AsOf)
+			var err error
+			q, ok, err = equity.LiveQuote(ctx, r.Asset, r.AsOf)
+			if err != nil {
+				shared.Reason = SourceFailed
+				if holdingrequest.Classified(err).Code == holdingrequest.Timeout {
+					shared.Reason = TimedOut
+				}
+				return []Observation{shared}, nil
+			}
 		}
 		if ok && q.ApplicableEquityPrice(r.AsOf) {
 			q = q.WithUSDBasis("us_equity")

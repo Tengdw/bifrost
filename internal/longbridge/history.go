@@ -24,11 +24,11 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 	}
 	at = at.In(p.newYork)
 	today := midnight(at)
-	day, ok := p.days.get(ctx, today.Format(time.DateOnly), func() (sessions, bool) {
+	day, ok, err := p.days.get(ctx, today.Format(time.DateOnly), func() (sessions, bool, error) {
 		return p.tradingSessions(ctx, today)
 	})
 	if !ok {
-		return collection.Quote{}, false, nil
+		return collection.Quote{}, false, err
 	}
 	closedAt := day.previousClose
 	inSession := !day.open.IsZero() && !at.Before(day.open) && at.Before(day.close)
@@ -58,8 +58,12 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 	if err != nil || !price.IsPositive() {
 		return collection.Quote{}, false, err
 	}
+	validBefore := day.closeValidBefore(at)
+	if inSession {
+		validBefore = day.close
+	}
 	return collection.Quote{
-		Price: price, Source: source, Path: symbol + "/USD", PricedAt: closedAt, ReceivedAt: time.Now().UTC(),
+		ValidBefore: validBefore, Price: price, Source: source, Path: symbol + "/USD", PricedAt: closedAt, ReceivedAt: time.Now().UTC(),
 		TradingDay: date.Format(time.DateOnly), MarketOpen: inSession, VerifiedClose: !inSession,
 	}, true, nil
 }

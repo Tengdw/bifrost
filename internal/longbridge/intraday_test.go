@@ -100,8 +100,8 @@ func TestProviderIntradayHTTP(t *testing.T) {
 				var body string
 				switch req.URL.Path {
 				case "/quote/markets/trading-days":
-					if query.EndDate != "20261127" {
-						t.Fatalf("wrong New York day %q", query.EndDate)
+					if query.EndDate != "20261204" {
+						t.Fatalf("wrong calendar end day %q", query.EndDate)
 					}
 					body = `{"trade_day":["20261125","20261127"],"half_trade_day":["20261127"]}`
 				case "/quote/static-info":

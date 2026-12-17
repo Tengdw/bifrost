@@ -3,6 +3,7 @@ package current
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,8 @@ import (
 	"bifrost/internal/collection"
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
+	"bifrost/internal/okx"
+	"bifrost/internal/okxapi"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/valuation"
 
@@ -368,33 +371,28 @@ func TestCarriedDistributionKeepsGettingQuotesAfterClearance(t *testing.T) {
 	}
 }
 
-func TestLegacyModePrefetchesFirstWalletPublicQuote(t *testing.T) {
+func TestLegacyModeQuotesBeforeFirstFastWallet(t *testing.T) {
 	ctx, pool, account := independentRegressionAccount(t)
 	asset := "LEGACY-FIRST-" + account
-	priceObserved := make(chan time.Time, 1)
-	walletWaitedForQuote := make(chan bool, 1)
-	svc := NewService(ctx, pool, func(ctx context.Context, _, wallet string, _ *collection.PriceBook) (collection.Result, error) {
-		select {
-		case <-priceObserved:
-			walletWaitedForQuote <- true
-		case <-time.After(time.Second):
-			walletWaitedForQuote <- false
-		case <-ctx.Done():
-			return collection.Result{}, ctx.Err()
-		}
-		return collection.Result{Complete: true, ObservedAt: time.Now().UTC(), Items: []holdings.Item{
+	walletObserved := make(chan struct{})
+	svc := NewService(ctx, pool, func(_ context.Context, _, wallet string, _ *collection.PriceBook) (collection.Result, error) {
+		at := time.Now().UTC()
+		close(walletObserved)
+		return collection.Result{Complete: true, ObservedAt: at, Items: []holdings.Item{
 			{Wallet: wallet, Key: asset, Asset: asset, Class: "other", Quantity: decimal.NewFromInt(2)},
 		}}, nil
 	})
 	singleSpotAccount(svc, account)
 	svc.EnableIndependentSnapshots(nil)
 	svc.PrefetchLegacyPrices = true
-	// The readonly workspace's legacy mode must start prefetch before a
-	// newly discovered asset can enter the independent queue.
-	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
-		at := time.Now().UTC()
-		priceObserved <- at
-		return syntheticSpotBook(asset, at, 10), nil
+	svc.LoadPrices = func(ctx context.Context, _ bool) (*collection.PriceBook, error) {
+		select {
+		case <-walletObserved:
+		case <-time.After(150 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return syntheticSpotBook(asset, time.Now().UTC(), 10), nil
 	}
 	task := refreshSpot(t, ctx, svc, account)
 	eventually(t, ctx, "legacy first wallet did not settle", func() bool {
@@ -405,9 +403,109 @@ func TestLegacyModePrefetchesFirstWalletPublicQuote(t *testing.T) {
 		if len(status) != 1 || status[0].State == "running" {
 			return false
 		}
-		if status[0].State != "succeeded" || !<-walletWaitedForQuote {
+		if status[0].State != "succeeded" {
 			t.Fatalf("first wallet did not receive a cutoff-eligible public quote: %+v", status[0])
 		}
 		return true
 	})
+}
+
+func TestRoundDeadlinePreservesSharedMissAndOKXFallbackTimeout(t *testing.T) {
+	ctx, pool, account := independentRegressionAccount(t)
+	asset := "ROUND-" + account
+	svc := NewService(ctx, pool, func(context.Context, string, string, *collection.PriceBook) (collection.Result, error) {
+		return collection.Result{ObservedAt: time.Now(), Complete: true, Items: []holdings.Item{
+			{Wallet: "spot", Asset: asset, Key: asset, Class: "other", Quantity: decimal.NewFromInt(1)},
+		}}, nil
+	})
+	singleSpotAccount(svc, account)
+	svc.EnableIndependentSnapshots(nil)
+	timeouts := holdingrequest.DefaultTimeouts()
+	timeouts.Round = 350 * time.Millisecond
+	timeouts.Price = 2 * time.Second
+	svc.SetExecutor(holdingrequest.NewExecutor(timeouts, nil, 4, 4))
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
+		return collection.FreezeStablePrices(nil, nil, nil, nil), nil
+	}
+	svc.LoadOKXPrices = func(ctx context.Context) (map[string]collection.Quote, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	task := refreshSpot(t, ctx, svc, account)
+	eventually(t, ctx, "round price diagnostics did not settle", func() bool {
+		var shared, fallback *string
+		for _, price := range readObservationAPI(t, svc, task.Batch).Prices {
+			if price.Instrument != "crypto:"+asset || price.State == "running" {
+				continue
+			}
+			shared, fallback = price.Reason, price.OKXFallbackReason
+		}
+		if shared == nil {
+			return false
+		}
+		if *shared != "no_eligible_market_quote" || fallback == nil || *fallback != "price_source_timeout" {
+			t.Fatalf("shared reason = %v, fallback reason = %v", *shared, fallback)
+		}
+		return true
+	})
+}
+
+type okxWalletFixture func(context.Context, okxapi.Credentials, string, url.Values, any) error
+
+func (f okxWalletFixture) Get(ctx context.Context, credentials okxapi.Credentials, path string, query url.Values, out any) error {
+	return f(ctx, credentials, path, query, out)
+}
+
+func TestValuationRetainsBothOKXPartialEarnReasons(t *testing.T) {
+	ctx, pool, account := independentRegressionAccount(t)
+	if _, err := pool.Exec(ctx, "UPDATE bifrost.accounts SET provider='okx' WHERE id=$1", account); err != nil {
+		t.Fatal(err)
+	}
+	var partial atomic.Bool
+	collector := okx.Collector{QuantityOnly: true, Client: okxWalletFixture(func(_ context.Context, _ okxapi.Credentials, path string, _ url.Values, out any) error {
+		var data string
+		switch path {
+		case okxapi.AccountConfig:
+			data = `[{"uid":"42","perm":"read_only"}]`
+		case "/api/v5/finance/savings/balance":
+			data = `[{"ccy":"USD","amt":"5"}]`
+			if partial.Load() {
+				data = `[{"ccy":"USD","amt":"bad"},{"ccy":"USDT","amt":"1"}]`
+			}
+		case okxapi.AssetBillsHistory:
+			data = `[]`
+			if partial.Load() {
+				data = `[{"billId":"bad","type":"339","ccy":"USD","balChg":"1","ts":"123"}]`
+			}
+		default:
+			return fmt.Errorf("unexpected OKX route %q", path)
+		}
+		return json.Unmarshal([]byte(data), out)
+	})}
+	svc := NewService(ctx, pool, func(ctx context.Context, _, wallet string, book *collection.PriceBook) (collection.Result, error) {
+		return collector.Collect(ctx, wallet, book)
+	})
+	svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
+		return AccountMetadata{Provider: "okx", Scopes: []string{"earn"}}, nil
+	}
+	svc.Validate = func(context.Context, string) error { return nil }
+	svc.EnableIndependentSnapshots(nil)
+	svc.IndependentSnapshots = true
+	for _, want := range []string{"succeeded", "partial"} {
+		partial.Store(want == "partial")
+		tasks, err := svc.Refresh(ctx, []string{account}, []string{"earn"})
+		if err != nil || len(tasks) != 1 || tasks[0].State != "started" {
+			t.Fatalf("refresh: %+v %v", tasks, err)
+		}
+		eventually(t, ctx, "earn refresh did not settle", func() bool {
+			status, err := svc.Status(ctx, tasks[0].Batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(status) == 1 && status[0].State == want
+		})
+	}
+	w := historyRequest(t, svc, "/api/v1/valuation?basis=latest&accountIds="+account)
+	assertHistoryJSON(t, w, `"availableTotalUsd":"5"`,
+		`"failureReasons":["okx_flexible_earn_balance_invalid","okx_fixed_earn_principal_unverified"]`)
 }

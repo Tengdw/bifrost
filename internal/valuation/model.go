@@ -46,6 +46,7 @@ type Source struct {
 	TargetAt       *time.Time       `json:"targetAt"`
 	ObservationID  string           `json:"observationId,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
+	FailureReasons []string         `json:"failureReasons,omitempty"`
 	FailureReason  string           `json:"failureReason,omitempty"`
 	Origin         string           `json:"origin,omitempty"`
 	QuoteSource    string           `json:"quoteSource,omitempty"`

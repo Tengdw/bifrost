@@ -118,7 +118,11 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		}
 		srv := registry.currentService(ctx, pool, a)
 		srv.SetRequestGate(requestGate)
-		srv.EnableIndependentSnapshots(liveEquities)
+		if equityQuotes != nil && mode == "readonly" {
+			srv.EnableIndependentSnapshots(equityQuotes)
+		} else {
+			srv.EnableIndependentSnapshots(nil)
+		}
 		srv.IndependentSnapshots = independentReads
 		srv.PrefetchLegacyPrices = mode == "readonly" && !independentReads
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))

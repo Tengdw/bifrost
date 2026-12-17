@@ -17,6 +17,7 @@ type Quote struct {
 	TradingDay    string           `json:"tradingDay,omitempty"`
 	MarketOpen    bool             `json:"marketOpen,omitempty"`
 	VerifiedClose bool             `json:"verifiedClose,omitempty"`
+	ValidBefore   time.Time        `json:"-"`
 	ReceivedAt    time.Time        `json:"-"`
 	Basis         *PriceBasis      `json:"-"`
 }
@@ -103,6 +104,9 @@ func (p *PriceBook) Resolve(asset, class string, at time.Time) (Quote, bool) {
 }
 
 func (q Quote) ApplicableEquityPrice(at time.Time) bool {
+	if !q.ValidBefore.IsZero() && !at.Before(q.ValidBefore) {
+		return false
+	}
 	if q.VerifiedClose && q.TradingDay != "" {
 		return q.Price.IsPositive() && q.Source != "" && !q.PricedAt.IsZero() && !q.PricedAt.After(at)
 	}

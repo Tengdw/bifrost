@@ -51,7 +51,7 @@ type Service struct {
 	// IndependentSnapshots selects the history read path for the workspace.
 	IndependentSnapshots bool
 
-	// PrefetchLegacyPrices starts public quotes alongside wallet reads for rollback mode.
+	// PrefetchLegacyPrices loads public quotes before wallet reads for rollback mode.
 	PrefetchLegacyPrices bool
 }
 
@@ -326,9 +326,6 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 		go s.seedPrices(round, batchScopes)
 	}
 	if len(fresh) > 0 {
-		if round != nil && s.PrefetchLegacyPrices && s.LoadPrices != nil {
-			go s.prefetchLegacyMarket(round, includesOKX)
-		}
 		go s.runBatch(fresh, started, boundary, source, includesOKX, round)
 	}
 	return tasks, nil
@@ -367,7 +364,12 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 	var workers sync.WaitGroup
 	states := make([]string, len(tasks))
 	for i, t := range tasks {
-		workers.Go(func() { states[i] = s.run(ctx, t, started, deadline, prices, round) })
+		workers.Go(func() {
+			if round != nil && s.PrefetchLegacyPrices && s.LoadPrices != nil {
+				s.loadLegacyMarketBeforeWallet(ctx, round, t.provider)
+			}
+			states[i] = s.run(ctx, t, started, deadline, prices, round)
+		})
 	}
 	workers.Wait()
 	counts := make(map[string]int)
@@ -449,9 +451,12 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 		reason = "采集失败，请检查只读权限和网络"
 		var requestFailure *holdingrequest.Failure
 		if errors.As(err, &requestFailure) || (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
-			reason = holdingrequest.Classified(err).Error()
+			failure := holdingrequest.Classified(err)
+			reason = failure.Error()
+			r = collection.Result{QuantityFailureCodes: []string{failure.Code}}
+		} else {
+			r = collection.Result{}
 		}
-		r = collection.Result{}
 	} else {
 		if !r.Complete {
 			state = "partial"
@@ -460,6 +465,7 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 		if ctx.Err() != nil || r.ObservedAt.Before(started) || !r.ObservedAt.Before(deadline) {
 			state = "partial"
 			reason = outsideObservationWindow
+			r.AddQuantityFailureCode(holdingrequest.WindowExpired)
 			r.Complete = false
 		}
 

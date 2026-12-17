@@ -2,6 +2,7 @@ package longbridge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -35,7 +36,7 @@ type Provider struct {
 }
 
 type sessions struct {
-	open, close, previousClose time.Time
+	open, close, previousClose, nextOpen time.Time
 }
 
 type securityDay struct {
@@ -62,57 +63,68 @@ func NewProvider(client MarketData) *Provider {
 // Quote 按快照时点返回常规盘中行情或最近已核验收盘价。
 // symbol 是已与币安目录核验的交易代码，例如 MU。
 func (p *Provider) Quote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
+	q, ok, _ := p.LiveQuote(ctx, symbol, at)
+	return q, ok
+}
+
+// LiveQuote reports unsuccessful market-data requests separately from missing prices.
+func (p *Provider) LiveQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool, error) {
 	return p.quote(ctx, symbol, at, true)
 }
 
 // CloseQuote 在常规时段以外返回截至 at 最近一个交易日的已核验收盘价。
 func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
-	return p.quote(ctx, symbol, at, false)
+	q, ok, _ := p.quote(ctx, symbol, at, false)
+	return q, ok
 }
 
-func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allowIntraday bool) (collection.Quote, bool) {
+func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allowIntraday bool) (collection.Quote, bool, error) {
 	if p == nil || p.client == nil || p.newYork == nil || symbol == "" || at.IsZero() {
-		return collection.Quote{}, false
+		return collection.Quote{}, false, nil
 	}
 	at = at.In(p.newYork)
 	today := midnight(at)
-	day, ok := p.days.get(ctx, today.Format(time.DateOnly), func() (sessions, bool) {
+	day, ok, err := p.days.get(ctx, today.Format(time.DateOnly), func() (sessions, bool, error) {
 		return p.tradingSessions(ctx, today)
 	})
 	if !ok {
-		return collection.Quote{}, false
+		return collection.Quote{}, false, err
 	}
 	closedAt := day.previousClose
 	if !day.open.IsZero() && !at.Before(day.open) {
 		if at.Before(day.close) {
 			client, ok := p.client.(intradayMarketData)
 			if !allowIntraday || !ok {
-				return collection.Quote{}, false
+				return collection.Quote{}, false, nil
 			}
 			key := snapshotKey{symbol: symbol, at: at.UTC()}
-			return p.intraday.get(ctx, key, func() (collection.Quote, bool) {
-				return p.intradayQuote(ctx, client, symbol, day.open, at)
+			return p.intraday.get(ctx, key, func() (collection.Quote, bool, error) {
+				return p.intradayQuote(ctx, client, symbol, day, at)
 			})
 		}
 		closedAt = day.close
 	}
-	return p.closeQuote(ctx, symbol, closedAt)
+	q, ok, err := p.closeQuote(ctx, symbol, closedAt)
+	if ok {
+		q.ValidBefore = day.closeValidBefore(at)
+	}
+	return q, ok, err
 }
 
-func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.Time) (collection.Quote, bool) {
+func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.Time) (collection.Quote, bool, error) {
 	if closedAt.IsZero() {
-		return collection.Quote{}, false
+		return collection.Quote{}, false, nil
 	}
 
 	key := securityDay{symbol: symbol + ".US", day: closedAt.Format(time.DateOnly)}
-	return p.closes.get(ctx, key, func() (collection.Quote, bool) {
+	return p.closes.get(ctx, key, func() (collection.Quote, bool, error) {
 		price, err := p.client.DailyClose(ctx, key.symbol, midnight(closedAt))
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "daily_close", "reason", applog.FailureReason(err))
-			return collection.Quote{}, false
+			return collection.Quote{}, false, err
 		}
 		if !price.IsPositive() {
-			return collection.Quote{}, false
+			return collection.Quote{}, false, nil
 		}
 		return collection.Quote{
 			Price:         price,
@@ -122,30 +134,31 @@ func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.
 			ReceivedAt:    time.Now().UTC(),
 			TradingDay:    key.day,
 			VerifiedClose: true,
-		}, true
+		}, true, nil
 	})
 }
 
-func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, openedAt, at time.Time) (collection.Quote, bool) {
+func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, day sessions, at time.Time) (collection.Quote, bool, error) {
+	openedAt := day.open
 	key := securityDay{symbol: symbol + ".US", day: openedAt.Format(time.DateOnly)}
-	currency, ok := p.currencies.get(ctx, key, func() (string, bool) {
+	currency, ok, err := p.currencies.get(ctx, key, func() (string, bool, error) {
 		currency, err := client.Currency(ctx, key.symbol)
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "static_info", "reason", applog.FailureReason(err))
-			return "", false
+			return "", false, err
 		}
-		return currency, currency != ""
+		return currency, currency != "", nil
 	})
 	if !ok || currency != "USD" {
-		return collection.Quote{}, false
+		return collection.Quote{}, false, err
 	}
 
 	source := "longbridge-intraday-minute-close"
 	var best pricePoint
-	lines, err := client.Intraday(ctx, key.symbol)
+	lines, intradayErr := client.Intraday(ctx, key.symbol)
 	receivedAt := time.Now().UTC()
-	if err != nil {
-		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "intraday", "reason", applog.FailureReason(err))
+	if intradayErr != nil {
+		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "intraday", "reason", applog.FailureReason(intradayErr))
 		lines = nil
 	}
 	for _, line := range lines {
@@ -161,22 +174,23 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 		receivedAt = time.Now().UTC()
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))
-			return collection.Quote{}, false
+			return collection.Quote{}, false, errors.Join(intradayErr, err)
 		}
 		// 报价只精确到秒，同秒内无法确认成交先于快照。
 		if best.at.Add(time.Second).After(at) || !validIntradayPrice(best.price, best.at, openedAt, at) {
-			return collection.Quote{}, false
+			return collection.Quote{}, false, intradayErr
 		}
 	}
 	return collection.Quote{
-		Price:      best.price,
-		Source:     source,
-		Path:       symbol + "/USD",
-		PricedAt:   best.at,
-		ReceivedAt: receivedAt,
-		TradingDay: key.day,
-		MarketOpen: true,
-	}, true
+		Price:       best.price,
+		Source:      source,
+		Path:        symbol + "/USD",
+		PricedAt:    best.at,
+		ReceivedAt:  receivedAt,
+		TradingDay:  key.day,
+		MarketOpen:  true,
+		ValidBefore: day.close,
+	}, true, nil
 }
 
 func validIntradayPrice(price decimal.Decimal, pricedAt, openedAt, snapshotAt time.Time) bool {
@@ -184,17 +198,17 @@ func validIntradayPrice(price decimal.Decimal, pricedAt, openedAt, snapshotAt ti
 		snapshotAt.Sub(pricedAt) <= 5*time.Minute
 }
 
-func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessions, bool) {
+func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessions, bool, error) {
 	// 长桥限制单次日历查询不超过一个月。
-	start := today.AddDate(0, 0, -27)
-	days, err := p.client.TradingDays(ctx, start, today)
+	start, end := today.AddDate(0, 0, -20), today.AddDate(0, 0, 7)
+	days, err := p.client.TradingDays(ctx, start, end)
 	if err != nil {
 		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "trading_days", "reason", applog.FailureReason(err))
-		return sessions{}, false
+		return sessions{}, false, err
 	}
 	var day sessions
 	if half, ok := days[today.Format(time.DateOnly)]; ok {
-		day.open = time.Date(today.Year(), today.Month(), today.Day(), 9, 30, 0, 0, today.Location())
+		day.open = regularOpen(today)
 		day.close = regularClose(today, half)
 	}
 	for prior := today.AddDate(0, 0, -1); !prior.Before(start); prior = prior.AddDate(0, 0, -1) {
@@ -203,7 +217,32 @@ func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessio
 			break
 		}
 	}
-	return day, !day.close.IsZero() || !day.previousClose.IsZero()
+	for next := today.AddDate(0, 0, 1); !next.After(end); next = next.AddDate(0, 0, 1) {
+		if _, ok := days[next.Format(time.DateOnly)]; ok {
+			day.nextOpen = regularOpen(next)
+			break
+		}
+	}
+	return day, !day.close.IsZero() || !day.previousClose.IsZero(), nil
+}
+
+func (s sessions) closeValidBefore(at time.Time) time.Time {
+	if !s.open.IsZero() && at.Before(s.open) {
+		return s.open
+	}
+	if !s.nextOpen.IsZero() {
+		return s.nextOpen
+	}
+	// 日历未覆盖下一次开盘时，只沿用至最早可能的常规开盘。
+	next := midnight(at).AddDate(0, 0, 1)
+	for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
+		next = next.AddDate(0, 0, 1)
+	}
+	return regularOpen(next)
+}
+
+func regularOpen(day time.Time) time.Time {
+	return time.Date(day.Year(), day.Month(), day.Day(), 9, 30, 0, 0, day.Location())
 }
 
 func midnight(day time.Time) time.Time {

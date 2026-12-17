@@ -56,7 +56,7 @@ func TestCloseQuoteSessions(t *testing.T) {
 			p := NewProvider(marketDataStub{
 				tradingDays: func(_ context.Context, start, end time.Time) (map[string]bool, error) {
 					checkNewYorkMidnight(t, start, end.AddDate(0, 0, -27).Format(time.DateOnly))
-					checkNewYorkMidnight(t, end, tc.today)
+					checkNewYorkMidnight(t, end.AddDate(0, 0, -7), tc.today)
 					return days, nil
 				},
 				dailyClose: func(_ context.Context, symbol string, day time.Time) (decimal.Decimal, error) {
@@ -241,11 +241,11 @@ func TestProviderCacheEvictsOldEntries(t *testing.T) {
 	cache := newProviderCache[int, int](2)
 	loads := 0
 	for _, key := range []int{1, 2, 2, 3, 2, 1} {
-		value, ok := cache.get(t.Context(), key, func() (int, bool) {
+		value, ok, err := cache.get(t.Context(), key, func() (int, bool, error) {
 			loads++
-			return key, true
+			return key, true, nil
 		})
-		if value != key || !ok {
+		if value != key || !ok || err != nil {
 			t.Fatalf("key %d returned %d, ok=%t", key, value, ok)
 		}
 	}

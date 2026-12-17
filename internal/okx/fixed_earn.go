@@ -39,13 +39,17 @@ func (c Collector) fixedEarn(ctx context.Context, r *collection.Result) {
 
 	principal, err := c.fixedEarnPrincipal(ctx, r.ObservedAt.UnixMilli())
 	if err != nil {
-		r.MarkIncomplete(err.Error())
+		r.MarkIncompleteWithCode(collection.OKXFixedEarnPrincipalUnverified, err.Error())
+		var failure *holdingrequest.Failure
+		if errors.As(err, &failure) {
+			r.AddQuantityFailureCode(failure.Code)
+		}
 		return
 	}
 	for _, ccy := range slices.Sorted(maps.Keys(principal)) {
 		quantity := principal[ccy]
 		if quantity.IsNegative() {
-			r.MarkIncomplete(ccy + " 定期简单赚币本金为负，账单待核对")
+			r.MarkIncompleteWithCode(collection.OKXFixedEarnPrincipalUnverified, ccy+" 定期简单赚币本金为负，账单待核对")
 			continue
 		}
 		addBalance(r, "earn", fixedEarnKeyPrefix+ccy, ccy, quantity, map[string]string{

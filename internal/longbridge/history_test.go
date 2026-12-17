@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"bifrost/internal/priceobservations"
 )
 
 func TestHistoricalEquityUsesRegularSessionAndRejectsFutureOrWrongSymbol(t *testing.T) {
@@ -71,5 +73,30 @@ func TestHistoricalEquityUsesRegularSessionAndRejectsFutureOrWrongSymbol(t *test
 				}
 			}
 		})
+	}
+}
+
+func TestLiveEquityResolutionDistinguishesCalendarFailureFromMissingQuote(t *testing.T) {
+	target := parseClientTime(t, "2026-11-27T15:45:00Z")
+	request := priceobservations.Request{Instrument: "synthetic:MU", Asset: "MU", Class: "us_equity",
+		Provider: "binance", TargetAt: target, AsOf: target}
+	for _, tc := range []struct {
+		code    int
+		payload string
+		want    priceobservations.Reason
+	}{
+		{503, `{"code":503,"message":"synthetic upstream failure"}`, priceobservations.SourceFailed},
+		{200, `{"code":0,"data":{"trade_day":[],"half_trade_day":[]}}`, priceobservations.MissingEquity},
+	} {
+		client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+			if req.URL.Path != "/quote/markets/trading-days" {
+				t.Fatalf("unexpected request %s", req.URL.Path)
+			}
+			return tc.code, tc.payload
+		})
+		observations, err := priceobservations.ResolveLive(t.Context(), nil, NewProvider(client), request)
+		if err != nil || len(observations) != 1 || observations[0].Quote != nil || observations[0].Reason != tc.want {
+			t.Errorf("HTTP %d: observations=%+v err=%v want %s", tc.code, observations, err, tc.want)
+		}
 	}
 }

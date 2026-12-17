@@ -290,3 +290,74 @@ func TestClosingBackfillPersistsProviderCooldown(t *testing.T) {
 		t.Fatalf("deferred diagnostic = %+v", status)
 	}
 }
+
+type closingPriceFixture func(context.Context, priceobservations.Request) ([]priceobservations.Observation, error)
+
+func (f closingPriceFixture) ClosingPrices(ctx context.Context, request priceobservations.Request) ([]priceobservations.Observation, error) {
+	return f(ctx, request)
+}
+
+func TestClosingBackfillKeepsSharedGapAfterOKXOnlyRecovery(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	day := time.Date(1999, 7, 7, 0, 0, 0, 0, beijing)
+	at := day.Add(time.Hour)
+	target := closingTarget(day)
+	instrument := "crypto:" + uuid()
+	t.Cleanup(func() {
+		for _, table := range []string{"price_observations", "price_observation_failures"} {
+			if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost."+table+" WHERE instrument=$1", instrument); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for provider, wallet := range map[string]string{"binance": "spot", "okx": "trading"} {
+		id, batch := uuid(), uuid()
+		t.Cleanup(func() {
+			for _, table := range []string{"quantity_versions", "quantity_observations"} {
+				if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost."+table+" WHERE account_id=$1", id); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost.current_batches WHERE id=$1", batch); err != nil {
+				t.Error(err)
+			}
+			if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost.accounts WHERE id=$1", id); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
+			VALUES($1,$2,$1::uuid::text,'synthetic closing coverage',$3)`, id, provider, at); err != nil {
+			t.Fatal(err)
+		}
+		scope := quantity.Scope{AccountID: id, Provider: provider, Wallet: wallet}
+		if err := quantity.NewStore(pool).Record(t.Context(), scope, quantity.Observation{
+			Attempt: quantity.Attempt{ID: uuid(), TargetAt: at, ObservedAt: &at, FinishedAt: &at, State: quantity.Complete},
+			Holdings: []quantity.Holding{{Identity: quantity.Identity{Key: instrument[7:], Asset: instrument[7:]},
+				Class: "other", Quantity: decimal.NewFromInt(1)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes)
+			VALUES($1,$2,to_jsonb(ARRAY[$3::text]),jsonb_build_object($3::text,jsonb_build_object('provider',$4::text,'scopes',jsonb_build_array($5::text))))`,
+			batch, at, id, provider, wallet); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.EnableClosingPriceBackfill(closingPriceFixture(func(ctx context.Context, r priceobservations.Request) ([]priceobservations.Observation, error) {
+		q := collection.Quote{Price: decimal.NewFromInt(5), Source: "synthetic", PricedAt: target, ReceivedAt: target}
+		book := collection.FreezeStablePrices(nil, nil, &q, nil).WithOKXUSDT(map[string]collection.Quote{r.Asset: q})
+		r.AsOf = r.TargetAt
+		results, err := priceobservations.ResolveLive(ctx, book, nil, r)
+		for i := range results {
+			results[i].Origin = priceobservations.Backfill
+		}
+		return results, err
+	}))
+	if err := svc.CheckClosingPrices(t.Context(), day.AddDate(0, 0, 1), false); err != nil {
+		t.Fatal(err)
+	}
+	status := svc.ClosingPriceBackfillStatus()
+	if status.State != "pending" || status.Pending != 1 || status.Filled != 1 || status.NextRetryAt == nil {
+		t.Fatalf("closing coverage: %+v", status)
+	}
+}

@@ -42,14 +42,14 @@ func (s *Service) recordQuantity(ctx context.Context, t Task, started time.Time,
 	finished := time.Now().UTC()
 	attempt := quantity.Attempt{
 		ID: t.Batch, TargetAt: *t.TargetAt, StartedAt: &started, FinishedAt: &finished,
-		State: quantity.State(state), Reason: reason,
+		State: quantity.State(state), Reason: reason, FailureCodes: result.QuantityFailureCodes,
 	}
 	if !result.ObservedAt.IsZero() {
 		attempt.ObservedAt = &result.ObservedAt
 	}
 	var items []quantity.Holding
 	if usableQuantity(state, reason, result) {
-		attempt.State, attempt.Reason = quantity.Complete, ""
+		attempt.State, attempt.Reason, attempt.FailureCodes = quantity.Complete, "", nil
 		items = make([]quantity.Holding, 0, len(result.Items))
 		for _, item := range result.Items {
 			if item.Wallet != "" && item.Wallet != t.Wallet {
@@ -302,49 +302,57 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 		})
 		return nil
 	})
-	if err != nil {
+	if err != nil && len(results) == 0 {
 		results = []priceobservations.Observation{priceFailure(round, instrument, priceobservations.Shared, err)}
 	}
 	retryCount, retryReason := priceRetries(progress.shared)
 	fallbackCount, fallbackRetryReason := priceRetries(progress.fallback)
-	saveCtx := ctx
-	// 超时后允许记录失败诊断，行情事实的写入仍受整轮截止限制。
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		results = []priceobservations.Observation{priceFailure(round, instrument, priceobservations.Shared, ctxErr)}
-		var cancel context.CancelFunc
-		saveCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-	}
-	err = s.execution.WithDatabase(saveCtx, priority, func(ctx context.Context) error {
-		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			state, reason := priceTaskResult(results[0])
-			var fallbackState, fallbackReason string
-			if len(results) == 2 {
-				fallbackState, fallbackReason = priceTaskResult(results[1])
-			}
-			tag, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks
+	save := func(saveCtx context.Context) error {
+		return s.execution.WithDatabase(saveCtx, priority, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				state, reason := priceTaskResult(results[0])
+				var fallbackState, fallbackReason string
+				if len(results) == 2 {
+					fallbackState, fallbackReason = priceTaskResult(results[1])
+				}
+				tag, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks
 				SET finished_at=$3,state=$4,reason=$5,okx_fallback_state=$6,okx_fallback_reason=$7,
 					diagnostic_retry_count=$9,diagnostic_retry_reason=$10,okx_retry_count=$11,okx_retry_reason=$12
 				WHERE target_at=$1 AND instrument=$2 AND state='running' AND claim_id=$8`, round.target, instrument, time.Now().UTC(),
-				state, optional(reason), optional(fallbackState), optional(fallbackReason), claimID, retryCount, retryReason, fallbackCount, fallbackRetryReason)
-			if err != nil || tag.RowsAffected() == 0 {
-				return err
-			}
-			store := priceobservations.NewStore(tx)
-			for _, result := range results {
-				if _, err := store.Write(ctx, result); err != nil {
+					state, optional(reason), optional(fallbackState), optional(fallbackReason), claimID, retryCount, retryReason, fallbackCount, fallbackRetryReason)
+				if err != nil || tag.RowsAffected() == 0 {
 					return err
 				}
-			}
-			job.quotes = make(map[priceobservations.Scope]collection.Quote, len(results))
-			for _, result := range results {
-				if result.Quote != nil {
-					job.quotes[result.Scope] = *result.Quote
+				store := priceobservations.NewStore(tx)
+				for _, result := range results {
+					if _, err := store.Write(ctx, result); err != nil {
+						return err
+					}
 				}
-			}
-			return nil
+				job.quotes = make(map[priceobservations.Scope]collection.Quote, len(results))
+				for _, result := range results {
+					if result.Quote != nil {
+						job.quotes[result.Scope] = *result.Quote
+					}
+				}
+				return nil
+			})
 		})
-	})
+	}
+	if ctx.Err() == nil {
+		err = save(ctx)
+	}
+	// 允许在截止后补写失败诊断，但未及时提交的行情事实仍受整轮截止限制。
+	if expired := ctx.Err(); expired != nil && (err != nil || job.quotes == nil) {
+		for i, result := range results {
+			if result.Quote != nil {
+				results[i] = priceFailure(round, instrument, result.Scope, expired)
+			}
+		}
+		persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		err = save(persist)
+	}
 	if err != nil {
 		job.quotes = nil
 		reason := "price_write_failed"
@@ -454,21 +462,19 @@ func (s *Service) okxFallbackMarket(ctx context.Context, round *priceRound, prio
 	}, observe)
 }
 
-func (s *Service) prefetchLegacyMarket(round *priceRound, includesOKX bool) {
-	ctx, cancel := context.WithDeadline(s.ctx, round.deadline)
-	defer cancel()
+func (s *Service) loadLegacyMarketBeforeWallet(ctx context.Context, round *priceRound, provider string) {
 	ctx, stop := context.WithTimeout(ctx, s.execution.Timeouts.Price)
 	defer stop()
 	untracked := func(*marketLoad) {}
 	market := s.sharedMarket(ctx, round, holdingrequest.Normal, untracked)
-	if market.err == nil && includesOKX && s.LoadOKXPrices != nil {
+	if market.err == nil && provider == "okx" && s.LoadOKXPrices != nil {
 		s.okxFallbackMarket(ctx, round, holdingrequest.Normal, market.book, untracked)
 	}
 }
 
 func priceFailure(round *priceRound, instrument string, scope priceobservations.Scope, err error) priceobservations.Observation {
 	reason := priceobservations.SourceFailed
-	if holdingrequest.Classified(err).Code == holdingrequest.Timeout {
+	if code := holdingrequest.Classified(err).Code; code == holdingrequest.Timeout || code == holdingrequest.WindowExpired {
 		reason = priceobservations.TimedOut
 	}
 	return priceobservations.Observation{
@@ -560,7 +566,8 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 		basis := quote.Basis
 		futureBasis := basis != nil && (basis.PricedAt.After(result.ObservedAt) ||
 			(basis.FX != nil && basis.FX.PricedAt.After(result.ObservedAt)))
-		if !ok || quote.PricedAt.After(result.ObservedAt) || futureBasis {
+		expiredEquity := item.Class == "us_equity" && !quote.ApplicableEquityPrice(result.ObservedAt)
+		if !ok || quote.PricedAt.After(result.ObservedAt) || futureBasis || expiredEquity {
 			result.MissingPrice(item.Asset)
 			continue
 		}

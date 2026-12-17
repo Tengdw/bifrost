@@ -54,7 +54,8 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 		// Some old observations only retain a verified USD unit price.
 		b = &collection.PriceBasis{Price: q.Price, PricedAt: q.PricedAt, ReceivedAt: q.ReceivedAt}
 	}
-	if o.Reason != "" || q.Source == "" || (o.Origin != Legacy && q.Path == "") || !o.validBasis(b) {
+	if o.Reason != "" || q.Source == "" || (o.Origin != Legacy && q.Path == "") ||
+		(!q.ValidBefore.IsZero() && !q.ValidBefore.After(q.PricedAt)) || !o.validBasis(b) {
 		return false, errors.New("invalid price basis")
 	}
 	fx := b.FX
@@ -67,22 +68,22 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 	tag, err := s.db.Exec(ctx, `INSERT INTO bifrost.price_observations AS saved
 		(instrument,scope,target_at,attempted_at,origin,source,path,market,quote_currency,
 		reference_price,market_at,received_at,fx_currency,fx_rate,fx_source,fx_market,
-		fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close)
+		fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close,valid_before)
 		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),
 		$10::text::numeric,$11,$12,NULLIF($13,''),$14::text::numeric,NULLIF($15,''),NULLIF($16,''),
-		$17,$18,$19,NULLIF($20,''),$21,$22)
+		$17,$18,$19,NULLIF($20,''),$21,$22,$23)
 		ON CONFLICT (instrument,scope,target_at,(origin = 'backfill')) DO UPDATE SET
 		(attempted_at,origin,source,path,market,quote_currency,reference_price,market_at,received_at,
-		fx_currency,fx_rate,fx_source,fx_market,fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close)
+		fx_currency,fx_rate,fx_source,fx_market,fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close,valid_before)
 		= (EXCLUDED.attempted_at,EXCLUDED.origin,EXCLUDED.source,EXCLUDED.path,EXCLUDED.market,
 		EXCLUDED.quote_currency,EXCLUDED.reference_price,EXCLUDED.market_at,EXCLUDED.received_at,
 		EXCLUDED.fx_currency,EXCLUDED.fx_rate,EXCLUDED.fx_source,EXCLUDED.fx_market,
-		EXCLUDED.fx_market_at,EXCLUDED.fx_received_at,EXCLUDED.inverse,EXCLUDED.trading_day,EXCLUDED.market_open,EXCLUDED.verified_close)
+		EXCLUDED.fx_market_at,EXCLUDED.fx_received_at,EXCLUDED.inverse,EXCLUDED.trading_day,EXCLUDED.market_open,EXCLUDED.verified_close,EXCLUDED.valid_before)
 		WHERE saved.origin = 'legacy' AND EXCLUDED.origin = 'live'`,
 		o.Instrument, o.Scope, o.TargetAt, optionalTime(o.AttemptedAt), o.Origin, q.Source, q.Path,
 		b.Market, b.Currency, b.Price.String(), b.PricedAt, optionalTime(b.ReceivedAt), fx.Currency, fxRate,
 		fx.Source, fx.Market, optionalTime(fx.PricedAt), optionalTime(fx.ReceivedAt), b.Inverse,
-		q.TradingDay, q.MarketOpen, q.VerifiedClose)
+		q.TradingDay, q.MarketOpen, q.VerifiedClose, optionalTime(q.ValidBefore))
 	if err != nil {
 		return false, fmt.Errorf("save price observation: %w", err)
 	}
@@ -121,11 +122,15 @@ func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, inclu
 	q := o.Quote
 	var basis collection.PriceBasis
 	var fx collection.FXBasis
-	var attempted, received, fxMarketAt, fxReceived pgtype.Timestamptz
+	var attempted, received, fxMarketAt, fxReceived, validBefore pgtype.Timestamptz
 	var reference string
 	var fxRate *string
 	filter := `AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
 		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
+		AND ($5 < valid_before OR (valid_before IS NULL AND (NOT verified_close OR
+		  $5 < (((market_at AT TIME ZONE 'America/New_York')::date +
+		    CASE extract(isodow FROM market_at AT TIME ZONE 'America/New_York')
+		      WHEN 5 THEN 3 WHEN 6 THEN 2 ELSE 1 END + time '09:30') AT TIME ZONE 'America/New_York'))))
 		AND NOT (origin='legacy' AND fx_market_at IS NULL AND
 			(scope='okx_usdt_fallback' OR coalesce(path,'') LIKE '% × %' OR coalesce(path,'') LIKE '% ÷ %'))
 		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
@@ -140,11 +145,11 @@ func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, inclu
 	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
 		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
 		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
-		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close
+		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close,valid_before
 		FROM bifrost.price_observations WHERE instrument=$1 `+filter, args...).Scan(
 		&o.Scope, &o.TargetAt, &attempted, &o.Origin, &q.Source, &q.Path, &basis.Market, &basis.Currency,
 		&reference, &basis.PricedAt, &received, &fx.Currency, &fxRate, &fx.Source, &fx.Market,
-		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose)
+		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose, &validBefore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -156,6 +161,7 @@ func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, inclu
 		return nil, fmt.Errorf("read market price: %w", err)
 	}
 	o.AttemptedAt, basis.ReceivedAt = attempted.Time, received.Time
+	q.ValidBefore = validBefore.Time
 	q.PricedAt, q.ReceivedAt = basis.PricedAt, basis.ReceivedAt
 	if fxRate != nil {
 		fx.Rate, err = decimal.NewFromString(*fxRate)

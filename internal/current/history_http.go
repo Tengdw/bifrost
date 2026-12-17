@@ -2,12 +2,13 @@ package current
 
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"bifrost/internal/applog"
 	"bifrost/internal/valuation"
 
 	"github.com/jackc/pgx/v5"
@@ -126,21 +127,21 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 	}
 	h, err := s.loadHistory(r.Context(), from.AddDate(0, 0, -1), to, now, selected)
 	if err != nil {
-		log.Print("read history observations failed")
+		slog.WarnContext(r.Context(), "read history observations failed", "path", r.URL.Path, "reason", applog.FailureReason(err))
 		fail(w, 503, "read_failed")
 		return
 	}
 	if basis == "latest" && !from.After(today) && !to.Before(today) {
 		h.today, err = s.loadToday(r.Context(), h, now, batchID, excludeUnhealthy == "true")
 		if err != nil {
-			log.Print("read today's batch observations failed")
+			slog.WarnContext(r.Context(), "read today's batch observations failed", "path", r.URL.Path, "reason", applog.FailureReason(err))
 			fail(w, 503, "read_failed")
 			return
 		}
 	}
 	if path != "/api/v1/overview" {
 		if err := s.loadHistoryComparisons(r.Context(), &h, from, to, now); err != nil {
-			log.Print("read comparable history observations failed")
+			slog.WarnContext(r.Context(), "read comparable history observations failed", "path", r.URL.Path, "reason", applog.FailureReason(err))
 			fail(w, 503, "read_failed")
 			return
 		}
@@ -198,7 +199,7 @@ func (s *Service) serveIndependentHistory(w http.ResponseWriter, r *http.Request
 			if errors.Is(err, pgx.ErrNoRows) {
 				target = time.Time{}
 			} else if err != nil {
-				log.Print("read history reference batch failed")
+				slog.WarnContext(r.Context(), "read history reference batch failed", "path", r.URL.Path, "reason", applog.FailureReason(err))
 				fail(w, 503, "read_failed")
 				return
 			}
@@ -213,7 +214,7 @@ func (s *Service) serveIndependentHistory(w http.ResponseWriter, r *http.Request
 	}
 	h, err := s.loadIndependentHistory(r.Context(), from.AddDate(0, 0, -1), to, today, anchor, pinned, selected, r.URL.Path == "/api/v1/overview")
 	if err != nil {
-		log.Print("read independent history valuations failed")
+		slog.WarnContext(r.Context(), "read independent history valuations failed", "path", r.URL.Path, "reason", applog.FailureReason(err))
 		fail(w, 503, "read_failed")
 		return
 	}

@@ -1086,6 +1086,9 @@ components:
           description: 已知部分的小计；完全未知时为空。
         estimated: {type: boolean, description: 结果内使用了沿用、待核实分布或回补数据。}
         quality: {type: string, enum: [complete, estimated, partial, unknown]}
+    QuantityFailureCode:
+      type: string
+      enum: [timeout, canceled, panic, circuit_open, capacity_unavailable, connection_interrupted, upstream_unavailable, rate_limited, exchange_banned, permission_denied, invalid_response, request_failed, window_expired, cooldown_unavailable, okx_flexible_earn_balance_invalid, okx_fixed_earn_principal_unverified]
     ValuationSource:
       type: object
       required: [state, sourceAt, targetAt]
@@ -1100,8 +1103,12 @@ components:
         reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。}
         failureReason:
           type: string
-          enum: [timeout, canceled, panic, circuit_open, capacity_unavailable, connection_interrupted, upstream_unavailable, rate_limited, exchange_banned, permission_denied, invalid_response, request_failed, window_expired, cooldown_unavailable]
-          description: 数量来源可识别的最近钱包采集失败分类。未知自由文本不输出。
+          description: 最近钱包采集失败的首个分类。
+          $ref: '#/components/schemas/QuantityFailureCode'
+        failureReasons:
+          type: array
+          items: {$ref: '#/components/schemas/QuantityFailureCode'}
+          description: 最近钱包采集失败的全部已识别分类。未知自由文本不输出。
         origin: {type: string, enum: [live, legacy, backfill, usd_identity]}
         quoteSource: {type: string}
         quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}

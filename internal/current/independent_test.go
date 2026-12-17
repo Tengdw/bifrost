@@ -112,8 +112,9 @@ func TestRefreshCommitsQuantityWhilePricesAreBlocked(t *testing.T) {
 
 type syntheticEquitySource func(context.Context, string, time.Time) (collection.Quote, bool)
 
-func (f syntheticEquitySource) Quote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
-	return f(ctx, symbol, at)
+func (f syntheticEquitySource) LiveQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool, error) {
+	q, ok := f(ctx, symbol, at)
+	return q, ok, nil
 }
 
 func readObservationAPI(t *testing.T, svc *Service, batch string) collectionObservations {

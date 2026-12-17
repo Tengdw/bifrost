@@ -60,6 +60,7 @@ type Attempt struct {
 	StartedAt, ObservedAt, FinishedAt *time.Time
 	State                             State
 	Reason                            string
+	FailureCodes                      []string
 }
 
 type Observation struct {
@@ -182,10 +183,10 @@ func record(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation, histor
 
 	var seq int64
 	err := tx.QueryRow(ctx, `INSERT INTO bifrost.quantity_observations
-		(account_id,provider,wallet,observation_id,target_at,started_at,observed_at,finished_at,state,reason,facts)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+		(account_id,provider,wallet,observation_id,target_at,started_at,observed_at,finished_at,state,reason,facts,failure_codes)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($12::text[],'{}'))
 		ON CONFLICT(account_id,provider,wallet,observation_id) DO NOTHING RETURNING id`, account, provider, wallet,
-		obs.ID, obs.TargetAt, obs.StartedAt, obs.ObservedAt, obs.FinishedAt, obs.State, obs.Reason, facts).Scan(&seq)
+		obs.ID, obs.TargetAt, obs.StartedAt, obs.ObservedAt, obs.FinishedAt, obs.State, obs.Reason, facts, obs.FailureCodes).Scan(&seq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
