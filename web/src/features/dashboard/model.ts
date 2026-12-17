@@ -11,6 +11,7 @@ export interface Coverage {
 export interface HistoryAnchor {
   targetAt: string;
   asOf: string;
+  valuationId?: string;
 }
 
 export type HistoryStaleness = "under_1h" | "1h_to_24h" | "over_24h";
@@ -201,9 +202,7 @@ export interface Overview {
   symbols: SymbolGroup[];
   accounts: AllocationAccount[];
   excludedAccountIds?: string[];
-  independent?: {
-    targetAt: string;
-    asOf: string;
+  independent?: HistoryAnchor & {
     estimated: boolean;
     classes: AllocationGroup[];
   };

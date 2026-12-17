@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import {
-  exampleAt,
-  valuationExample,
-} from "../../ui-preview/src/valuationExample.ts";
+import { valuationExample } from "../../ui-preview/src/valuationExample.ts";
 
 const historyDate = "2026-11-16";
 const responseAnchor = {
   targetAt: "2026-11-16T14:30:00+08:00",
   asOf: "2026-11-16T14:30:13+08:00",
+  valuationId: "00000000-0000-4000-8000-000000000010",
 };
 const historyPaths = [
   "/api/v1/performance",
@@ -138,11 +136,15 @@ async function checkDetails(
   );
 }
 
-async function mockFormal(page, enabled) {
+async function mockFormal(
+  page,
+  enabled,
+  browserTime = new Date(Date.parse(responseAnchor.asOf) + 2 * 60 * 1000),
+) {
   let recovered = false;
   const requests = [];
   const historyRequests = [];
-  await page.clock.setFixedTime(new Date(responseAnchor.asOf));
+  await page.clock.setFixedTime(browserTime);
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -170,14 +172,8 @@ async function mockFormal(page, enabled) {
           json: { error: "snapshot_not_found" },
         });
       assert.equal(searchParams.get("basis"), "latest");
-      assert.equal(
-        new Date(searchParams.get("targetAt")).toISOString(),
-        new Date(exampleAt).toISOString(),
-      );
-      assert.equal(
-        new Date(searchParams.get("asOf")).toISOString(),
-        new Date(responseAnchor.asOf).toISOString(),
-      );
+      assert.equal(searchParams.has("targetAt"), false);
+      assert.equal(searchParams.has("asOf"), false);
       return route.fulfill({
         json: {
           ...valuationExample(
@@ -284,7 +280,9 @@ async function checkSharedAnchor(page, historyRequests) {
     name: historyDate + " · 每日明细",
   });
   await detail.getByText(/期末估值时点.*14:30.*已知小计.*100\.00/).waitFor();
-  await detail.getByText(/数量沿用 1 至 24 小时.*价格沿用超过 24 小时/).waitFor();
+  await detail
+    .getByText(/数量沿用 1 至 24 小时.*价格沿用超过 24 小时/)
+    .waitFor();
   await detail.getByText("收益计算范围 · 1 个纳入，1 个排除").click();
   await detail.getByText(/策略账号.*期末权益不可用/).waitFor();
   await page.keyboard.press("Escape");
@@ -300,6 +298,7 @@ async function checkSharedAnchor(page, historyRequests) {
     assert.equal(searchParams.get("basis"), "latest");
     assert.equal(searchParams.get("targetAt"), responseAnchor.targetAt);
     assert.equal(searchParams.get("asOf"), responseAnchor.asOf);
+    assert.equal(searchParams.get("valuationId"), responseAnchor.valuationId);
     assert.equal(searchParams.has("batchId"), false);
   }
 }
@@ -395,6 +394,23 @@ try {
       `${width}px formal and offline: shared valuation time, history, sources, filters, privacy and recovery passed`,
     );
   }
+
+  const ahead = await browser.newPage();
+  ahead.setDefaultTimeout(5000);
+  const { historyRequests } = await mockFormal(
+    ahead,
+    true,
+    new Date("2026-12-01T00:01:00+08:00"),
+  );
+  await ahead.goto(origin);
+  await checkSharedAnchor(ahead, historyRequests);
+  assert.equal(
+    historyRequests
+      .find(({ pathname }) => pathname === "/api/v1/calendar")
+      .searchParams.get("month"),
+    "2026-11",
+  );
+  await ahead.close();
 
   const legacy = await browser.newPage();
   const { requests } = await mockFormal(legacy, false);

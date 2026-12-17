@@ -2,14 +2,15 @@ package current
 
 import (
 	"errors"
-
-	"github.com/jackc/pgx/v5"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"bifrost/internal/valuation"
+
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -58,7 +59,7 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 	if basis == "latest" {
 		allowed["batchId"] = true
 		if s.IndependentSnapshots {
-			allowed["targetAt"], allowed["asOf"] = true, true
+			allowed["targetAt"], allowed["asOf"], allowed["valuationId"] = true, true, true
 		}
 		allowed["excludeUnhealthy"] = true
 		if q.Has("excludeUnhealthy") && excludeUnhealthy != "true" && excludeUnhealthy != "false" {
@@ -160,7 +161,8 @@ func (s *Service) serveIndependentHistory(w http.ResponseWriter, r *http.Request
 	today := dayStart(now)
 	q := r.URL.Query()
 	var anchor *historyAnchor
-	if q.Has("targetAt") || q.Has("asOf") {
+	var pinned *valuation.Result
+	if q.Has("targetAt") || q.Has("asOf") || q.Has("valuationId") {
 		target, targetErr := time.Parse(time.RFC3339Nano, q.Get("targetAt"))
 		asOf := target
 		var cutoffErr error
@@ -174,6 +176,20 @@ func (s *Service) serveIndependentHistory(w http.ResponseWriter, r *http.Request
 		// 前一日打开的页面只能查询该日的标准日终，不能把旧锚点当作今日。
 		if !target.Before(today) {
 			anchor = &historyAnchor{target, asOf}
+			if pin, ok := s.valuationAnchors.get(newValuationAnchorKey(target, asOf, selected), now); ok &&
+				(!q.Has("valuationId") || pin.id == q.Get("valuationId")) {
+				pinned = &pin.result
+			}
+		}
+		if q.Has("valuationId") {
+			if !validID(q.Get("valuationId")) || !q.Has("asOf") {
+				fail(w, 400, "invalid_query")
+				return
+			}
+			if pinned == nil {
+				fail(w, 409, "valuation_anchor_expired")
+				return
+			}
 		}
 	} else if q.Get("basis") == "latest" {
 		target := now.Truncate(15 * time.Minute)
@@ -195,7 +211,7 @@ func (s *Service) serveIndependentHistory(w http.ResponseWriter, r *http.Request
 			anchor = &historyAnchor{target, cutoff}
 		}
 	}
-	h, err := s.loadIndependentHistory(r.Context(), from.AddDate(0, 0, -1), to, today, anchor, selected, r.URL.Path == "/api/v1/overview")
+	h, err := s.loadIndependentHistory(r.Context(), from.AddDate(0, 0, -1), to, today, anchor, pinned, selected, r.URL.Path == "/api/v1/overview")
 	if err != nil {
 		log.Print("read independent history valuations failed")
 		fail(w, 503, "read_failed")

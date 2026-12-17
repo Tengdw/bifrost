@@ -140,7 +140,7 @@ func (s *Service) Handler() http.Handler {
 			seen[a] = true
 		}
 		if historyPath || (path == "/api/v1/overview" && q.Get("basis") != "latest") {
-			s.serveHistory(w, r, selected, time.Now())
+			s.serveHistory(w, r, selected, s.now())
 			return
 		}
 		allowed := map[string]bool{"accountIds": true}

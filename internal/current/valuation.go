@@ -37,25 +37,48 @@ func (s *Service) serveValuation(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[id] = true
 	}
-	target, err := time.Parse(time.RFC3339Nano, q.Get("targetAt"))
-	if err != nil {
-		fail(w, 400, "invalid_time")
-		return
-	}
-	var asOf time.Time
-	if q.Has("asOf") {
-		asOf, err = time.Parse(time.RFC3339Nano, q.Get("asOf"))
+	now := s.now()
+	var target, asOf time.Time
+	if currentScope && !q.Has("targetAt") && !q.Has("asOf") {
+		asOf = now.UTC()
+		target = asOf.Truncate(collectionInterval)
+	} else {
+		var err error
+		target, err = time.Parse(time.RFC3339Nano, q.Get("targetAt"))
 		if err != nil {
 			fail(w, 400, "invalid_time")
 			return
 		}
+		asOf = target
+		if q.Has("asOf") {
+			asOf, err = time.Parse(time.RFC3339Nano, q.Get("asOf"))
+			if err != nil || asOf.IsZero() {
+				fail(w, 400, "invalid_time")
+				return
+			}
+		}
+		if currentScope && asOf.After(now) {
+			fail(w, 400, "invalid_time")
+			return
+		}
 	}
-	result, err := s.ValuationAt(r.Context(), valuation.Request{TargetAt: target, AsOf: asOf, AccountIDs: selected, CurrentScope: currentScope})
+	request := valuation.Request{TargetAt: target, AsOf: asOf, AccountIDs: selected, CurrentScope: currentScope}
+	key := newValuationAnchorKey(target, asOf, selected)
+	if currentScope {
+		if pin, ok := s.valuationAnchors.get(key, now); ok {
+			reply(w, 200, pin.response())
+			return
+		}
+	}
+	result, err := s.ValuationAt(r.Context(), request)
 	switch {
 	case errors.Is(err, valuation.ErrInvalidRequest):
 		fail(w, 400, "invalid_time")
 	case err != nil:
 		fail(w, 503, "read_failed")
+	case currentScope:
+		pin := s.valuationAnchors.save(key, result, s.now())
+		reply(w, 200, pin.response())
 	default:
 		reply(w, 200, result.Overview())
 	}

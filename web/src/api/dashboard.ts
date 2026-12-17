@@ -217,6 +217,7 @@ function historyQuery(ids: string[], batchId?: string, anchor?: HistoryAnchor) {
     query.set("basis", "latest");
     query.set("targetAt", anchor.targetAt);
     query.set("asOf", anchor.asOf);
+    if (anchor.valuationId) query.set("valuationId", anchor.valuationId);
     return query;
   }
   if (batchId) return latestQuery(ids, batchId);
