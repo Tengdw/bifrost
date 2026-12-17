@@ -3,6 +3,7 @@ package current
 import (
 	"bifrost/internal/collection"
 	"bifrost/internal/holdings"
+	"bifrost/internal/valuation"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -161,6 +162,13 @@ func (s *Service) Handler() http.Handler {
 				allowed[k] = true
 			}
 		}
+		if path == "/api/v1/holdings" {
+			allowed["snapshotStatus"] = true
+		}
+		if q.Has("snapshotStatus") && q.Get("snapshotStatus") != "true" {
+			fail(w, 400, "invalid_query")
+			return
+		}
 		for key, values := range q {
 			if !allowed[key] || (key != "accountIds" && len(values) != 1) {
 				fail(w, 400, "invalid_query")
@@ -267,6 +275,16 @@ func (s *Service) Handler() http.Handler {
 			})
 			return
 		}
+		var snapshots *holdingSnapshots
+		if q.Get("snapshotStatus") == "true" {
+			status, err := s.readHoldingSnapshots(r.Context(), b, wallet)
+			if err != nil {
+				logHoldingSnapshotError(r.Context(), err)
+				fail(w, 503, "read_failed")
+				return
+			}
+			snapshots = &status
+		}
 		rows := []map[string]any{}
 		for _, run := range b.Runs {
 			if wallet != "" && wallet != run.Wallet {
@@ -285,7 +303,16 @@ func (s *Service) Handler() http.Handler {
 				}
 				continue
 			}
+			var valued map[[2]string]*valuation.Holding
+			if snapshots != nil {
+				valued = make(map[[2]string]*valuation.Holding)
+				for _, h := range snapshots.valued[[2]string{run.Account, run.Wallet}] {
+					valued[[2]string{h.Key, h.InstrumentKey}] = &h
+				}
+			}
+			actual := make(map[string]bool)
 			for _, item := range run.Result.Items {
+				actual[item.Key] = true
 				if class != "" && class != item.Class {
 					continue
 				}
@@ -319,7 +346,14 @@ func (s *Service) Handler() http.Handler {
 					}
 					row["price"] = price
 				}
+				if snapshots != nil {
+					h := valued[[2]string{item.Key, item.InstrumentKey(provider)}]
+					snapshots.apply(row, run, provider, item, true, h)
+				}
 				rows = append(rows, row)
+			}
+			if snapshots != nil && snapshots.target != nil && snapshots.quantity[[2]string{run.Account, run.Wallet}].State != "succeeded" {
+				rows = append(rows, snapshots.carriedRows(run, provider, class, actual)...)
 			}
 		}
 		if start < 0 || start > len(rows) {
@@ -335,6 +369,9 @@ func (s *Service) Handler() http.Handler {
 		response := map[string]any{"items": rows[start:end], "nextCursor": next, "staleWallets": b.staleWallets(wallet, class)}
 		if path == "/api/v1/positions" {
 			response["positionCoverage"] = b.positionCoverage(wallet)
+		}
+		if snapshots != nil {
+			response["targetAt"], response["quantitySnapshots"] = snapshots.target, snapshots.wallets
 		}
 		reply(w, 200, response)
 	})

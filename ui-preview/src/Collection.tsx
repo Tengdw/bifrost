@@ -689,6 +689,9 @@ function Holdings({
         }))}
       />
       <HoldingsTable
+        notices={unobservedWallets.length > 0 && unobservedWallets.map(({ wallet, omitted }) => (
+          <p key={wallet}>{omitted.map((index) => accounts[index].name).join("、")} · {walletLabels[wallet]} · 数量快照未采集</p>
+        ))}
         empty={incompleteCoverage ? "本批暂无所选范围的持仓记录" : "本批已确认无持仓"}
         rows={rows.map((row) => ({
           key: [row.index, row.wallet, row.symbol].join("/"),
@@ -697,8 +700,16 @@ function Holdings({
           wallet: walletLabels[row.wallet],
           quantity: amount(row.quantity) + (row.symbol === "MU" ? " 股" : ""),
           value: amount(row.cents === null ? null : row.cents / 100, 2),
-          status: row.cents === null ? "缺价" : "已估值",
-          priced: row.cents !== null,
+          quantityState: "succeeded",
+          priceState: row.wallet === "trading" || row.quantity === 0
+            ? "not_required"
+            : row.cents === null ? "failed" : "succeeded",
+          evidence: (
+            <dl className="bf-holding-evidence">
+              <div><dt>观察时间</dt><dd>{observationTime}</dd></div>
+              {row.symbol === "MU" && <div><dt>价格证据</dt><dd>{row.cents === null ? "缺少有效美股行情" : "合成美股报价"}</dd></div>}
+            </dl>
+          ),
         }))}
       />
     </>

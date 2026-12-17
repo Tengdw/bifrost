@@ -610,6 +610,7 @@ func (s *Service) applyLiveProgress(t *Task) {
 }
 
 type Batch struct {
+	TargetAt *time.Time
 	ID       string
 	At       time.Time
 	Accounts []string
@@ -665,10 +666,10 @@ func (s *Service) loadBatch(ctx context.Context, batch string, selected []string
 	}
 	var raw, expected []byte
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text,requested_at,accounts,expected_scopes FROM bifrost.current_batches
+		SELECT id::text,requested_at,accounts,expected_scopes,target_at FROM bifrost.current_batches
 		WHERE ($1::uuid IS NULL OR id=$1)
 		  AND ($2::jsonb='[]'::jsonb OR accounts ?| ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))
-		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected)).Scan(&b.ID, &b.At, &raw, &expected)
+		ORDER BY requested_at DESC, id DESC LIMIT 1`, optional(batch), jsonList(selected)).Scan(&b.ID, &b.At, &raw, &expected, &b.TargetAt)
 	if err != nil {
 		return b, err
 	}
