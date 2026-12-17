@@ -600,12 +600,7 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 		if item.Asset == "USD" && item.Class != "us_equity" {
 			quote, ok = (*collection.PriceBook)(nil).Resolve("USD", item.Class, result.ObservedAt)
 		}
-		equityAt := result.ObservedAt
-		if !quote.SelectedAt.IsZero() {
-			equityAt = quote.SelectedAt
-		}
-		expiredEquity := item.Class == "us_equity" && !quote.ApplicableEquityPrice(equityAt)
-		if !ok || !priceFitsBalanceObservation(quote, result.ObservedAt) || expiredEquity {
+		if !ok || !priceAppliesToBalance(quote, item.Class, result.ObservedAt) {
 			result.MissingPrice(item.Asset)
 			continue
 		}
@@ -619,6 +614,21 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 		result.Quotes[item.Key] = quote
 	}
 	prepareValues(result)
+}
+
+// priceAppliesToBalance is shared by collection and recovery of strict batch amounts.
+func priceAppliesToBalance(quote collection.Quote, class string, observedAt time.Time) bool {
+	if !priceFitsBalanceObservation(quote, observedAt) {
+		return false
+	}
+	if class != "us_equity" {
+		return true
+	}
+	cutoff := observedAt
+	if !quote.SelectedAt.IsZero() {
+		cutoff = quote.SelectedAt
+	}
+	return quote.ApplicableEquityPrice(cutoff)
 }
 
 // priceFitsBalanceObservation checks both legs even when the USD quote's

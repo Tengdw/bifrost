@@ -70,6 +70,7 @@ func TestEquityFallbackEvidenceAfterReopen(t *testing.T) {
 	}{
 		{"live half-day after-hours poll", "2026-11-27T21:59:00Z", "103", "observed", "", "", 200},
 		{"post-session timeout does not promote the poll", "2026-11-27T22:15:00Z", "", "unknown", "", "price_source_timeout", 408},
+		{"verified ticks survive post-session snapshot timeout", "2026-11-27T22:30:00Z", "103", "observed", "market_closed", "", 408},
 		{"new policy on weekend", "2026-11-28T18:00:00Z", "103", "observed", "market_closed", "", 200},
 		{"confirmed empty overnight session", "2026-11-30T02:00:00Z", "103", "observed", "session_no_trades", "", 200},
 		{"request timed out", "2026-11-30T02:15:00Z", "103", "carried", "session_no_trades", "price_source_timeout", 408},
@@ -99,6 +100,10 @@ func TestEquityFallbackEvidenceAfterReopen(t *testing.T) {
 						}
 						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"last_done":"100","timestamp":"%d","over_night_quote":%s,"post_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, trade.Unix(), overnight, trade.Unix())
 					case "/quote/trades":
+						if tt.price == "" {
+							body = `{"symbol":"MU.US","trades":[]}`
+							break
+						}
 						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103","timestamp":"%d","volume":"1","trade_session":2}]}`, trade.Unix())
 					case "/quote/intraday":
 						body = `{"symbol":"MU.US","lines":[]}`

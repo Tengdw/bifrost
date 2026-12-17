@@ -21,6 +21,7 @@ import (
 	"bifrost/internal/current"
 	"bifrost/internal/httpapi"
 	"bifrost/internal/precision"
+	"bifrost/internal/priceobservations"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -134,6 +135,50 @@ func TestPopulatedUpgradeFrom024(t *testing.T) {
 		(SELECT retry_at IS NOT NULL FROM bifrost.precision_markets WHERE exchange='okx' AND market='spot')
 	`).Scan(&optionReady, &spotDeferred); err != nil || !optionReady || !spotDeferred {
 		t.Fatalf("retry reset: option ready %t, spot deferred %t, error %v", optionReady, spotDeferred, err)
+	}
+}
+
+func TestEquityCutoffMigrationPreservesExistingObservation(t *testing.T) {
+	pool := upgradeTestPostgres(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA bifrost"); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(name string) {
+		t.Helper()
+		sql, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{
+		"033_price_observations.sql", "036_closing_price_backfill.sql", "041_equity_close_validity.sql",
+		"045_equity_quote_source_session.sql", "046_equity_fallback_evidence.sql",
+	} {
+		apply(name)
+	}
+	target := time.Date(2026, 7, 8, 19, 45, 0, 0, time.UTC)
+	received := target.Add(time.Minute)
+	key := priceobservations.Key{Instrument: "synthetic:MU", Scope: priceobservations.Shared}
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.price_observations
+		(instrument,scope,target_at,attempted_at,origin,source,path,market,quote_currency,reference_price,
+		market_at,received_at,inverse,trading_day,market_open,verified_close,valid_before,source_session)
+		VALUES ($1,$2,$3,$4,'live','synthetic minute','MU/USD','us_equity','USD',103.125,$3,$4,false,'2026-07-08',true,false,$5,'regular')`,
+		key.Instrument, key.Scope, target, received, target.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	apply("047_equity_price_selection_cutoff.sql")
+	obs, err := priceobservations.NewStore(pool).QuoteAtTarget(ctx, key, target)
+	if err != nil || obs == nil {
+		t.Fatalf("read migrated observation: %+v, %v", obs, err)
+	}
+	q := obs.Quote
+	if !q.SelectedAt.IsZero() || q.Price.String() != "103.125" || q.SourceSession != "regular" ||
+		!q.PricedAt.Equal(target) || !q.ReceivedAt.Equal(received) {
+		t.Fatalf("migration changed recorded quote or inferred a cutoff: %+v", q)
 	}
 }
 

@@ -76,22 +76,22 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 	tag, err := s.db.Exec(ctx, `INSERT INTO bifrost.price_observations AS saved
 		(instrument,scope,target_at,attempted_at,origin,source,path,market,quote_currency,
 		reference_price,market_at,received_at,fx_currency,fx_rate,fx_source,fx_market,
-		fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close,valid_before,source_session,equity_fallback)
+		fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close,valid_before,source_session,equity_fallback,selected_at)
 		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),
 		$10::text::numeric,$11,$12,NULLIF($13,''),$14::text::numeric,NULLIF($15,''),NULLIF($16,''),
-		$17,$18,$19,NULLIF($20,''),$21,$22,$23,NULLIF($24,''),NULLIF($25,''))
+		$17,$18,$19,NULLIF($20,''),$21,$22,$23,NULLIF($24,''),NULLIF($25,''),$26)
 		ON CONFLICT (instrument,scope,target_at,(origin = 'backfill')) DO UPDATE SET
 		(attempted_at,origin,source,path,market,quote_currency,reference_price,market_at,received_at,
-		fx_currency,fx_rate,fx_source,fx_market,fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close,valid_before,source_session,equity_fallback)
+		fx_currency,fx_rate,fx_source,fx_market,fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close,valid_before,source_session,equity_fallback,selected_at)
 		= (EXCLUDED.attempted_at,EXCLUDED.origin,EXCLUDED.source,EXCLUDED.path,EXCLUDED.market,
 		EXCLUDED.quote_currency,EXCLUDED.reference_price,EXCLUDED.market_at,EXCLUDED.received_at,
 		EXCLUDED.fx_currency,EXCLUDED.fx_rate,EXCLUDED.fx_source,EXCLUDED.fx_market,
-		EXCLUDED.fx_market_at,EXCLUDED.fx_received_at,EXCLUDED.inverse,EXCLUDED.trading_day,EXCLUDED.market_open,EXCLUDED.verified_close,EXCLUDED.valid_before,EXCLUDED.source_session,EXCLUDED.equity_fallback)
+		EXCLUDED.fx_market_at,EXCLUDED.fx_received_at,EXCLUDED.inverse,EXCLUDED.trading_day,EXCLUDED.market_open,EXCLUDED.verified_close,EXCLUDED.valid_before,EXCLUDED.source_session,EXCLUDED.equity_fallback,EXCLUDED.selected_at)
 		WHERE saved.origin = 'legacy' AND EXCLUDED.origin = 'live'`,
 		o.Instrument, o.Scope, o.TargetAt, optionalTime(o.AttemptedAt), o.Origin, q.Source, q.Path,
 		b.Market, b.Currency, b.Price.String(), b.PricedAt, optionalTime(b.ReceivedAt), fx.Currency, fxRate,
 		fx.Source, fx.Market, optionalTime(fx.PricedAt), optionalTime(fx.ReceivedAt), b.Inverse,
-		q.TradingDay, q.MarketOpen, q.VerifiedClose, optionalTime(q.ValidBefore), q.SourceSession, q.EquityFallback)
+		q.TradingDay, q.MarketOpen, q.VerifiedClose, optionalTime(q.ValidBefore), q.SourceSession, q.EquityFallback, optionalTime(q.SelectedAt))
 	if err != nil {
 		return false, fmt.Errorf("save price observation: %w", err)
 	}
@@ -148,7 +148,7 @@ func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf ti
 	rows, err := s.db.Query(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
 		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
 		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
-		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close,valid_before,COALESCE(source_session,''),COALESCE(equity_fallback,'')
+		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close,valid_before,COALESCE(source_session,''),COALESCE(equity_fallback,''),selected_at
 		FROM bifrost.price_observations WHERE instrument=$1 `+filter, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query price observations: %w", err)
@@ -174,13 +174,13 @@ func scanQuote(key Key, row pgx.Row) (*Observation, error) {
 	q := o.Quote
 	var basis collection.PriceBasis
 	var fx collection.FXBasis
-	var attempted, received, fxMarketAt, fxReceived, validBefore pgtype.Timestamptz
+	var attempted, received, fxMarketAt, fxReceived, validBefore, selectedAt pgtype.Timestamptz
 	var reference string
 	var fxRate *string
 	err := row.Scan(
 		&o.Scope, &o.TargetAt, &attempted, &o.Origin, &q.Source, &q.Path, &basis.Market, &basis.Currency,
 		&reference, &basis.PricedAt, &received, &fx.Currency, &fxRate, &fx.Source, &fx.Market,
-		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose, &validBefore, &q.SourceSession, &q.EquityFallback)
+		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose, &validBefore, &q.SourceSession, &q.EquityFallback, &selectedAt)
 	if err != nil {
 		return nil, fmt.Errorf("read price observation: %w", err)
 	}
@@ -189,7 +189,7 @@ func scanQuote(key Key, row pgx.Row) (*Observation, error) {
 		return nil, fmt.Errorf("read market price: %w", err)
 	}
 	o.AttemptedAt, basis.ReceivedAt = attempted.Time, received.Time
-	q.ValidBefore = validBefore.Time
+	q.ValidBefore, q.SelectedAt = validBefore.Time, selectedAt.Time
 	q.PricedAt, q.ReceivedAt = basis.PricedAt, basis.ReceivedAt
 	if fxRate != nil {
 		fx.Rate, err = decimal.NewFromString(*fxRate)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,5 +103,73 @@ func TestLegacyRefreshAppliesBalanceCutoffToEachOKXPriceLeg(t *testing.T) {
 				t.Fatalf("eligible legacy value = %v, want 110", value)
 			}
 		})
+	}
+}
+
+type fixedTargetEquity struct {
+	quote collection.Quote
+	calls atomic.Int32
+}
+
+func (source *fixedTargetEquity) LiveQuote(_ context.Context, _ string, _ time.Time) (collection.Quote, bool, error) {
+	return collection.Quote{}, false, nil
+}
+
+func (source *fixedTargetEquity) LiveQuoteAt(_ context.Context, _ string, target, _ time.Time) (collection.Quote, bool, error) {
+	source.calls.Add(1)
+	q := source.quote
+	q.SelectedAt, q.ReceivedAt = target, time.Now().UTC()
+	return q, true, nil
+}
+
+func TestRefreshReusesFrozenEquityAfterServiceRestart(t *testing.T) {
+	_, pool := independentHistoryFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	target := time.Date(2026, 5, 5, 19, 45, 0, 0, time.UTC)
+	account := historyAccount(t, pool, target.Add(-time.Hour))
+	item := holdings.Item{Wallet: "funding", Key: "EQ_MU", Asset: "EQ_MU", Class: "us_equity",
+		InstrumentID: "synthetic-restart-" + account, Quantity: decimal.NewFromInt(2)}
+	newService := func() (*Service, *fixedTargetEquity) {
+		source := &fixedTargetEquity{quote: collection.Quote{
+			Price: decimal.NewFromInt(103), Source: "synthetic regular minute", Path: "MU/USD",
+			PricedAt: target, ValidBefore: target.Add(15 * time.Minute),
+			TradingDay: "2026-05-05", MarketOpen: true, SourceSession: collection.EquityRegular,
+		}}
+		svc := NewService(ctx, pool, func(context.Context, string, string, *collection.PriceBook) (collection.Result, error) {
+			return collection.Result{ObservedAt: time.Now().UTC(), Complete: true, Items: []holdings.Item{item}}, nil
+		})
+		svc.now = func() time.Time { return target.Add(6 * time.Minute) }
+		svc.Validate = func(context.Context, string) error { return nil }
+		svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
+			return AccountMetadata{Provider: "binance", Scopes: []string{"funding"}}, nil
+		}
+		svc.EnableIndependentSnapshots(source)
+		return svc, source
+	}
+	refresh := func(svc *Service) {
+		t.Helper()
+		tasks, err := svc.Refresh(ctx, []string{account}, []string{"funding"})
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("refresh: %v %v", tasks, err)
+		}
+		id := tasks[0].Batch
+		eventually(t, ctx, "equity batch did not settle", func() bool {
+			b, err := svc.Load(ctx, id, []string{account})
+			return err == nil && len(b.Runs) == 1 && (b.Runs[0].State == "succeeded" || b.Runs[0].State == "partial")
+		})
+		w := historyRequest(t, svc, "/api/v1/holdings?batchId="+id+"&accountIds="+account)
+		assertHistoryJSON(t, w, `"valueUsd":"206"`, `"quality":"complete"`)
+	}
+	original, source := newService()
+	refresh(original)
+	refresh(original)
+	if calls := source.calls.Load(); calls != 1 {
+		t.Fatalf("in-memory same-round refresh made %d requests, want 1", calls)
+	}
+	restarted, reopenedSource := newService()
+	refresh(restarted)
+	if calls := reopenedSource.calls.Load(); calls != 0 {
+		t.Fatalf("restarted refresh made %d requests for a completed round", calls)
 	}
 }

@@ -55,6 +55,11 @@ func IsMissingPriceReason(reason string) bool {
 	return strings.HasSuffix(reason, missingPriceSuffix)
 }
 
+// MissingPriceReason returns the collection reason for an unpriced asset.
+func MissingPriceReason(asset string) string {
+	return asset + missingPriceSuffix
+}
+
 // MissingPrice keeps observed quantities usable even if a price is unavailable.
 func (r *Result) MissingPrice(asset string) {
 	if r.Complete {
@@ -62,7 +67,7 @@ func (r *Result) MissingPrice(asset string) {
 		r.QuantityComplete = &complete
 	}
 	r.Complete = false
-	r.Reasons = append(r.Reasons, asset+missingPriceSuffix)
+	r.Reasons = append(r.Reasons, MissingPriceReason(asset))
 }
 
 type Position struct {
