@@ -608,6 +608,9 @@ try {
   });
   assert(await table.evaluate((element) => element.scrollLeft > 0));
 
+  const legend = page.getByRole("list", { name: "分组占比" });
+  await legend.getByText("100.0%", { exact: true }).waitFor();
+  await legend.getByText("0.0%", { exact: true }).first().waitFor();
   await page.getByRole("button", { name: "按资产类别" }).click();
   const categoryPanel = page.getByRole("region", { name: "按类别明细" });
   await categoryPanel.getByText("美股", { exact: true }).waitFor();
@@ -638,6 +641,12 @@ try {
   valuation = "okx";
   await read.click();
   await expectText(total, /^1,050\.00$/);
+  await legend.getByText("81.0%", { exact: true }).waitFor();
+  await legend.getByText("19.0%", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "按钱包", exact: true }).click();
+  await legend.getByText("95.2%", { exact: true }).waitFor();
+  await legend.getByText("4.8%", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "按资产类别" }).click();
   assert.equal(
     await page.getByRole("combobox", { name: "持仓钱包" }).inputValue(),
     "funding",
@@ -668,6 +677,7 @@ try {
   await read.click();
   await expectText(total, /^—$/);
   await expectText(subtotal, /^800\.00$/);
+  assert.equal(await legend.getByText("—", { exact: true }).count(), 2);
   assert.equal(posts.length, 0, "Rereading must not start collection");
   await table.getByRole("cell", { name: "2 股", exact: true }).waitFor();
   const stale = page.getByRole("region", { name: "旧观察明细" });

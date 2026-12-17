@@ -1,3 +1,4 @@
+import { percent } from "../dashboard/format";
 import { displayTime } from "../../shared/displayTime";
 import { compareDecimal } from "../../shared/decimal";
 import { Positions } from "./Positions";
@@ -79,19 +80,6 @@ function compareUsdDescending(left: string | null, right: string | null) {
   if (right === null) return -1;
 
   return compareDecimal(right, left);
-}
-function percentage(ratio: string | null) {
-  if (ratio === null) return "—";
-  const negative = ratio.startsWith("-");
-  const [whole, digits = ""] = (negative ? ratio.slice(1) : ratio).split(".");
-  const fraction = digits.padEnd(2, "0");
-  const rest = fraction.slice(2).replace(/0+$/, "");
-  return (
-    (negative ? "-" : "") +
-    (whole + fraction.slice(0, 2)).replace(/^0+(?=\d)/, "") +
-    (rest ? "." + rest : "") +
-    "%"
-  );
 }
 type State =
   | { kind: "loading" | "running" | "error" | "empty" }
@@ -479,7 +467,7 @@ function HoldingsDetails({
             group.valueUsd !== null &&
             compareDecimal(group.valueUsd, "0") === 0,
           share: group.share,
-          shareText: percentage(group.share),
+          shareText: percent(group.share, 1, false),
           note:
             diagnosticText(
               coverageMessages(group.coverage.reasons, accounts, true).notices,
