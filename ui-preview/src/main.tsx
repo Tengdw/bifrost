@@ -25,6 +25,7 @@ const previewAmounts = createAmountFormatters({
 const pages = {
   dashboard: "资产分析",
   holdings: "最新采集",
+  prices: "价格明细",
   positions: "合约仓位",
   replay: "交易重放",
   accounts: "账号管理",
@@ -90,7 +91,7 @@ function App() {
   }
   const [scenario, setScenario] = useState<Scenario>("complete");
   const [account, onAccount] = useState<string>(allAccounts);
-  const collection = page === "holdings" || page === "positions" || page === "replay";
+  const collection = page === "holdings" || page === "prices" || page === "positions" || page === "replay";
   const identity = page === "accounts" || page === "security" || page === "login";
   const active = collection ? "holdings" : page;
   const linkedAccount = replayAccountId === "0" ? replayAccountId : undefined;

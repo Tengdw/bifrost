@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const origin = "http://bifrost-price-details.test";
+const accountId = "00000000-0000-4000-8000-000000000003";
+const targetAt = "2026-11-16T06:30:00Z";
+const olderTarget = "2026-11-16T06:15:00Z";
+const counts = (values = {}) => ({
+  total: 0,
+  succeeded: 0,
+  failed: 0,
+  running: 0,
+  waitingRetry: 0,
+  queued: 0,
+  interrupted: 0,
+  other: 0,
+  ...values,
+});
+const quote = {
+  priceUsd: "103.000000001",
+  source: "合成长桥",
+  sourceSession: "post_market",
+  marketAt: "2026-11-16T06:10:00Z",
+  collectedAt: olderTarget,
+};
+const detail = {
+  scope: "shared",
+  reason: "",
+  retryReason: "",
+  retryCount: null,
+  nextRetryAt: null,
+  previousSuccess: null,
+  price: null,
+  collectedAt: null,
+};
+const browser = await chromium.launch({
+  executablePath:
+    process.env.CHROME_BIN ||
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 950 },
+  });
+  let scenario = "ready";
+  let delayOld;
+  let releaseOld;
+  await page.route(origin + "/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path === "/api/v1/capabilities")
+      return route.fulfill({ json: { mode: "readonly" } });
+    if (path === "/api/v1/accounts") {
+      return route.fulfill({
+        json: [
+          {
+            id: accountId,
+            alias: "合成策略账号",
+            provider: "okx",
+            providerName: "OKX",
+            wallets: ["funding", "earn", "trading"],
+            enabledFrom: olderTarget,
+            disabledAt: null,
+            features: { tradeReplay: false },
+          },
+        ],
+      });
+    }
+    if (path === "/api/v1/sync/active") return route.fulfill({ json: [] });
+    if (path === "/api/v1/sync/progress") {
+      if (scenario === "error")
+        return route.fulfill({ status: 503, json: { code: "read_failed" } });
+      const selected = url.searchParams.has("accountIds");
+      const empty = scenario === "empty";
+      const include = url.searchParams.has("includePriceDetails");
+      const old = include && !selected && delayOld;
+      if (old) await old;
+      const shared = empty
+        ? counts()
+        : counts({ total: 2, failed: 1, succeeded: 1 });
+      const details = empty
+        ? []
+        : [
+            {
+              ...detail,
+              instrument: "crypto:BTC",
+              status: "succeeded",
+              price: { ...quote, priceUsd: "0.123456789", sourceSession: null },
+              collectedAt: targetAt,
+            },
+            {
+              ...detail,
+              instrument: old ? "crypto:OLD" : "legacy:us_equity:MU",
+              status: "failed",
+              reason: "price_source_timeout",
+              retryCount: 2,
+              previousSuccess: quote,
+              collectedAt: targetAt,
+            },
+          ];
+      await route
+        .fulfill({
+          json: {
+            quantity: {
+              targetAt,
+              ...counts({
+                total: selected ? 1 : 2,
+                succeeded: selected ? 1 : 2,
+              }),
+            },
+            prices: {
+              targetAt: empty ? null : old ? olderTarget : targetAt,
+              ...shared,
+              shared,
+              okxFallback: counts(),
+              ...(include ? { details } : {}),
+            },
+          },
+        })
+        .catch((error) => {
+          if (!old) throw error;
+        });
+      return;
+    }
+    if (path === "/latest" || path.startsWith("/assets/")) {
+      return route.fulfill({
+        path: fileURLToPath(
+          new URL(
+            "../dist" + (path === "/latest" ? "/index.html" : path),
+            import.meta.url,
+          ),
+        ),
+        contentType:
+          path === "/latest"
+            ? "text/html"
+            : path.endsWith(".js")
+              ? "text/javascript"
+              : "text/css",
+      });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  async function verifyList() {
+    const panel = page.getByRole("region", { name: "价格明细" });
+    const mu = panel.getByRole("article", { name: "MU · 共享行情" });
+    await mu.getByText("行情请求超时").waitFor();
+    assert.equal(await panel.getByRole("article").count(), 2);
+    await mu.getByText("103.000000001", { exact: true }).waitFor();
+    await mu.getByText("盘后", { exact: true }).waitFor();
+    await mu.getByText("最近成功（参考）", { exact: true }).waitFor();
+    assert.equal(await mu.getByText("—", { exact: true }).count(), 4);
+    await mu.getByText("已重试 2 次").waitFor();
+    const filter = panel.getByRole("checkbox", { name: "仅显示异常" });
+    await filter.check();
+    assert.equal(await panel.getByRole("article").count(), 1);
+    await filter.uncheck();
+    await panel.getByText("0.123456789", { exact: true }).waitFor();
+    assert.equal(
+      await panel.getByText("最近成功（参考）", { exact: true }).count(),
+      1,
+    );
+    return panel;
+  }
+
+  delayOld = new Promise((resolve) => {
+    releaseOld = resolve;
+  });
+  await page.goto(origin + "/latest");
+  const navigation = page.getByRole("navigation", { name: "最新采集视图" });
+  await navigation.getByRole("link", { name: "持仓明细" }).waitFor();
+  assert.deepEqual(
+    (await navigation.getByRole("link").allTextContents()).slice(0, 2),
+    ["持仓明细", "价格明细"],
+  );
+  const requested = page.waitForRequest((req) =>
+    req.url().includes("includePriceDetails=true"),
+  );
+  await navigation.getByRole("link", { name: "价格明细" }).click();
+  await requested;
+  const account = page.getByRole("combobox", { name: "账号范围" });
+  await account.click();
+  await page.getByText("合成策略账号 · OKX", { exact: true }).click();
+  const panel = await verifyList();
+  const round = page.getByRole("group", { name: "价格 · 整个工作区" });
+  assert.equal(
+    await panel.locator("header time").getAttribute("datetime"),
+    targetAt,
+  );
+  assert.equal(await round.locator("time").getAttribute("datetime"), targetAt);
+  releaseOld();
+  delayOld = undefined;
+  await page.waitForLoadState("networkidle");
+  assert.equal(await panel.getByText("OLD", { exact: true }).count(), 0);
+  assert.equal(await round.locator("time").getAttribute("datetime"), targetAt);
+  const setAmountsHidden = (browserPage, hidden) =>
+    browserPage.evaluate((value) => {
+      localStorage.setItem("bifrost.amountsHidden", String(value));
+      window.dispatchEvent(new Event("bifrost:amount-visibility"));
+    }, hidden);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await setAmountsHidden(page, true);
+    await panel.getByText("103.000000001", { exact: true }).waitFor();
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+      0,
+    );
+    await setAmountsHidden(page, false);
+  }
+  const reread = page.getByRole("button", { name: "重新读取", exact: true });
+  scenario = "error";
+  await reread.click();
+  await panel.getByText("价格明细读取失败", { exact: true }).waitFor();
+  scenario = "empty";
+  await reread.click();
+  await panel.getByText("暂无价格采集任务", { exact: true }).waitFor();
+
+  const preview = await browser.newPage({ offline: true });
+  await preview.goto(
+    new URL("../../ui-preview/dist/index.html#/holdings", import.meta.url).href,
+  );
+  const previewNav = preview.getByRole("navigation", { name: "最新采集视图" });
+  await previewNav.getByRole("link", { name: "价格明细" }).click();
+  const previewPanel = preview.getByRole("region", { name: "价格明细" });
+  for (const width of [1440, 390]) {
+    await preview.setViewportSize({ width, height: 900 });
+    assert.equal(await previewPanel.getByRole("article").count(), 4);
+    await preview.getByLabel("账号范围", { exact: true }).selectOption("0");
+    assert.equal(await previewPanel.getByRole("article").count(), 4);
+    await previewPanel.getByRole("checkbox", { name: "仅显示异常" }).check();
+    assert.equal(await previewPanel.getByRole("article").count(), 2);
+    await previewPanel.getByRole("checkbox", { name: "仅显示异常" }).uncheck();
+    assert.equal(
+      await preview.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+      0,
+    );
+  }
+  console.log("正式 mock 和离线价格明细通过（1440 / 390 px）");
+} finally {
+  await browser.close();
+}

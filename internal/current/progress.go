@@ -9,7 +9,6 @@ import (
 
 	"bifrost/internal/applog"
 	"bifrost/internal/holdingrequest"
-	"bifrost/internal/priceobservations"
 )
 
 type collectionCounts struct {
@@ -23,22 +22,42 @@ type collectionCounts struct {
 	Other        int `json:"other"`
 }
 
-func (c *collectionCounts) add(state string, phase *string) {
-	c.Total++
+func collectionStatus(state string, phase *string) string {
 	switch state {
 	case "complete", "succeeded":
-		c.Succeeded++
+		return "succeeded"
 	case "partial", "failed":
+		return "failed"
+	case "running":
+		if phase != nil {
+			switch *phase {
+			case holdingrequest.Waiting:
+				return "waitingRetry"
+			case holdingrequest.Queued:
+				return "queued"
+			}
+		}
+		return "running"
+	case "interrupted":
+		return "interrupted"
+	default:
+		return "other"
+	}
+}
+
+func (c *collectionCounts) add(status string) {
+	c.Total++
+	switch status {
+	case "succeeded":
+		c.Succeeded++
+	case "failed":
 		c.Failed++
 	case "running":
-		switch {
-		case phase != nil && *phase == holdingrequest.Waiting:
-			c.WaitingRetry++
-		case phase != nil && *phase == holdingrequest.Queued:
-			c.Queued++
-		default:
-			c.Running++
-		}
+		c.Running++
+	case "waitingRetry":
+		c.WaitingRetry++
+	case "queued":
+		c.Queued++
 	case "interrupted":
 		c.Interrupted++
 	default:
@@ -53,16 +72,24 @@ type collectionRoundProgress struct {
 
 type priceRoundProgress struct {
 	collectionRoundProgress
-	Shared      collectionCounts `json:"shared"`
-	OKXFallback collectionCounts `json:"okxFallback"`
+	Shared      collectionCounts   `json:"shared"`
+	OKXFallback collectionCounts   `json:"okxFallback"`
+	Details     *[]priceTaskDetail `json:"details,omitempty"`
 }
 
 func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	selected := query["accountIds"]
-	if err != nil || len(query) > 1 || (len(query) != 0 && len(selected) == 0) {
+	details, specified := query["includePriceDetails"]
+	if err != nil || (specified && (len(details) != 1 || (details[0] != "true" && details[0] != "false"))) {
 		fail(w, http.StatusBadRequest, "invalid_query")
 		return
+	}
+	for key := range query {
+		if key != "accountIds" && key != "includePriceDetails" {
+			fail(w, http.StatusBadRequest, "invalid_query")
+			return
+		}
 	}
 	seen := make(map[string]bool, len(selected))
 	for _, id := range selected {
@@ -78,7 +105,7 @@ func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request
 		collectionProgressReadError(w, r, err)
 		return
 	}
-	prices, err := s.priceRoundProgress(ctx)
+	prices, err := s.priceRoundProgress(ctx, specified && details[0] == "true")
 	if err != nil {
 		collectionProgressReadError(w, r, err)
 		return
@@ -129,42 +156,7 @@ func (s *Service) quantityRoundProgress(ctx context.Context, selected []string) 
 				task.Progress = live.(holdingrequest.Progress)
 			}
 		}
-		result.add(task.State, task.RequestPhase)
+		result.add(collectionStatus(task.State, task.RequestPhase))
 	}
 	return result, rows.Err()
-}
-
-func (s *Service) priceRoundProgress(ctx context.Context) (priceRoundProgress, error) {
-	var result priceRoundProgress
-	rows, err := s.pool.Query(ctx, `
-		SELECT target_at,state,COALESCE(claim_id::text,''),okx_fallback_state,COALESCE(okx_claim_id::text,'')
-		FROM bifrost.collection_price_tasks
-		WHERE target_at=(SELECT max(target_at) FROM bifrost.collection_price_tasks)`)
-	if err != nil {
-		return result, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var state, claim, fallbackClaim string
-		var fallback *string
-		if err := rows.Scan(&result.TargetAt, &state, &claim, &fallback, &fallbackClaim); err != nil {
-			return result, err
-		}
-		s.countPriceTask(&result.collectionCounts, &result.Shared, priceobservations.Shared, state, claim)
-		if fallback != nil {
-			s.countPriceTask(&result.collectionCounts, &result.OKXFallback, priceobservations.OKXFallback, *fallback, fallbackClaim)
-		}
-	}
-	return result, rows.Err()
-}
-
-func (s *Service) countPriceTask(total, scoped *collectionCounts, scope priceobservations.Scope, state, claim string) {
-	var phase *string
-	if state == "running" {
-		if live, _ := s.livePriceProgress(priceProgressKey{claim, scope}); live != nil {
-			phase = live.RequestPhase
-		}
-	}
-	total.add(state, phase)
-	scoped.add(state, phase)
 }

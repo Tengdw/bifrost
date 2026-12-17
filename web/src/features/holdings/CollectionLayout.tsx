@@ -5,6 +5,7 @@ import "./collection.css";
 
 export const collectionTabs = [
   { page: "holdings", label: "持仓明细" },
+  { page: "prices", label: "价格明细" },
   { page: "positions", label: "合约仓位" },
   { page: "replay", label: "交易重放" },
 ] as const;

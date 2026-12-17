@@ -1,0 +1,184 @@
+package current
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"bifrost/db/migrations"
+	"bifrost/internal/auth"
+	"bifrost/internal/collection"
+	"bifrost/internal/priceobservations"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+)
+
+func TestProtectedCollectionPriceDetails(t *testing.T) {
+	ctx := t.Context()
+	url := os.Getenv("BIFROST_PRICE_DETAILS_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires dedicated isolated PostgreSQL for price details")
+	}
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://bifrost.test"
+	const password = "synthetic-price-details-password"
+	authentication, err := auth.New(pool, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.SetAdmin(ctx, pool, "price-details", password, false); err != nil {
+		t.Fatal(err)
+	}
+	login := httptest.NewRequest(http.MethodPost, origin+"/api/v1/auth/login",
+		strings.NewReader(`{"username":"price-details","password":"`+password+`"}`))
+	login.Header.Set("Origin", origin)
+	signedIn := httptest.NewRecorder()
+	authentication.Handler().ServeHTTP(signedIn, login)
+	if signedIn.Code != http.StatusNoContent {
+		t.Fatalf("login: HTTP %d %s", signedIn.Code, signedIn.Body)
+	}
+	app := authentication.Require(NewService(ctx, pool, nil).Handler())
+	get := func(query string, signed bool, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/sync/progress"+query, nil)
+		if signed {
+			for _, cookie := range signedIn.Result().Cookies() {
+				r.AddCookie(cookie)
+			}
+		}
+		app.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET %s: HTTP %d %s", query, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+
+	const details = "?includePriceDetails=true"
+	get(details, false, http.StatusUnauthorized)
+	if body := get(details, true, http.StatusOK); !strings.Contains(body, `"details":[]`) || !strings.Contains(body, `"targetAt":null`) {
+		t.Fatalf("empty round: %s", body)
+	}
+	get("?includePriceDetails=true&includePriceDetails=false", true, http.StatusBadRequest)
+	target := time.Date(2199, 12, 1, 8, 0, 0, 0, time.UTC)
+	previous := target.Add(-15 * time.Minute)
+	oldMarket := previous.Add(-time.Minute)
+	collected := previous.Add(time.Second)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, table := range []string{"collection_price_tasks", "price_observations", "price_observation_failures"} {
+			if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost."+table+" WHERE target_at IN ($1,$2)", target, previous); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	exec(`INSERT INTO bifrost.collection_price_tasks
+		(target_at,instrument,started_at,state,reason,diagnostic_retry_count,diagnostic_retry_reason,okx_fallback_state)
+		VALUES ($1,'legacy:us_equity:MU',$1,'succeeded',NULL,NULL,NULL,NULL),
+			($2,'legacy:us_equity:MU',$2,'failed','credential=synthetic-unsafe',2,'timeout',NULL),
+			($2,'crypto:BTC',$2,'failed','no_eligible_market_quote',NULL,NULL,'succeeded'),
+			($2,'crypto:SOL',$2,'running',NULL,NULL,NULL,NULL)`, previous, target)
+	write := func(obs priceobservations.Observation) {
+		t.Helper()
+		if ok, err := priceobservations.NewStore(pool).Write(ctx, obs); !ok || err != nil {
+			t.Fatalf("write synthetic observation: %v %v", ok, err)
+		}
+	}
+	stock := priceobservations.Key{Instrument: "legacy:us_equity:MU", Scope: priceobservations.Shared}
+	quote := collection.Quote{Price: decimal.RequireFromString("103.000000001"), Source: "合成长桥盘后", Path: "MU/USD",
+		PricedAt: oldMarket, ReceivedAt: collected, TradingDay: "2199-11-30", ValidBefore: target.Add(time.Hour), SourceSession: "post_market"}.WithUSDBasis("us_equity")
+	write(priceobservations.Observation{Key: stock, TargetAt: previous, AttemptedAt: collected, Origin: priceobservations.Live, Quote: &quote})
+	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Second), Origin: priceobservations.Live, Reason: priceobservations.SourceFailed})
+	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Hour), Origin: priceobservations.Backfill, Quote: &quote})
+	btc := priceobservations.Key{Instrument: "crypto:BTC", Scope: priceobservations.OKXFallback}
+	spot := collection.Quote{Source: "合成 OKX", Path: "BTC/USDT × USDT/USD", Basis: &collection.PriceBasis{
+		Market: "okx_spot", Currency: "USDT", Price: decimal.RequireFromString("100.000000001"), PricedAt: target, ReceivedAt: target,
+		FX: &collection.FXBasis{Currency: "USDT", Rate: decimal.RequireFromString("1.02"), Source: "fixture", Market: "binance_spot", PricedAt: target, ReceivedAt: target},
+	}}
+	write(priceobservations.Observation{Key: btc, TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Quote: &spot})
+
+	type price struct {
+		PriceUSD              string
+		Source                string
+		SourceSession         *string
+		MarketAt, CollectedAt time.Time
+	}
+	type detail struct {
+		Instrument, Scope, Status, Reason string
+		Price, PreviousSuccess            *price
+		CollectedAt                       *time.Time
+		RetryCount                        *int
+		RetryReason                       string
+	}
+	read := func(query string) (time.Time, []detail) {
+		t.Helper()
+		body := get(query, true, http.StatusOK)
+		var result struct {
+			Prices struct {
+				TargetAt                          time.Time
+				Total, Failed, Succeeded, Running int
+				Details                           []detail
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatal(err)
+		}
+		p := result.Prices
+		if !p.TargetAt.Equal(target) || p.Total != 4 || p.Failed != 2 || p.Succeeded != 1 || p.Running != 1 ||
+			len(p.Details) != p.Total || strings.Contains(body, "synthetic-unsafe") {
+			t.Fatalf("round details: %s", body)
+		}
+		return p.TargetAt, p.Details
+	}
+	for _, query := range []string{details, details + "&accountIds=" + uuid()} {
+		_, rows := read(query)
+		btcShared, btcOKX, sol, mu := rows[0], rows[1], rows[2], rows[3]
+		if btcShared.Instrument != "crypto:BTC" || btcShared.Scope != "shared" || btcShared.Status != "failed" ||
+			btcShared.Price != nil || btcShared.PreviousSuccess != nil || btcShared.CollectedAt != nil {
+			t.Fatalf("never successful: %+v", btcShared)
+		}
+		if btcOKX.Scope != "okx_usdt_fallback" || btcOKX.Status != "succeeded" || btcOKX.Price == nil ||
+			btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.PreviousSuccess != nil {
+			t.Fatalf("OKX live price: %+v", btcOKX)
+		}
+		if sol.Status != "running" || sol.Price != nil || sol.RetryCount != nil {
+			t.Fatalf("running without acquired price: %+v", sol)
+		}
+		p := mu.PreviousSuccess
+		if mu.Instrument != stock.Instrument || mu.Status != "failed" || mu.Price != nil ||
+			mu.Reason != "price_source_failed" || mu.RetryCount == nil || *mu.RetryCount != 2 || mu.RetryReason != "timeout" ||
+			mu.CollectedAt == nil || !mu.CollectedAt.Equal(target.Add(time.Second)) ||
+			p == nil || p.PriceUSD != "103.000000001" || p.Source != "合成长桥盘后" ||
+			p.SourceSession == nil || *p.SourceSession != "post_market" || !p.MarketAt.Equal(oldMarket) || !p.CollectedAt.Equal(collected) {
+			t.Fatalf("failure with prior successful price: %+v (previous %+v)", mu, p)
+		}
+	}
+	if body := get("", true, http.StatusOK); strings.Contains(body, `"details"`) {
+		t.Fatalf("unsolicited price details: %s", body)
+	}
+	closedPool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPool.Close()
+	app = authentication.Require(NewService(ctx, closedPool, nil).Handler())
+	get(details, true, http.StatusServiceUnavailable)
+}
