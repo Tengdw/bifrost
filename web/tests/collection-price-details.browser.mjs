@@ -90,7 +90,8 @@ try {
           instrument,
           targetAt,
           status: "failed",
-          reason: "price_source_timeout",
+          reason: "equity_session_no_trades",
+          retryReason: "timeout",
           retryCount: 2,
           collectedAt: "2026-11-16T06:30:01Z",
         },
@@ -284,7 +285,10 @@ try {
   await history.getByText("已重试 2 次").waitFor();
   const records = history.getByRole("listitem");
   assert.equal(await records.count(), 3);
-  await records.nth(0).getByText("行情请求超时").waitFor();
+  await records
+    .nth(0)
+    .getByText("本时段尚无成交", { exact: true })
+    .waitFor({ timeout: 5000 });
   await records.nth(1).getByText("103.000000001", { exact: true }).waitFor();
   await records.nth(2).getByText("103.000000001", { exact: true }).waitFor();
   assert.deepEqual(

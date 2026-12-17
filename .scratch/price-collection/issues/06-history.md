@@ -52,3 +52,9 @@ npm --prefix web run test:browser:shell
 npm --prefix ui-preview run test:browser
 "$PG_BIN/pg_ctl" -D "$test_dir/data" -m fast -w stop
 ```
+
+### 合并复验
+
+合并 `codex/price-collection` 的 `d5f617cc729936c8465de91ff9c22e66ca36d507` 后，保留系统规格中的持仓状态与价格历史约定。以合并提交 `1866c4584acf7d0c3b7190bbd69647741c33a20e` 在另一个新建的隔离实例中复跑 Go 全量竞态测试，全部通过。
+
+合并后的浏览器用例先复现无成交原因显示为通用异常。补齐无成交、权限不足与时段不可核实的文案后，以上前端和 OpenAPI 检查全部通过。同期加入的持仓快照回归 `node web/tests/holding-snapshots.browser.mjs` 也通过。浏览器通过 `CHROME_BIN` 使用本地缓存的 Chrome for Testing。
