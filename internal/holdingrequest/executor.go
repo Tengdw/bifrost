@@ -1,0 +1,153 @@
+package holdingrequest
+
+import (
+	"container/list"
+	"context"
+	"sync"
+	"time"
+)
+
+type Priority uint8
+
+const (
+	Normal Priority = iota
+	Recent
+	Historical
+)
+
+type Timeouts struct {
+	Request, Wallet, Price, Round, Backfill time.Duration
+}
+
+func DefaultTimeouts() Timeouts {
+	return Timeouts{
+		Request: defaultRequestTimeout, Wallet: 90 * time.Second, Price: time.Minute,
+		Round: 2 * time.Minute, Backfill: 5 * time.Minute,
+	}
+}
+
+type Executor struct {
+	Timeouts Timeouts
+	gate     *Gate
+	requests *capacity
+	database *capacity
+}
+
+// NewExecutor shares admission across the workspace. One slot in each resource
+// is reserved for normal collection. A single-connection pool is foreground-only.
+func NewExecutor(timeouts Timeouts, gate *Gate, requests, database int) *Executor {
+	if gate == nil {
+		gate = NewGate(nil)
+	}
+	return &Executor{
+		Timeouts: timeouts,
+		gate:     gate,
+		requests: &capacity{limit: max(requests, 1)},
+		database: &capacity{limit: max(database, 1)},
+	}
+}
+
+type requestContext struct {
+	executor *Executor
+	priority Priority
+}
+type executorKey struct{}
+
+// Requests establishes the budget for one sequential wallet or quote collector.
+func (e *Executor) Requests(ctx context.Context, priority Priority, publish func(Progress)) (context.Context, *Wallet) {
+	ctx = context.WithValue(ctx, executorKey{}, requestContext{e, priority})
+	return withWallet(ctx, e.gate, e.Timeouts.Request, priority, func(ctx context.Context) (func(), error) {
+		return e.requests.acquire(ctx, priority)
+	}, publish)
+}
+
+// ForkRequests creates a separate retry budget for a parallel reader.
+func ForkRequests(ctx context.Context) context.Context {
+	if binding, ok := ctx.Value(executorKey{}).(requestContext); ok {
+		ctx, _ = binding.executor.Requests(ctx, binding.priority, nil)
+	}
+	return ctx
+}
+
+// WithRequest bounds a collector which has no managed HTTP adapter.
+func (e *Executor) WithRequest(ctx context.Context, priority Priority, work func(context.Context) error) error {
+	release, err := e.requests.acquire(ctx, priority)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return Run(ctx, work)
+}
+
+func (e *Executor) WithDatabase(ctx context.Context, priority Priority, work func(context.Context) error) error {
+	release, err := e.database.acquire(ctx, priority)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// pgx operations take ctx directly. A successfully committed transaction
+	// must retain its success even if the context expires just after commit.
+	return protect(ctx, work)
+}
+
+type capacity struct {
+	mu               sync.Mutex
+	limit, used, low int
+	queues           [3]list.List
+}
+
+func (c *capacity) acquire(ctx context.Context, priority Priority) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if priority > Historical || priority != Normal && c.limit == 1 {
+		return nil, &Failure{Code: CapacityUnavailable}
+	}
+	c.mu.Lock()
+	ready := make(chan struct{})
+	request := c.queues[priority].PushBack(ready)
+	c.dispatch()
+	c.mu.Unlock()
+	release := func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.release(priority)
+	}
+	select {
+	case <-ready:
+		return release, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		select {
+		case <-ready:
+			c.release(priority)
+		default:
+			c.queues[priority].Remove(request)
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (c *capacity) release(priority Priority) {
+	c.used--
+	if priority != Normal {
+		c.low--
+	}
+	c.dispatch()
+}
+
+func (c *capacity) dispatch() {
+	for priority := Normal; priority <= Historical; priority++ {
+		for queue := &c.queues[priority]; c.used < c.limit && queue.Len() != 0; {
+			if priority != Normal {
+				if c.low >= c.limit-1 {
+					return
+				}
+				c.low++
+			}
+			c.used++
+			close(queue.Remove(queue.Front()).(chan struct{}))
+		}
+	}
+}

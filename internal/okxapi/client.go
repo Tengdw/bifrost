@@ -107,6 +107,14 @@ func (c *Client) Get(ctx context.Context, credentials Credentials, path string, 
 				return c.acquireBillsHistorySlot(ctx, keys, true)
 			}
 		}
+		account := credentials.AccountID
+		if account == "" {
+			account = fmt.Sprintf("%x", keys[0].keyHash)
+		}
+		ctx = holdingrequest.WithEndpoint(ctx, path, account)
+		ctx = holdingrequest.WithQuotas(ctx, holdingrequest.Quota{
+			Key: "uid:" + path + ":" + account, Window: 2 * time.Second, Limit: 10, Reserved: 4, Cost: 1,
+		})
 		scope := holdingrequest.OKXScope(strings.TrimPrefix(domain, "https://"))
 		cooldown := func() time.Time { return c.cooldownUntil(keys) }
 		return holdingrequest.DoWithCooldown(ctx, scope, cooldown, prepare, func(ctx context.Context) error {
@@ -143,7 +151,7 @@ func (c *Client) get(ctx context.Context, credentials Credentials, domain, path 
 	req.Header.Set("OK-ACCESS-PASSPHRASE", credentials.Passphrase)
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := c.http.Do(req)
+	resp, err := holdingrequest.HTTPClient(ctx, c.http).Do(req)
 	if err != nil {
 		if managed {
 			return holdingrequest.TransportFailure(err)

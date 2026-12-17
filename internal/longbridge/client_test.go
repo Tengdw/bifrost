@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+
+	"bifrost/internal/holdingrequest"
 	"time"
 )
 
@@ -170,4 +173,43 @@ func clientWithHTTP(t *testing.T, respond func(*http.Request) (int, string)) *Cl
 	})}
 	t.Cleanup(client.Close)
 	return client
+}
+
+func TestManagedQuoteDoesNotUseSDKRateLimitRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+			calls++
+			return http.StatusOK, `{"code":459101,"message":"synthetic throttle"}`
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		executor := holdingrequest.NewExecutor(holdingrequest.DefaultTimeouts(), nil, 4, 4)
+		ctx, _ = executor.Requests(ctx, holdingrequest.Normal, nil)
+		_, err := client.DailyClose(ctx, "MU.US", parseClientTime(t, "2026-11-27T05:00:00Z"))
+		if holdingrequest.Classified(err).Code != holdingrequest.RateLimited || calls != 1 {
+			t.Fatalf("managed rate limit: calls=%d err=%v", calls, err)
+		}
+	})
+}
+
+func TestManagedQuoteUsesConfiguredRequestTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+			deadline, _ := req.Context().Deadline()
+			if remaining := deadline.Sub(time.Now()); remaining != 20*time.Second {
+				t.Errorf("quote request deadline = %v", remaining)
+			}
+			return http.StatusOK, `{"code":0,"data":{"symbol":"MU.US","candlesticks":[{"timestamp":"1795755600","close":"200"}]}}`
+		})
+		client.config.Client.Timeout = 15 * time.Second
+		budgets := holdingrequest.DefaultTimeouts()
+		budgets.Request = 20 * time.Second
+		executor := holdingrequest.NewExecutor(budgets, nil, 4, 4)
+		ctx, _ := executor.Requests(t.Context(), holdingrequest.Normal, nil)
+		price, err := client.DailyClose(ctx, "MU.US", parseClientTime(t, "2026-11-27T05:00:00Z"))
+		if err != nil || price.String() != "200" {
+			t.Fatalf("price=%s err=%v", price, err)
+		}
+	})
 }

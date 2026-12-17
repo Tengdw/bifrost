@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	"github.com/shopspring/decimal"
 )
 
@@ -37,24 +39,32 @@ func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook 
 	public.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	if !holdingrequest.Active(ctx) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 
 	var symbols struct{ Symbols []spotSymbol }
 	var tickers []bookTicker
 	var bookAt, bookReceivedAt time.Time
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, err := getPublicPriceData(ctx, &public, binanceMarket+"/api/v3/exchangeInfo?permissions=SPOT&showPermissionSets=false&symbolStatus=TRADING", &symbols)
+		err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) error {
+			_, err := getPublicPriceData(ctx, &public, binanceMarket+"/api/v3/exchangeInfo?permissions=SPOT&showPermissionSets=false&symbolStatus=TRADING", &symbols)
+			return err
+		})
 		if err != nil {
 			symbols.Symbols = nil
 			slog.WarnContext(ctx, "Binance spot symbols unavailable", "error", err)
 		}
 	})
 	wg.Go(func() {
-		var err error
-		bookAt, err = loadOrderBook(ctx, &public, &tickers)
-		bookReceivedAt = time.Now().UTC()
+		err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) (err error) {
+			bookAt, err = loadOrderBook(ctx, &public, &tickers)
+			bookReceivedAt = time.Now().UTC()
+			return err
+		})
 		if err != nil {
 			tickers = nil
 			slog.WarnContext(ctx, "Binance spot order book unavailable", "error", err)
@@ -148,22 +158,53 @@ func positiveQuantity(raw string) bool {
 	return err == nil && value.IsPositive()
 }
 
+func binanceMarketRequest(ctx context.Context, path string) context.Context {
+	key, cost := "spot-ip", 20
+	switch {
+	case path == "/api/v3/ticker/bookTicker":
+		cost = 50
+	case path == "/api/v3/time":
+		cost = 2
+	case strings.HasPrefix(path, "/fapi/"):
+		key, cost = "futures-ip", 20
+	}
+	ctx = holdingrequest.WithEndpoint(ctx, path, "")
+	return holdingrequest.WithQuotas(ctx, holdingrequest.Quota{Key: key, Window: time.Minute, Limit: 1200, Reserved: 400, Cost: cost})
+}
+
 func getPublicPriceData(ctx context.Context, client *http.Client, endpoint string, out any) (http.Header, error) {
+	path, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, errors.New("invalid public price endpoint")
+	}
+	ctx = binanceMarketRequest(ctx, path.Path)
+	var header http.Header
+	err = holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(ctx context.Context) (err error) {
+		header, err = readPublicPriceData(ctx, client, endpoint, out)
+		return err
+	})
+	return header, err
+}
+
+func readPublicPriceData(ctx context.Context, client *http.Client, endpoint string, out any) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
-	res, err := client.Do(req)
+	res, err := holdingrequest.HTTPClient(ctx, client).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, holdingrequest.TransportFailure(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
+		return nil, holdingrequest.HTTPFailure(res.StatusCode, res.Header.Get("Retry-After"), time.Now())
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(out); err != nil {
-		return nil, fmt.Errorf("decode market data: %w", err)
+		if failure := holdingrequest.TransportFailure(err); failure.Code != holdingrequest.RequestFailed {
+			return nil, failure
+		}
+		return nil, holdingrequest.DecodeFailure(err)
 	}
 	return res.Header, nil
 }

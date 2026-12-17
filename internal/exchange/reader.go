@@ -88,6 +88,11 @@ func (r *Reader) calibrate(ctx context.Context, futures bool) error {
 		addr = "https://fapi.binance.com/fapi/v1/time"
 	}
 	ctx = holdingrequest.WithOperation(ctx, holdingrequest.BinanceClock, 0)
+	path := "/api/v3/time"
+	if futures {
+		path = "/fapi/v1/time"
+	}
+	ctx = binanceMarketRequest(ctx, path)
 	return holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(ctx context.Context) error {
 		return r.readClock(ctx, addr)
 	})
@@ -99,7 +104,7 @@ func (r *Reader) readClock(ctx context.Context, addr string) error {
 		return errors.New("invalid clock request")
 	}
 	before := time.Now()
-	res, err := r.HTTP.Do(req)
+	res, err := holdingrequest.HTTPClient(ctx, r.HTTP).Do(req)
 	if err != nil {
 		return holdingrequest.TransportFailure(err)
 	}
@@ -109,7 +114,7 @@ func (r *Reader) readClock(ctx context.Context, addr string) error {
 	}
 	var clock struct{ ServerTime int64 }
 	if err := readJSON(res.Body, 2048, &clock); err != nil {
-		return err
+		return holdingrequest.TransportFailure(err)
 	}
 	if clock.ServerTime <= 0 {
 		return &holdingrequest.Failure{Code: holdingrequest.InvalidResponse}
@@ -131,6 +136,17 @@ func (r *Reader) Do(ctx context.Context, method, path string, args url.Values, o
 		}
 	}
 	ctx = binanceOperation(ctx, path, args)
+	ctx = binanceMarketRequest(ctx, path)
+	if !public {
+		ctx = holdingrequest.WithPrivateEndpoint(ctx, path)
+	}
+	if strings.HasPrefix(path, "/sapi/") {
+		// SAPI 的请求也纳入进程内保守 IP 和 UID 预算；服务端退避仍优先。
+		ctx = holdingrequest.WithQuotas(ctx,
+			holdingrequest.Quota{Key: "sapi-ip", Window: time.Minute, Limit: 1200, Reserved: 400, Cost: 150},
+			holdingrequest.AccountQuota(ctx, holdingrequest.Quota{Key: "sapi-uid", Window: time.Minute, Limit: 1200, Reserved: 400, Cost: 150}),
+		)
+	}
 	return holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(ctx context.Context) error {
 		return r.read(ctx, method, path, args, out, keyOnly, public)
 	})
@@ -197,7 +213,7 @@ func (r *Reader) read(ctx context.Context, method, path string, args url.Values,
 	if !public {
 		req.Header.Set("X-MBX-APIKEY", r.Credentials.APIKey)
 	}
-	res, err := r.HTTP.Do(req)
+	res, err := holdingrequest.HTTPClient(ctx, r.HTTP).Do(req)
 	if err != nil {
 		return holdingrequest.TransportFailure(err)
 	}
