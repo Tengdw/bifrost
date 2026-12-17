@@ -176,3 +176,25 @@ git diff --check
 - `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 609 项（含子用例）和 22 个包，2 个包无测试。原样的 `TestIndependentSchedulerSharesSlotAndReusesWallets` 随全量通过，并在独立空库执行 `go test -race -count=1 -v ./internal/current -run '^TestIndependentSchedulerSharesSlotAndReusesWallets$'` 通过。两种 OKX 部分赚币场景也在定向竞态复验中通过。临时 PostgreSQL 实例已停止。
 - Web lint、格式检查、17 项单测、正式与离线生产构建、16 套正式浏览器和离线浏览器均通过。合成工作区烟测通过双账号采集、既有上次观察提示、混合 Binance / OKX 刷新、区域绑定、密钥轮换及 Passkey。
 - `go vet`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、合成 Compose 配置和 `git diff --check` 均通过。验证范围为 mock、隔离合成库和本地合成工作区。真实账户、真实库、实盘行情权限和限流、生产数据规模及部署环境未覆盖。
+
+### 2026-12-18 第六轮审查修复复验
+
+从集成分支 `349e523144c8dc0004aa6bedf0b387201e2c6439` 开始，使用专项 Testing Decisions 定义的长桥 HTTP mock、隔离 PostgreSQL 的采集和 API 回读，以及正式和离线浏览器交互。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1、Spec P1 · 快照失败阻断日终回补 | `TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence` 固定周六北京时间 23:45。快照 403、停牌、超时或标的不符时，实采和历史入口仍选周五盘后合格分钟 103 USD。受保护 API 的 `TestEquityFallbackEvidenceAfterReopen` 对照同样的快照超时，有合格逐笔时采用 103 USD，无独立证据时保留失败。 |
+| Standards P1、Spec P1 · 重启后复用同轮报价 | `TestRefreshReusesFrozenEquityAfterServiceRestart` 通过实际刷新和持仓 API 对照首次采集、同进程复用与重启后复用，均读回严格实采 206 USD 和完整覆盖。重启后同一成功轮无重复行情请求。迁移 047 增量保存新报价的截止。实际 046 表结构的合成旧记录升级后保留原价、时段及取得时间，选价截止仍为空。 |
+| Spec P1 · 恢复采用余额之后的行情 | `TestHoldingSnapshotRejectsEquityEvidenceAfterBalance` 在生效点两侧验证严格持仓及总览不采用晚于余额观察的美股价。非美股复跑盘口腿、汇率腿各自晚于余额观察，以及两腿合格的原回归。 |
+| Spec P2 · 总览当前告警 | 原批以 `partial` 写入时，同轮恢复后的两笔股票各为 26 USD，总览和首屏为 72 USD 且当前缺价告警清除。其他钱包核对原因和原批缺价展开证据保留，确认清仓后仍可核对原批价格。 |
+| Spec P2 · 实际取得时间 | `TestExtendedPriceRetainsSelectedSourceReceipt` 对照延迟历史查询，快照和逐笔的取得时间分别落在自己的请求窗口，分钟记录保留自己的取得时间。测试同时覆盖历史接口单独拒绝、超时、标的不符，两个入口仍可采用其他合格证据。 |
+| Spec P3 · 文档证据顺序 | 同步流程和资产口径同步记录快照、逐笔、分钟、常规日 K 的资格及顺序，以及来源故障隔离。 |
+
+`TestResolveLiveKeepsRegularTargetAfterClose` 对照同一常规盘目标的即时、盘中晚发、排队跨收盘及次日请求。分时与历史分钟同一结束时刻冲突时采用 103 USD 历史分钟，仅分时可用时采用分时。无合格分钟且逐笔比快照新时采用逐笔，目标后的分钟和成交均排除。原回归继续覆盖五分钟边界、半日市、周末、节假日和跨纽约午夜，字段缺失不推定当时无成交。
+
+复验沿用上节命令，初始化全新的 PostgreSQL 18.1 实例和独有 Unix socket，禁用 TCP 监听。在独立空库再单跑原样的 `TestIndependentSchedulerSharesSlotAndReusesWallets`。正式浏览器使用 `for suite in web/tests/*.browser.mjs; do node "$suite" || exit; done`，另跑离线浏览器及 `workspace-demo.sh verify-browser`。
+
+- Go 全量竞态通过 628 项（含子用例）及 22 个包，另有 2 个包无测试。原样调度用例随全量及初始空库单跑均通过。PostgreSQL 实例均已停止。
+- Web lint、格式检查、17 项 Web 单测、正式与离线构建、16 套正式浏览器、离线浏览器全部通过。合成工作区烟测通过双账号、混合 Binance / OKX、区域绑定与密钥轮换、Passkey 和三种视口。
+- `go vet`、变更 Go 文件格式、OpenAPI 3.1.0 的 251 个内部引用、合成 Compose 配置及 `git diff --check` 通过。
+- 所有验证使用合成数据和 mock。真实数据库、账户、行情权限、真实夜盘及生产规模性能未纳入本轮验收。

@@ -84,6 +84,7 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 		session, source = 3, "longbridge-overnight-1m-close"
 	}
 	bars, err := client.historyCandlesForSession(ctx, symbol+".US", window.day, "ONE_MINUTE", scope)
+	receivedAt := time.Now().UTC()
 	if err != nil {
 		return collection.Quote{}, false, err
 	}
@@ -118,7 +119,7 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 		return collection.Quote{}, false, nil
 	}
 	return collection.Quote{
-		Price: best.price, Source: source, Path: symbol + "/USD", PricedAt: best.at, ReceivedAt: time.Now().UTC(),
+		Price: best.price, Source: source, Path: symbol + "/USD", PricedAt: best.at, ReceivedAt: receivedAt,
 		ValidBefore: validBefore, TradingDay: window.day.Format(time.DateOnly), SourceSession: window.session,
 		MarketOpen: regular,
 	}, true, nil

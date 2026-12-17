@@ -235,10 +235,10 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 		}
 	}
 	window := sessionWindow{collection.EquityRegular, day.open, day.close, midnight(at)}
-	// 分时缺少目标前最后一个已结束分钟时，用同一目标核对历史分钟。
-	if history, ok := p.client.(historicalMarketData); targetAware && ok && best.at.Before(at.Truncate(time.Minute)) {
+	// 两种分钟证据均截至目标。结束时刻相同时，优先采用可按交易日复核的历史分钟。
+	if history, ok := p.client.(historicalMarketData); targetAware && ok && !at.Before(openedAt.Add(time.Minute)) {
 		q, found, historyErr := historicalMinuteQuote(ctx, history, symbol, window, at, day.close)
-		if found && q.PricedAt.After(best.at) {
+		if found && !q.PricedAt.Before(best.at) {
 			return q, true, nil
 		}
 		intradayErr = errors.Join(intradayErr, historyErr)
@@ -251,18 +251,21 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))
 		}
 		// 报价只精确到秒，同秒内无法确认成交先于快照。
+		intradayErr = errors.Join(intradayErr, err)
 		if err != nil || best.at.Add(time.Second).After(at) || !validIntradayPrice(best.price, best.at, openedAt, at) {
-			intradayErr = errors.Join(intradayErr, err)
-			ticks, ok := p.client.(extendedMarketData)
-			if !targetAware || !ok {
-				return collection.Quote{}, false, intradayErr
+			best = pricePoint{}
+		}
+		// 只有缺少合格分钟时才比较常规快照和逐笔，选择最近且已结束的一秒。
+		if targetAware && best.at.Before(at.Truncate(time.Second).Add(-time.Second)) {
+			trades, tradesErr := p.sessionTrades(ctx, symbol)
+			intradayErr = errors.Join(intradayErr, tradesErr)
+			tick := latestSessionTick(trades, window, at)
+			if tick.at.After(best.at) && validIntradayPrice(tick.price, tick.at, openedAt, at) {
+				best, source, receivedAt = tick, "longbridge-regular-trade", tick.receivedAt
 			}
-			trades, tradeErr := ticks.recentTrades(ctx, key.symbol, maxRecentTrades)
-			best = latestSessionTick(trades, window, at)
-			if tradeErr != nil || !validIntradayPrice(best.price, best.at, openedAt, at) {
-				return collection.Quote{}, false, errors.Join(intradayErr, tradeErr)
-			}
-			source, receivedAt = "longbridge-regular-trade", time.Now().UTC()
+		}
+		if best.at.IsZero() {
+			return collection.Quote{}, false, intradayErr
 		}
 	}
 	return collection.Quote{

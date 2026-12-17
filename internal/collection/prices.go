@@ -35,7 +35,7 @@ func (s EquitySession) IsExtended() bool {
 }
 
 type Quote struct {
-	// SelectedAt is the eligibility cutoff used by a target-aware live equity source.
+	// SelectedAt is the eligibility cutoff used by a target-aware equity source.
 	SelectedAt     time.Time        `json:"-"`
 	BidPrice       *decimal.Decimal `json:"bidPrice,omitempty"`
 	AskPrice       *decimal.Decimal `json:"askPrice,omitempty"`

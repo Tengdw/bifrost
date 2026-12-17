@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"bifrost/internal/applog"
+	"bifrost/internal/collection"
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
@@ -202,15 +204,7 @@ func (snap holdingSnapshots) recoveredQuote(ctx context.Context, prices priceobs
 		if err != nil {
 			return nil, err
 		}
-		if quote == nil || quote.Origin != priceobservations.Live {
-			continue
-		}
-		// 时段规则生效后的报价按目标核验，旧实采按原请求时点核验。两者均与读取时钟无关。
-		cutoff := quote.AttemptedAt
-		if quote.Quote.SourceSession != "" {
-			cutoff = quote.TargetAt
-		}
-		if key.class != "us_equity" || quote.Quote.ApplicableEquityPrice(cutoff) {
+		if quote != nil && quote.Origin == priceobservations.Live {
 			return quote, nil
 		}
 	}
@@ -277,7 +271,7 @@ func (snap holdingSnapshots) recoveryFor(run Run, provider string, item holdings
 		return nil
 	}
 	recovered := snap.recovered[holdingRecoveryKey{item.InstrumentKey(provider), provider, item.Class}]
-	if recovered != nil && item.Class != "us_equity" && !priceFitsBalanceObservation(*recovered.Quote, run.Result.ObservedAt) {
+	if recovered != nil && !priceAppliesToBalance(*recovered.Quote, item.Class, run.Result.ObservedAt) {
 		return nil
 	}
 	return recovered
@@ -312,11 +306,22 @@ func (snap holdingSnapshots) overview(batch Batch) holdings.LatestOverview {
 		run := &batch.Runs[i]
 		provider := batch.accountMetadata(run.Account).Provider
 		run.Result.Items = slices.Clone(run.Result.Items)
+		recoveredReasons, missingReasons := make(map[string]bool), make(map[string]bool)
 		for j := range run.Result.Items {
 			item := &run.Result.Items[j]
+			reason := collection.MissingPriceReason(item.Asset)
 			if recovered := snap.recoveryFor(*run, provider, *item); recovered != nil {
 				item.Price = &recovered.Quote.Price
+				recoveredReasons[reason] = true
+			} else if snap.recordedValue(*run, *item) == nil {
+				missingReasons[reason] = true
 			}
+		}
+		if len(recoveredReasons) > 0 && run.Reason != "" {
+			reasons := slices.DeleteFunc(strings.Split(run.Reason, "；"), func(reason string) bool {
+				return recoveredReasons[reason] && !missingReasons[reason]
+			})
+			run.Reason = joinReasons(reasons)
 		}
 	}
 	return batch.Overview()

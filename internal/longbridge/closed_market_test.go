@@ -164,17 +164,22 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 		tickOffset       time.Duration
 		candleAvailable  bool
 		snapshot         string
+		snapshotFailure  string
 		wantPrice        string
 	}{
-		{"live ticks and historical candles", "MU.US", 2, 0, true, "", "103"},
-		{"only verified ticks", "MU.US", 2, 0, false, "", "103"},
-		{"only verified snapshot", "MU.US", 0, -4 * time.Hour, false, "103", "103"},
-		{"tick newer than snapshot", "MU.US", 2, 0, false, "101", "103"},
-		{"minute newer than snapshot and ticks", "MU.US", 2, -5 * time.Minute, true, "101", "103"},
-		{"future tick cannot displace historical evidence", "MU.US", 2, 24 * time.Hour, true, "", "103"},
-		{"wrong session cannot displace historical evidence", "MU.US", 1, 0, true, "", "103"},
-		{"wrong symbol cannot displace historical evidence", "OTHER.US", 2, 0, true, "", "103"},
-		{"regular close only after checking extension", "MU.US", 0, -4 * time.Hour, false, "", "100"},
+		{"live ticks and historical candles", "MU.US", 2, 0, true, "", "", "103"},
+		{"only verified ticks", "MU.US", 2, 0, false, "", "", "103"},
+		{"only verified snapshot", "MU.US", 0, -4 * time.Hour, false, "103", "", "103"},
+		{"tick newer than snapshot", "MU.US", 2, 0, false, "101", "", "103"},
+		{"minute newer than snapshot and ticks", "MU.US", 2, -5 * time.Minute, true, "101", "", "103"},
+		{"future tick cannot displace historical evidence", "MU.US", 2, 24 * time.Hour, true, "", "", "103"},
+		{"wrong session cannot displace historical evidence", "MU.US", 1, 0, true, "", "", "103"},
+		{"wrong symbol cannot displace historical evidence", "OTHER.US", 2, 0, true, "", "", "103"},
+		{"denied snapshot uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "denied", "103"},
+		{"halted snapshot uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "halted", "103"},
+		{"timed-out snapshot uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "timeout", "103"},
+		{"wrong snapshot symbol uses historical minute", "MU.US", 0, -4 * time.Hour, true, "", "wrong symbol", "103"},
+		{"regular close only after checking extension", "MU.US", 0, -4 * time.Hour, false, "", "", "100"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
@@ -185,6 +190,16 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 				case "/quote/static-info":
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/quotes":
+					switch tt.snapshotFailure {
+					case "denied":
+						return http.StatusForbidden, "{}"
+					case "halted":
+						return http.StatusOK, `{"code":0,"data":{"secu_quote":[{"symbol":"MU.US","trade_status":1}]}}`
+					case "timeout":
+						return http.StatusGatewayTimeout, "{}"
+					case "wrong symbol":
+						return http.StatusOK, `{"code":0,"data":{"secu_quote":[{"symbol":"OTHER.US","trade_status":0}]}}`
+					}
 					body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
 					if tt.snapshot != "" {
 						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":%q,"timestamp":"%d","volume":"1"}}]}`, tt.snapshot, trade.Add(-time.Minute).Unix())
