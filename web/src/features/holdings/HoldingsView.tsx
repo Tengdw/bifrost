@@ -1,3 +1,4 @@
+import { displayTime } from "../../shared/displayTime";
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
 import { distributionColors } from "../../shared/ui/chartColors";
@@ -214,9 +215,44 @@ interface HoldingRow {
   wallet: string;
   quantity: string;
   value: string;
-  status: string;
-  priced: boolean;
+  quantityState: string;
+  priceState: string;
   evidence?: ReactNode;
+}
+
+export function snapshotStateLabel(state: string) {
+  switch (state) {
+    case "succeeded":
+      return "已采集";
+    case "failed":
+      return "失败";
+    case "running":
+      return "进行中";
+    case "partial":
+      return "待核对";
+    case "interrupted":
+      return "中断";
+    case "not_collected":
+      return "未采集";
+    case "not_required":
+      return "无需报价";
+    default:
+      return "—";
+  }
+}
+
+function HoldingSnapshotChip({ state }: { state: string }) {
+  const tone =
+    state === "succeeded"
+      ? "good"
+      : state === "failed" || state === "interrupted"
+        ? "bad"
+        : state === "partial" || state === "running"
+          ? "info"
+          : "neutral";
+  return (
+    <CollectionChip tone={tone}>{snapshotStateLabel(state)}</CollectionChip>
+  );
 }
 
 export function HoldingsTable({
@@ -224,24 +260,45 @@ export function HoldingsTable({
   empty,
   filters,
   sorted,
+  notices,
+  targetAt,
 }: {
   rows: HoldingRow[];
   empty: string;
   filters?: ReactNode;
   sorted?: boolean;
+  notices?: ReactNode;
+  targetAt?: string | null;
 }) {
   return (
     <Panel className="collection-table-panel">
       <div className="collection-padded between collection-table-heading">
-        <h2>同批持仓明细</h2>
+        <div>
+          <h2>同批持仓明细</h2>
+          {targetAt && (
+            <p className="muted">
+              目标时点 <time dateTime={targetAt}>{displayTime(targetAt)}</time>
+            </p>
+          )}
+        </div>
         <div className="row">
           {filters}
           <span className="muted">共 {rows.length} 项</span>
         </div>
       </div>
+      {notices && (
+        <div className="collection-table-note collection-padded">{notices}</div>
+      )}
       <CollectionTable
         title="同批持仓明细"
-        columns={["标的", "所属钱包", "数量", "估值（USD）", "状态 / 原因"]}
+        columns={[
+          "标的",
+          "所属钱包",
+          "数量",
+          "估值（USD）",
+          "数量快照",
+          "价格快照",
+        ]}
         numeric={[2, 3]}
         sorted={sorted ? { column: 3, order: "descending" } : undefined}
         empty={empty}
@@ -285,14 +342,15 @@ function HoldingTableRow({ row }: { row: HoldingRow }) {
           <strong>{row.value}</strong>
         </td>
         <td>
-          <CollectionChip tone={row.priced ? "good" : "bad"}>
-            {row.status}
-          </CollectionChip>
+          <HoldingSnapshotChip state={row.quantityState} />
+        </td>
+        <td>
+          <HoldingSnapshotChip state={row.priceState} />
         </td>
       </tr>
       {expanded && (
         <tr className="collection-evidence-row">
-          <td colSpan={5} id={evidenceId}>
+          <td colSpan={6} id={evidenceId}>
             {row.evidence}
           </td>
         </tr>

@@ -608,6 +608,10 @@ paths:
         in: query
         description: 从最新总览打开明细时传回该总览的批次 ID；所有分页固定在同批，不回退到较早的有效观察。
         schema: {type: string, format: uuid}
+      - name: snapshotStatus
+        in: query
+        description: 请求持仓数量与价格的同轮状态、估值实际使用的来源以及无持仓行的钱包状态。启用时可追加有历史数量依据的沿用持仓，其严格实采数量、金额和观察时间为 null。
+        schema: {type: boolean, enum: [true]}
       - name: asOf
         in: query
         required: false
@@ -1153,11 +1157,11 @@ components:
         state:
           type: string
           enum: [observed, carried, unverified_distribution, backfilled, unknown, not_required]
-          description: unverified_distribution 表示可划转余额的跨钱包归属待核实，适用于币安单资产模式的分币种保证金权益与 OKX 分币种交易净权益，也包括可能划入此前为空且本轮未确认的钱包。无同币种划转风险时采用各钱包最近完整实采。币安多资产模式的汇总美元权益与资金钱包直接美股独立采用各自钱包最近完整实采。仍有效的休市收盘价显示 observed，历史回补的收盘价显示 backfilled，均不触发价格过期告警。较早目标轮的收盘观察仍保留原时间且不计为本轮严格实采。
+          description: unverified_distribution 表示可划转余额的跨钱包归属待核实，适用于币安单资产模式的分币种保证金权益与 OKX 分币种交易净权益，也包括可能划入此前为空且本轮未确认的钱包。无同币种划转风险时采用各钱包最近完整实采。币安多资产模式的汇总美元权益与资金钱包直接美股独立采用各自钱包最近完整实采。有效的休市或无成交回退报价无过期告警。新轮的行情失败时，仍可用的历史回退价格显示 carried 并附失败原因。较早目标轮的观察保留原时间，不计为本轮严格实采。历史回补价格显示 backfilled。
         sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
         targetAt: {type: [string, 'null'], format: date-time}
         observationId: {type: string, format: uuid}
-        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。长桥成功返回空日 K 时使用 no_eligible_equity_quote。}
+        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。权限拒绝使用 price_source_permission_denied，时段证据不可核实使用 equity_session_unverified，确认时段无成交且无合格回退报价时使用 equity_session_no_trades。长桥成功返回空日 K 时使用 no_eligible_equity_quote。}
         failureReason:
           type: string
           description: 最近钱包采集失败的首个分类。
@@ -1179,6 +1183,10 @@ components:
           type: string
           enum: [regular, pre_market, post_market, overnight]
           description: 美股行情所属时段。旧记录和无时段证据的来源省略此字段。
+        equityFallback:
+          type: string
+          enum: [market_closed, session_no_trades]
+          description: 美股使用此前已核验行情的依据。原成交或收盘时间仍由 marketAt 表示。字段随沿用的原报价保留，当前轮失败另见 reason。
         verifiedClose: {type: boolean}
         quoteCurrency: {type: string}
         referencePrice: {$ref: '#/components/schemas/Decimal'}
@@ -1772,6 +1780,25 @@ components:
           description: 月内有每日资产变化值的天数；即使月度合计因有效日范围不一致而为空，该计数仍保留。
         coverage:
           "$ref": "#/components/schemas/Coverage"
+    HoldingSnapshotStatus:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [succeeded, partial, failed, interrupted, running, skipped, not_collected, not_required, unknown]
+          description: 本批数量或同目标时点所用报价口径的采集状态。无需独立报价时为 not_required。
+        observedAt: {type: string, format: date-time}
+        quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}
+        reason: {type: string, description: 已识别的脱敏原因代码。}
+    HoldingWalletSnapshotStatus:
+      allOf:
+      - $ref: '#/components/schemas/HoldingSnapshotStatus'
+      - type: object
+        required: [accountId, wallet]
+        properties:
+          accountId: {type: string, format: uuid}
+          wallet: {$ref: '#/components/schemas/Wallet'}
     Holding:
       type: object
       required:
@@ -1812,12 +1839,20 @@ components:
           type: [string, 'null']
           description: 已核验的直接美股返回标的代码，如 MU；asset 保留 EQ_MU，其余持仓此字段为 null。
         quantity:
-          "$ref": "#/components/schemas/Decimal"
+          "$ref": "#/components/schemas/NullableDecimal"
+          description: 本批观察的原币数量。仅有沿用依据时为空。真实零使用十进制字符串 "0"。
         valueUsd:
           "$ref": "#/components/schemas/NullableDecimal"
         observedAt:
-          type: string
+          type: [string, 'null']
           format: date-time
+        quantitySnapshot:
+          $ref: '#/components/schemas/HoldingSnapshotStatus'
+        priceSnapshot:
+          $ref: '#/components/schemas/HoldingSnapshotStatus'
+        valuation:
+          $ref: '#/components/schemas/ValuedHolding'
+          description: 按目标时点由 Go 选用的实际估值来源及金额，可含沿用或回补。数量或价格不可用时对应金额留空。
         price:
           type: object
           description: 同批冻结的 USD 报价；无合格报价时不返回。
@@ -1832,6 +1867,10 @@ components:
               type: string
               enum: [regular, pre_market, post_market, overnight]
               description: 美股行情所属时段。旧记录和无时段证据的来源省略此字段。
+            equityFallback:
+              type: string
+              enum: [market_closed, session_no_trades]
+              description: 美股使用此前已核验行情的依据。pricedAt 仍为原成交或收盘时间。
             verifiedClose: {type: boolean}
             bidPrice: {"$ref": "#/components/schemas/NullableDecimal"}
             askPrice: {"$ref": "#/components/schemas/NullableDecimal"}
@@ -2303,6 +2342,14 @@ components:
       - items
       - nextCursor
       properties:
+        targetAt:
+          type: [string, 'null']
+          format: date-time
+          description: snapshotStatus=true 时返回持仓对应的采集目标时点。无可核对目标的旧批次留空。
+        quantitySnapshots:
+          type: array
+          description: snapshotStatus=true 时返回所选账号和钱包的本批数量状态，包含无持仓行的钱包。
+          items: {$ref: '#/components/schemas/HoldingWalletSnapshotStatus'}
         staleWallets:
           type: array
           items: {"$ref": "#/components/schemas/StaleWallet"}

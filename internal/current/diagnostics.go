@@ -304,6 +304,7 @@ func priceDiagnosticReason(reason string) string {
 	switch priceobservations.Reason(reason) {
 	case "", priceobservations.LegacyMissingUSD, priceobservations.MissingQuote, priceobservations.MissingFX,
 		priceobservations.MissingEquity, priceobservations.SourceFailed, priceobservations.TimedOut,
+		priceobservations.PermissionDenied, priceobservations.EquitySessionUnverified, priceobservations.EquitySessionNoTrades,
 		"price_write_failed", "service_restarted", "scheduler_reconnected":
 		return reason
 	default:

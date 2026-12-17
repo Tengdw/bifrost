@@ -49,7 +49,7 @@ func TestExtendedQuoteUsesTargetForActivationAndTradeCutoff(t *testing.T) {
 			}
 			q := result[0].Quote
 			if tt.price == "" {
-				if q != nil || result[0].Reason != priceobservations.SourceFailed {
+				if q != nil || result[0].Reason != priceobservations.EquitySessionUnverified {
 					t.Fatalf("future trade must fail without falling back: %+v", result[0])
 				}
 				return
@@ -93,7 +93,8 @@ func TestExtendedQuoteUsesNewYorkSessions(t *testing.T) {
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/quotes":
 					if tt.field == "" {
-						t.Fatal("closed market queried an extended session")
+						body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+						break
 					}
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, tt.field, parseClientTime(t, tt.trade).Unix())
 				case "/quote/history-candlesticks":
@@ -161,6 +162,8 @@ func TestExtendedQuoteRejectsUnverifiedTrades(t *testing.T) {
 						point = "null"
 					}
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":%q,"trade_status":0,"over_night_quote":%s}]}`, or(tt.symbol, "MU.US"), point)
+				case "/quote/trades":
+					body = `{"symbol":"MU.US","trades":[]}`
 				default:
 					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 				}
