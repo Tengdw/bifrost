@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -98,29 +97,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		srv.SetRequestGate(requestGate)
 		srv.EnableIndependentSnapshots(equityQuotes)
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
-		srv.LoadPrices = func(ctx context.Context, includesOKX bool) *collection.PriceBook {
-			if mode == "synthetic" {
-				return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
-			}
-			if !includesOKX {
-				return exchange.LoadPrices(ctx, client)
-			}
-			fallback := make(chan map[string]collection.Quote, 1)
-			go func() {
-				var quotes map[string]collection.Quote
-				err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) (err error) {
-					quotes, err = okx.LoadUSDTQuotes(ctx, client)
-					return err
-				})
-				if err != nil {
-					quotes = nil
-					slog.WarnContext(ctx, "OKX spot fallback unavailable", "reason", holdingrequest.Classified(err).Code)
-				}
-				fallback <- quotes
-			}()
-			book := exchange.LoadPrices(ctx, client)
-			return book.WithOKXUSDT(<-fallback)
-		}
+		configurePublicPrices(srv, client, mode == "synthetic")
 		srv.AllAccounts = func(ctx context.Context) ([]string, error) {
 			list, err := a.List(ctx)
 			if err != nil {
@@ -178,4 +155,18 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		mux.Handle("/api/", srv.Handler())
 	}
 	return mux, nil
+}
+
+func configurePublicPrices(srv *current.Service, client *http.Client, synthetic bool) {
+	srv.LoadPrices = func(ctx context.Context, _ bool) *collection.PriceBook {
+		if synthetic {
+			return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
+		}
+		return exchange.LoadPrices(ctx, client)
+	}
+	if !synthetic {
+		srv.LoadOKXPrices = func(ctx context.Context) (map[string]collection.Quote, error) {
+			return okx.LoadUSDTQuotes(ctx, client)
+		}
+	}
 }

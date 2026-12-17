@@ -2,6 +2,7 @@ package current
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 const collectionInterval = 15 * time.Minute
 const scheduleLockID = 1578283632
+
+var errSlotPending = errors.New("wallet from previous slot still running")
 
 var beijing = time.FixedZone("Asia/Shanghai", 8*60*60)
 
@@ -122,7 +125,7 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) error {
 			cancel()
 			if err == nil {
 				checked = slot
-			} else if err != errPersistRefresh && s.ctx.Err() == nil {
+			} else if err != errPersistRefresh && err != errSlotPending && s.ctx.Err() == nil {
 				slog.ErrorContext(s.ctx, "schedule collection failed", "slot", slot, "reason", applog.FailureReason(err))
 			}
 		}
@@ -180,8 +183,19 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 		ids = missing
 	}
 	// 如果刚列出的账号被停用或其凭据失效，允许其它账号和钱包继续采集。
-	_, err = s.startRefresh(ctx, ids, nil, expected, boundary, scheduledRefresh, slot)
-	return err
+	tasks, err := s.startRefresh(ctx, ids, nil, expected, boundary, scheduledRefresh, slot)
+	if err != nil {
+		return err
+	}
+	if s.independent != nil {
+		for _, task := range tasks {
+			if task.TargetAt == nil || !task.TargetAt.Equal(slot) {
+				// 等上一刻钟的在途钱包结束后再确认本刻钟。
+				return errSlotPending
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) CollectBound(id string) {

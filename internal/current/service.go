@@ -32,6 +32,7 @@ type Service struct {
 	pool             *pgxpool.Pool
 	collect          CollectFunc
 	LoadPrices       func(ctx context.Context, includesOKX bool) *collection.PriceBook
+	LoadOKXPrices    func(context.Context) (map[string]collection.Quote, error)
 	ctx              context.Context
 	mu               sync.Mutex
 	running          map[string]string
@@ -270,7 +271,7 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 	}
 	var round *priceRound
 	if targetAt != nil && len(expected) > 0 {
-		round = s.priceRound(target)
+		round = s.priceRound(target, s.roundDeadline(started, boundary))
 	}
 	if len(fresh) == 0 && (round == nil || source != scheduledRefresh || len(tasks) == 0) {
 		if round != nil && source == scheduledRefresh {
@@ -296,6 +297,9 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 		}
 		if round != nil && source == scheduledRefresh {
 			for _, t := range tasks {
+				if t.TargetAt == nil || !t.TargetAt.Equal(target) {
+					continue
+				}
 				if _, err := tx.Exec(ctx, `INSERT INTO bifrost.scheduled_wallet_attempts(target_at,account_id,provider,wallet,batch_id)
 					VALUES($1,$2,$3,$4,$5) ON CONFLICT(target_at,account_id,provider,wallet) DO UPDATE SET batch_id=EXCLUDED.batch_id`,
 					target, t.Account, t.provider, t.Wallet, t.Batch); err != nil {
@@ -321,17 +325,20 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 	}
 	return tasks, nil
 }
+func (s *Service) roundDeadline(started, boundary time.Time) time.Time {
+	if !boundary.IsZero() {
+		return boundary.Add(s.execution.Timeouts.Round)
+	}
+	return started.Add(s.execution.Timeouts.Round)
+}
+
 func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source string, includesOKX bool, round *priceRound) {
 	deadline := started.Add(observationWindow)
 	if !boundary.IsZero() {
 		deadline = boundary.Add(observationWindow)
 	}
 	batchCtx := holdingrequest.WithBatch(context.WithValue(s.ctx, batchTimeKey{}, started), started)
-	executionDeadline := started.Add(s.execution.Timeouts.Round)
-	if !boundary.IsZero() {
-		executionDeadline = boundary.Add(s.execution.Timeouts.Round)
-	}
-	ctx, cancel := context.WithDeadline(batchCtx, executionDeadline)
+	ctx, cancel := context.WithDeadline(batchCtx, s.roundDeadline(started, boundary))
 	defer cancel()
 	var prices *collection.PriceBook
 	if round == nil && s.LoadPrices != nil {
