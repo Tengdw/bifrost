@@ -15,6 +15,7 @@ import (
 	"bifrost/internal/collection"
 	"bifrost/internal/exchange"
 	"bifrost/internal/holdingrequest"
+	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
 
@@ -517,5 +518,128 @@ func TestClosingBackfillUsesCachedFXWhileSharedScopeCoolsDown(t *testing.T) {
 	}
 	if status := svc.ClosingPriceBackfillStatus(); status.Filled != 1 || status.Pending != 1 {
 		t.Fatalf("shared holding should remain pending: %+v", status)
+	}
+}
+
+type equityClosingFixture struct {
+	closingPriceFixture
+	effective time.Time
+}
+
+func (f equityClosingFixture) ExtendedTradesAt(target time.Time) bool {
+	return !target.Before(f.effective)
+}
+
+func TestEquityClosingBackfillUpdatesAllHistoryViewsAcrossActivation(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	target := time.Date(2010, 5, 9, 23, 45, 0, 0, beijing)
+	before := target.AddDate(0, 0, -1)
+	now := dayStart(target).AddDate(0, 0, 1)
+	svc.now = func() time.Time { return now }
+
+	account := historyAccount(t, pool, before)
+	batch := uuid()
+	if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.current_batches(id,requested_at,target_at,accounts,expected_scopes)
+		VALUES($1,$2,$2,to_jsonb(ARRAY[$3::text]),
+		jsonb_build_object($3::text,'{"provider":"binance","scopes":["funding"]}'::jsonb))`, batch, before, account); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state)
+		VALUES($1,$2,'funding','running')`, batch, account); err != nil {
+		t.Fatal(err)
+	}
+	scope := quantity.Scope{AccountID: account, Provider: "binance", Wallet: "funding"}
+	store := priceobservations.NewStore(pool)
+	key := priceobservations.Key{Instrument: "instrument:" + account, Scope: priceobservations.Shared}
+	for _, at := range []time.Time{before, target} {
+		if err := quantity.NewStore(pool).Record(t.Context(), scope, quantity.Observation{
+			Attempt: quantity.Attempt{ID: uuid(), TargetAt: at, ObservedAt: &at, FinishedAt: &at, State: quantity.Complete},
+			Holdings: []quantity.Holding{{Identity: quantity.Identity{Key: "EQ_MU", Asset: "EQ_MU", InstrumentID: account},
+				Quantity: decimal.NewFromInt(2), Class: "us_equity"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The last legacy close remains eligible to carry but cannot settle the
+	// first day's extended-hours valuation before historical evidence is checked.
+	oldQuote := collection.Quote{Price: decimal.NewFromInt(100), Source: "longbridge-daily-close", Path: "MU/USD",
+		PricedAt: time.Date(2010, 5, 8, 4, 0, 0, 0, beijing), ReceivedAt: before, ValidBefore: target.Add(24 * time.Hour),
+		TradingDay: "2010-05-07", VerifiedClose: true}.WithUSDBasis("us_equity")
+	if _, err := store.Write(t.Context(), priceobservations.Observation{
+		Key: key, TargetAt: before, AttemptedAt: before, Origin: priceobservations.Live, Quote: &oldQuote,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	item := holdings.Item{Key: "EQ_MU", Asset: "EQ_MU", Class: "us_equity", InstrumentID: account,
+		Quantity: decimal.NewFromInt(2), Price: &oldQuote.Price}
+	if err := svc.saveResult(t.Context(), Task{Batch: batch, Account: account, Wallet: "funding"}, "succeeded", "", collection.Result{
+		ObservedAt: before, Complete: true, Items: []holdings.Item{item}, Quotes: map[string]collection.Quote{item.Key: oldQuote},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	repaired := collection.Quote{Price: decimal.RequireFromString("103.125"), Source: "longbridge-post-market-1m-close",
+		Path: "MU/USD", PricedAt: time.Date(2010, 5, 8, 8, 0, 0, 0, beijing), ReceivedAt: time.Now().UTC(),
+		ValidBefore: oldQuote.ValidBefore, TradingDay: "2010-05-07",
+		SourceSession: collection.EquityPostMarket, EquityFallback: collection.EquityMarketClosed}.WithUSDBasis("us_equity")
+	originalFailure := priceobservations.Observation{Key: key, TargetAt: target, AttemptedAt: target.Add(time.Second),
+		Origin: priceobservations.Live, Reason: priceobservations.TimedOut}
+	if _, err := store.Write(t.Context(), originalFailure); err != nil {
+		t.Fatal(err)
+	}
+	var checks int
+	svc.EnableClosingPriceBackfill(equityClosingFixture{effective: target,
+		closingPriceFixture: func(_ context.Context, req priceobservations.Request) ([]priceobservations.Observation, error) {
+			if req.Instrument != key.Instrument {
+				return nil, nil
+			}
+			checks++
+			if !req.TargetAt.Equal(target) || req.Asset != "MU" || req.Class != "us_equity" {
+				t.Fatalf("unexpected historical equity request: %+v", req)
+			}
+			return []priceobservations.Observation{{Key: key, TargetAt: target, Origin: priceobservations.Backfill, Quote: &repaired}}, nil
+		}})
+	point := func(at time.Time) string {
+		return "/api/v1/valuation?accountIds=" + account + "&targetAt=" + at.UTC().Format(time.RFC3339)
+	}
+	day := "/api/v1/calendar/2010-05-09?accountIds=" + account
+	oldPoint := historyRequest(t, svc, point(before))
+	assertHistoryJSON(t, oldPoint, `"priceUsd":"100"`, `"valueUsd":"200"`, `"quoteSource":"longbridge-daily-close"`)
+	latestPath := "/api/v1/holdings?batchId=" + batch + "&accountIds=" + account
+	oldActual := historyRequest(t, svc, latestPath)
+	assertHistoryJSON(t, oldActual, `"priceUsd":"100"`, `"valueUsd":"200"`, `"source":"longbridge-daily-close"`)
+	assertHistoryJSON(t, historyRequest(t, svc, day), `"closingUsd":"200"`)
+	for i := 0; i < 2; i++ {
+		if err := svc.CheckClosingPrices(t.Context(), now, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checks != 1 {
+		t.Fatalf("eligible new-policy gap should be repaired once, got %d requests", checks)
+	}
+
+	failure, err := store.LatestFailure(t.Context(), key, target)
+	if err != nil || failure == nil || !failure.AttemptedAt.Equal(originalFailure.AttemptedAt) ||
+		failure.Origin != originalFailure.Origin || failure.Reason != originalFailure.Reason {
+		t.Fatalf("original price failure changed: %+v, %v", failure, err)
+	}
+	reopened := NewService(t.Context(), pool, nil)
+	reopened.IndependentSnapshots, reopened.now = true, svc.now
+	if got := historyRequest(t, reopened, point(before)).Body.String(); got != oldPoint.Body.String() {
+		t.Fatalf("pre-activation valuation changed after restart: %s", got)
+	}
+	if got := historyRequest(t, reopened, latestPath).Body.String(); got != oldActual.Body.String() {
+		t.Fatalf("closing recovery changed the original holding: %s", got)
+	}
+	assertHistoryJSON(t, historyRequest(t, reopened, point(target)),
+		`"priceUsd":"103.125"`, `"availableTotalUsd":"206.25"`, `"strictTotalUsd":null`,
+		`"state":"backfilled"`, `"sourceSession":"post_market"`, `"marketAt":"2010-05-08T08:00:00+08:00"`,
+		`"quoteSource":"longbridge-post-market-1m-close"`)
+	for _, path := range []string{day, "/api/v1/calendar?month=2010-05&accountIds=" + account,
+		"/api/v1/performance?days=7&accountIds=" + account} {
+		assertHistoryJSON(t, historyRequest(t, reopened, path),
+			`"openingUsd":"200"`, `"closingUsd":"206.25"`, `"pnlUsd":"6.25"`, `"returnRate":"0.03125"`,
+			`"backfilledPriceSources":["longbridge-post-market-1m-close"]`)
 	}
 }

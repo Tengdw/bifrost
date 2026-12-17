@@ -40,6 +40,12 @@ func NewHistoricalPrices(client *http.Client, equity HistoricalEquitySource) *Hi
 	return &HistoricalPrices{client: &public, equity: equity}
 }
 
+// ExtendedTradesAt exposes the same target policy to the daily gap scan.
+func (p *HistoricalPrices) ExtendedTradesAt(target time.Time) bool {
+	source, ok := p.equity.(interface{ ExtendedTradesAt(time.Time) bool })
+	return ok && source.ExtendedTradesAt(target)
+}
+
 // ClosingPrices uses only historical market endpoints and reuses the live USD conversion rules.
 func (p *HistoricalPrices) ClosingPrices(ctx context.Context, r priceobservations.Request) ([]priceobservations.Observation, error) {
 	at := r.TargetAt.UTC()

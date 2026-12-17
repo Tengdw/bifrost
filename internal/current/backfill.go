@@ -204,6 +204,8 @@ func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) 
 		return nil, err
 	}
 	gaps := make(map[string]closingPriceGap)
+	policy, ok := s.backfill.source.(interface{ ExtendedTradesAt(time.Time) bool })
+	extendedEquity := ok && policy.ExtendedTradesAt(target)
 	for _, account := range result.Accounts {
 		if sample, ok := manual[date.Format(dateLayout)][account.AccountID]; ok &&
 			sameAccountScopes(valuationAccountScope(account), sample.scope) {
@@ -211,8 +213,13 @@ func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) 
 		}
 		for _, wallet := range account.Wallets {
 			for _, holding := range wallet.Holdings {
+				price := holding.PriceSource
+				// A prior legacy close can remain available across activation, but it
+				// cannot confirm the closing price under the new session policy.
+				priorLegacyClose := extendedEquity && holding.Class == "us_equity" &&
+					price.VerifiedClose && price.SourceSession == "" && price.TargetAt != nil && price.TargetAt.Before(target)
 				if holding.Quantity == nil || holding.Quantity.IsZero() ||
-					(holding.PriceSource.State != valuation.Carried && holding.PriceSource.State != valuation.Unknown) {
+					(price.State != valuation.Carried && price.State != valuation.Unknown && !priorLegacyClose) {
 					continue
 				}
 				asset := holding.Asset
