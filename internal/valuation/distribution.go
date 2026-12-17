@@ -18,6 +18,28 @@ type dispute struct {
 	latest time.Time
 }
 
+type distributionDisputes map[assetKey]dispute
+
+func (d distributionDisputes) forHolding(provider, wallet string, h Holding) dispute {
+	if !participatesInDistribution(provider, wallet, h.Class) {
+		return dispute{}
+	}
+	return d[h.assetKey()]
+}
+
+func participatesInDistribution(provider, wallet, class string) bool {
+	switch provider {
+	case "binance":
+		// 合约保证金权益含损益。直接美股只由资金钱包承载。
+		return wallet != "usdm" && (wallet != "funding" || class != "us_equity")
+	case "okx":
+		// 交易账户按币种保存的是已含损益的净权益。
+		return wallet != "trading"
+	default:
+		return true
+	}
+}
+
 func distributionAttempt(states []quantity.WalletState) *quantity.Attempt {
 	var latest *quantity.Attempt
 	for _, state := range states {
@@ -46,8 +68,8 @@ func inDistribution(state quantity.WalletState, attempt *quantity.Attempt) bool 
 	return attempt != nil && isFresh(state, attempt.TargetAt) && state.Latest.ID == attempt.ID
 }
 
-func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline []*quantity.Snapshot) map[assetKey]dispute {
-	disputed := make(map[assetKey]dispute)
+func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline []*quantity.Snapshot) distributionDisputes {
+	disputed := make(distributionDisputes)
 	if len(states) < 2 {
 		return disputed
 	}
@@ -68,7 +90,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 			// 钱包失去确认时仍可能贡献这些余额。这些标的有跨钱包重复计入风险。
 			for _, snapshot := range []*quantity.Snapshot{baseline[i], state.Confirmed} {
 				for _, version := range snapshot.Versions {
-					if !version.Quantity.IsZero() {
+					if !version.Quantity.IsZero() && participatesInDistribution(scope.Provider, scope.Wallets[i], version.Class) {
 						staleAssets[holdingFrom(version, scope.Provider).assetKey()] = true
 					}
 				}
@@ -91,14 +113,14 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 		}
 		return disputed
 	}
-	for _, state := range states {
+	for i, state := range states {
 		if state.Confirmed == nil {
 			continue
 		}
 		at := attemptTime(&state.Confirmed.Observation)
 		for _, version := range state.Confirmed.Versions {
 			asset := holdingFrom(version, scope.Provider).assetKey()
-			if version.Present && at.After(disputed[asset].latest) {
+			if version.Present && participatesInDistribution(scope.Provider, scope.Wallets[i], version.Class) && at.After(disputed[asset].latest) {
 				disputed[asset] = dispute{latest: at}
 			}
 		}
@@ -107,17 +129,16 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 }
 
 func distributionChange(provider, wallet string, before, after *quantity.Snapshot) map[assetKey]decimal.Decimal {
-	// 币安直接美股只出现在资金钱包，股数减少无法转入其他已接入钱包。
 	changes := make(map[assetKey]decimal.Decimal)
 	for _, v := range before.Versions {
-		if provider == "binance" && wallet == "funding" && v.Class == "us_equity" {
+		if !participatesInDistribution(provider, wallet, v.Class) {
 			continue
 		}
 		key := holdingFrom(v, provider).assetKey()
 		changes[key] = changes[key].Sub(v.Quantity)
 	}
 	for _, v := range after.Versions {
-		if provider == "binance" && wallet == "funding" && v.Class == "us_equity" {
+		if !participatesInDistribution(provider, wallet, v.Class) {
 			continue
 		}
 		key := holdingFrom(v, provider).assetKey()

@@ -178,7 +178,7 @@ func (s Store) PriceCandidates(ctx context.Context, scope AccountScope, target, 
 					continue
 				}
 				h := holdingFrom(v, scope.Provider)
-				if disputed[h.assetKey()].useBaseline {
+				if disputed.forHolding(scope.Provider, wallet, h).useBaseline {
 					item := h.item(wallet)
 					item.Quantity = v.Quantity
 					items[wallet] = append(items[wallet], item)
@@ -190,7 +190,7 @@ func (s Store) PriceCandidates(ctx context.Context, scope AccountScope, target, 
 	return items, err
 }
 
-func (r reader) quantityDistribution(ctx context.Context, scope AccountScope) ([]quantity.WalletState, []*quantity.Snapshot, map[assetKey]dispute, error) {
+func (r reader) quantityDistribution(ctx context.Context, scope AccountScope) ([]quantity.WalletState, []*quantity.Snapshot, distributionDisputes, error) {
 	current := make([]quantity.WalletState, len(scope.Wallets))
 	for i, wallet := range scope.Wallets {
 		state, err := r.walletAt(ctx, scope, wallet, r.request.TargetAt)

@@ -115,7 +115,7 @@ func holdingFrom(version quantity.Version, provider string) Holding {
 	return h
 }
 
-func (r reader) valueWallet(ctx context.Context, provider, name string, state quantity.WalletState, baseline *quantity.Snapshot, disputed map[assetKey]dispute) (Wallet, error) {
+func (r reader) valueWallet(ctx context.Context, provider, name string, state quantity.WalletState, baseline *quantity.Snapshot, disputed distributionDisputes) (Wallet, error) {
 	source := quantitySource(state, r.request.TargetAt)
 	wallet := Wallet{Wallet: name, QuantitySource: source, Holdings: []Holding{}}
 	if state.Confirmed == nil {
@@ -126,7 +126,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 	totals.estimated = source.State == Carried
 	for _, version := range state.Confirmed.Versions {
 		h := holdingFrom(version, provider)
-		d := disputed[h.assetKey()]
+		d := disputed.forHolding(provider, name, h)
 		if d.useBaseline {
 			// 本轮成功记录仍保留。估值统一读取该标的的完整基线分布。
 			totals.estimated = true
@@ -145,7 +145,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 		at := baseline.Observation
 		for _, version := range baseline.Versions {
 			h := holdingFrom(version, provider)
-			if !disputed[h.assetKey()].useBaseline {
+			if !disputed.forHolding(provider, name, h).useBaseline {
 				continue
 			}
 			h.QuantitySource = Source{State: Unverified, Reason: distributionReason, SourceAt: at.ObservedAt,

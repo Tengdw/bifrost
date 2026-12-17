@@ -27,6 +27,11 @@ type fixture struct {
 
 func setup(t *testing.T, wallets ...string) *fixture {
 	t.Helper()
+	return setupProvider(t, "binance", wallets...)
+}
+
+func setupProvider(t *testing.T, provider string, wallets ...string) *fixture {
+	t.Helper()
 	url := os.Getenv("BIFROST_TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("requires isolated PostgreSQL")
@@ -43,11 +48,11 @@ func setup(t *testing.T, wallets ...string) *fixture {
 	}
 	var id string
 	if err := pool.QueryRow(ctx, `INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
-		SELECT id,'binance',id::text,'synthetic valuation','2026-01-01 UTC' FROM (SELECT gen_random_uuid() id) AS a RETURNING id::text`).Scan(&id); err != nil {
+		SELECT id,$1,id::text,'synthetic valuation','2026-01-01 UTC' FROM (SELECT gen_random_uuid() id) AS a RETURNING id::text`, provider).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	// Namespace synthetic quote keys so reruns and independent tests do not share fixtures.
-	return &fixture{ctx: ctx, pool: pool, accounts: []valuation.AccountScope{{AccountID: id, Provider: "binance", Wallets: wallets}},
+	return &fixture{ctx: ctx, pool: pool, accounts: []valuation.AccountScope{{AccountID: id, Provider: provider, Wallets: wallets}},
 		instrument: id, at: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)}
 }
 
@@ -72,7 +77,7 @@ func (f *fixture) walletAttempt(t *testing.T, step, batch int, offset time.Durat
 	} else {
 		obs.Reason = "synthetic collection failure"
 	}
-	err := quantity.NewStore(f.pool).Record(f.ctx, quantity.Scope{AccountID: f.accounts[0].AccountID, Provider: "binance", Wallet: wallet}, obs)
+	err := quantity.NewStore(f.pool).Record(f.ctx, quantity.Scope{AccountID: f.accounts[0].AccountID, Provider: f.accounts[0].Provider, Wallet: wallet}, obs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +268,87 @@ func TestCarriedContractEquityUsesOnlyOriginalEquityAndFX(t *testing.T) {
 	for step, want := range []string{"99", "102", "105", "105"} {
 		result := f.read(t, step)
 		wantUSD(t, result.AvailableUSD, want)
+	}
+}
+
+func TestConfirmedNetEquityAndTransferableBalanceUseSeparateSources(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, equityWallet, asset string
+		equityUSD, totalUSD                 string
+	}{
+		{"Binance multi-assets", "binance", "usdm", "USD", "800", "820"},
+		{"Binance single-asset", "binance", "usdm", "USDT", "792", "811.8"},
+		{"OKX trading", "okx", "trading", "USDT", "792", "811.8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupProvider(t, tc.provider, tc.equityWallet, "funding", "earn")
+			equity := f.holding(tc.asset, "1000")
+			balance := f.holding(tc.asset, "20")
+			if tc.provider == "okx" {
+				equity.Unit, balance.Unit = tc.asset, tc.asset
+			}
+			f.wallet(t, 0, tc.equityWallet, quantity.Complete, equity)
+			f.wallet(t, 0, "funding", quantity.Complete, balance)
+			f.wallet(t, 0, "earn", quantity.Complete)
+
+			equity.Quantity = decimal.NewFromInt(800)
+			f.wallet(t, 1, tc.equityWallet, quantity.Complete, equity)
+			f.wallet(t, 2, tc.equityWallet, quantity.Failed)
+			for _, step := range []int{1, 2} {
+				f.wallet(t, step, "funding", quantity.Complete)
+				f.wallet(t, step, "earn", quantity.Failed)
+				if tc.asset != "USD" {
+					f.quote(t, step, tc.asset, "0.99")
+				}
+			}
+
+			for i, want := range []valuation.State{valuation.Observed, valuation.Carried} {
+				result := f.read(t, i+1)
+				equityWallet := result.Accounts[0].Wallets[0]
+				wantUSD(t, equityWallet.AvailableUSD, tc.equityUSD)
+				wantUSD(t, result.AvailableUSD, tc.totalUSD)
+				if h := equityWallet.Holdings[0]; h.QuantitySource.State != want ||
+					h.QuantitySource.SourceAt == nil || !h.QuantitySource.SourceAt.Equal(f.at.Add(15*time.Minute+3*time.Second)) {
+					t.Fatalf("net equity source after step %d = %+v", i+1, h.QuantitySource)
+				}
+				funding := result.Accounts[0].Wallets[1]
+				if len(funding.Holdings) != 1 || funding.Holdings[0].QuantitySource.State != valuation.Unverified {
+					t.Fatalf("possible transfer lost protection after step %d: %+v", i+1, funding)
+				}
+			}
+
+			// A carried equity in the same currency cannot make a new funding deposit ambiguous.
+			balance.Quantity = decimal.NewFromInt(25)
+			f.wallet(t, 3, tc.equityWallet, quantity.Failed)
+			f.wallet(t, 3, "funding", quantity.Complete, balance)
+			f.wallet(t, 3, "earn", quantity.Failed)
+			funding := f.read(t, 3).Accounts[0].Wallets[1]
+			if h := funding.Holdings[0]; h.QuantitySource.State != valuation.Observed ||
+				h.Quantity == nil || h.Quantity.String() != "25" {
+				t.Fatalf("confirmed funding increase used an old balance: %+v", h)
+			}
+		})
+	}
+}
+
+func TestCarriedTradingEquityRemainsKnownWithoutCompleteDistribution(t *testing.T) {
+	f := setupProvider(t, "okx", "trading", "funding")
+	equity := f.holding("USDT", "100")
+	equity.Unit = "USDT"
+	cash := f.holding("USDT", "5")
+	cash.Unit = "USDT"
+	f.wallet(t, 0, "trading", quantity.Complete, equity)
+	f.wallet(t, 0, "funding", quantity.Failed)
+	f.wallet(t, 1, "trading", quantity.Failed)
+	f.wallet(t, 1, "funding", quantity.Complete, cash)
+	f.quote(t, 1, "USDT", "1.02")
+
+	result := f.read(t, 1)
+	wantUSD(t, result.AvailableUSD, "107.1")
+	trading := result.Accounts[0].Wallets[0]
+	wantUSD(t, trading.AvailableUSD, "102")
+	if h := trading.Holdings[0]; h.QuantitySource.State != valuation.Carried {
+		t.Fatalf("net equity source = %+v", h.QuantitySource)
 	}
 }
 
