@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"errors"
 	"maps"
 	"sync"
 	"time"
@@ -9,6 +10,18 @@ import (
 )
 
 type EquitySession string
+
+type EquityFallback string
+
+const (
+	EquityMarketClosed EquityFallback = "market_closed"
+	EquityNoTrades     EquityFallback = "session_no_trades"
+)
+
+var (
+	ErrEquitySessionUnverified = errors.New("unverified equity session")
+	ErrEquitySessionNoTrades   = errors.New("equity session has no trades")
+)
 
 const (
 	EquityRegular    EquitySession = "regular"
@@ -22,19 +35,20 @@ func (s EquitySession) IsExtended() bool {
 }
 
 type Quote struct {
-	BidPrice      *decimal.Decimal `json:"bidPrice,omitempty"`
-	AskPrice      *decimal.Decimal `json:"askPrice,omitempty"`
-	Price         decimal.Decimal  `json:"price"`
-	Source        string           `json:"source"`
-	Path          string           `json:"path"`
-	PricedAt      time.Time        `json:"pricedAt"`
-	SourceSession EquitySession    `json:"sourceSession,omitempty"`
-	TradingDay    string           `json:"tradingDay,omitempty"`
-	MarketOpen    bool             `json:"marketOpen,omitempty"`
-	VerifiedClose bool             `json:"verifiedClose,omitempty"`
-	ValidBefore   time.Time        `json:"-"`
-	ReceivedAt    time.Time        `json:"-"`
-	Basis         *PriceBasis      `json:"-"`
+	BidPrice       *decimal.Decimal `json:"bidPrice,omitempty"`
+	AskPrice       *decimal.Decimal `json:"askPrice,omitempty"`
+	Price          decimal.Decimal  `json:"price"`
+	Source         string           `json:"source"`
+	Path           string           `json:"path"`
+	PricedAt       time.Time        `json:"pricedAt"`
+	EquityFallback EquityFallback   `json:"equityFallback,omitempty"`
+	SourceSession  EquitySession    `json:"sourceSession,omitempty"`
+	TradingDay     string           `json:"tradingDay,omitempty"`
+	MarketOpen     bool             `json:"marketOpen,omitempty"`
+	VerifiedClose  bool             `json:"verifiedClose,omitempty"`
+	ValidBefore    time.Time        `json:"-"`
+	ReceivedAt     time.Time        `json:"-"`
+	Basis          *PriceBasis      `json:"-"`
 }
 
 // PriceBook 的输入在批次开始时复制；同批汇率固定，不因后续行情更新而变化。

@@ -4,22 +4,23 @@ import {
   type CollectionProgressData,
 } from "../../api/collectionProgress";
 import { RequestError } from "../../api/snapshots";
-import { CollectionProgress } from "./CollectionProgress";
 
-export function LiveCollectionProgress({
+export function useCollectionProgress({
   selected,
-  quantityUnavailable,
+  enabled,
+  includePriceDetails,
   revision,
   onUnauthorized,
 }: {
   selected: readonly string[];
-  quantityUnavailable: boolean;
+  enabled: boolean;
+  includePriceDetails: boolean;
   revision: number;
   onUnauthorized: () => void;
 }) {
-  const query = new URLSearchParams(
-    selected.map((id) => ["accountIds", id]),
-  ).toString();
+  const params = new URLSearchParams(selected.map((id) => ["accountIds", id]));
+  if (includePriceDetails) params.set("includePriceDetails", "true");
+  const query = params.toString();
   const [latest, setLatest] = useState<{
     query: string;
     data?: CollectionProgressData;
@@ -27,6 +28,7 @@ export function LiveCollectionProgress({
   }>();
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
@@ -34,7 +36,11 @@ export function LiveCollectionProgress({
       try {
         const data = await readCollectionProgress(query, signal);
         if (signal.aborted) return;
-        setLatest({ query, data, error: false });
+        if (includePriceDetails && !data.prices.details) {
+          setLatest({ query, error: true });
+        } else {
+          setLatest({ query, data, error: false });
+        }
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof RequestError && error.status === 401) {
@@ -50,14 +56,11 @@ export function LiveCollectionProgress({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [query, revision, onUnauthorized]);
+  }, [enabled, includePriceDetails, query, revision, onUnauthorized]);
 
-  return (
-    <CollectionProgress
-      quantity={latest?.query === query ? latest.data?.quantity : undefined}
-      prices={latest?.data?.prices}
-      error={latest?.error}
-      quantityUnavailable={quantityUnavailable}
-    />
-  );
+  return {
+    quantity: latest?.query === query ? latest.data?.quantity : undefined,
+    prices: latest?.data?.prices,
+    error: latest?.error,
+  };
 }

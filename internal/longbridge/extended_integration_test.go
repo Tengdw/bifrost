@@ -22,6 +22,9 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+const equityEvidenceTestUser = "price02"
+const equityEvidenceTestPassword = "synthetic-equity-evidence-pass"
+
 func TestExtendedQuoteEvidenceSurvivesServiceRestart(t *testing.T) {
 	dsn := os.Getenv("BIFROST_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -90,15 +93,14 @@ func TestExtendedQuoteEvidenceSurvivesServiceRestart(t *testing.T) {
 	}
 
 	const origin = "http://localhost"
-	const password = "synthetic-price02-password"
-	if err := auth.SetAdmin(ctx, pool, "price02", password, false); err != nil {
+	if err := auth.SetAdmin(ctx, pool, equityEvidenceTestUser, equityEvidenceTestPassword, false); err != nil {
 		t.Fatal(err)
 	}
 	authentication, err := auth.New(pool, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	login := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"price02","password":"`+password+`"}`))
+	login := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"`+equityEvidenceTestUser+`","password":"`+equityEvidenceTestPassword+`"}`))
 	login.Header.Set("Origin", origin)
 	response := httptest.NewRecorder()
 	authentication.Handler().ServeHTTP(response, login)

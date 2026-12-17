@@ -46,7 +46,7 @@ const reasons = new Map([
   ["closing_prices_unavailable", "仍有日终行情待补"],
 ]);
 
-function reasonLabel(code: string) {
+export function reasonLabel(code: string) {
   return (
     requestFailureLabels.get(code) ??
     reasons.get(code) ??

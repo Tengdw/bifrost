@@ -110,6 +110,9 @@ func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time,
 		return p.tradingSessions(ctx, today)
 	})
 	if !ok {
+		if err == nil && extended {
+			err = collection.ErrEquitySessionUnverified
+		}
 		return collection.Quote{}, false, err
 	}
 	if extended {
@@ -117,11 +120,11 @@ func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time,
 		if window.session != "" {
 			key := snapshotKey{symbol: symbol, at: at.UTC()}
 			return p.extended.get(ctx, key, func() (collection.Quote, bool, error) {
-				return p.extendedQuote(ctx, symbol, window, at)
+				return p.extendedQuote(ctx, symbol, day, window, at)
 			})
 		}
 	}
-	closedAt := day.previousClose
+	closedAt := day.lastClose(at)
 	if !day.open.IsZero() && !at.Before(day.open) {
 		if at.Before(day.close) {
 			client, ok := p.client.(intradayMarketData)
@@ -141,14 +144,16 @@ func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time,
 			}
 			return q, ok, err
 		}
-		closedAt = day.close
+	}
+	if extended {
+		key := snapshotKey{symbol: symbol, at: at.UTC()}
+		return p.extended.get(ctx, key, func() (collection.Quote, bool, error) {
+			return p.closedMarketQuote(ctx, symbol, day, closedAt, at)
+		})
 	}
 	q, ok, err := p.closeQuote(ctx, symbol, closedAt)
 	if ok {
 		q.ValidBefore = day.closeValidBefore(at)
-		if extended {
-			q.SourceSession = collection.EquityRegular
-		}
 	}
 	return q, ok, err
 }
@@ -266,6 +271,13 @@ func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessio
 		}
 	}
 	return day, !day.close.IsZero() || !day.previousClose.IsZero(), nil
+}
+
+func (s sessions) lastClose(at time.Time) time.Time {
+	if !s.close.IsZero() && !at.Before(s.close) {
+		return s.close
+	}
+	return s.previousClose
 }
 
 func (s sessions) closeValidBefore(at time.Time) time.Time {

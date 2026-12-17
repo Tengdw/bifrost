@@ -22,10 +22,12 @@ import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
 import type { CollectionCounts } from "../../web/src/api/collectionProgress";
+import { CollectionPriceDetails } from "../../web/src/features/holdings/CollectionPriceDetails";
+import { previewPrices } from "./CollectionPriceDetailsExample";
 import { CollectionProgress } from "../../web/src/features/holdings/CollectionProgress";
 import { CollectionDiagnosticsExample } from "./CollectionDiagnosticsExample";
 
-type Page = "holdings" | "positions" | "replay";
+type Page = "holdings" | "prices" | "positions" | "replay";
 type Scenario = PreviewScenario | "empty" | "error";
 type AccountIndex = 0 | 1;
 type Wallet = "spot" | "funding" | "earn" | "usdm" | "trading";
@@ -244,10 +246,7 @@ export function Collection({
     total: 0, succeeded: 0, failed: 0, running: 0, waitingRetry: 0,
     queued: 0, interrupted: 0, other: 0, ...values,
   });
-  const sharedPrices = scenario === "empty"
-    ? counts()
-    : counts({ total: 3, succeeded: 1, failed: 1, waitingRetry: 1 });
-  const fallbackPrices = scenario === "empty" ? counts() : counts({ total: 1, running: 1 });
+  const prices = previewPrices(initialObservation, scenario === "empty");
 
   return (
     <CollectionLayout
@@ -304,14 +303,7 @@ export function Collection({
               targetAt: walletTasks ? new Date(initialObservation).toISOString() : null,
               ...counts({ total: walletTasks, succeeded: walletTasks }),
             }}
-            prices={{
-              targetAt: sharedPrices.total ? new Date(initialObservation - 15 * 60_000).toISOString() : null,
-              ...sharedPrices,
-              total: sharedPrices.total + fallbackPrices.total,
-              running: fallbackPrices.running,
-              shared: sharedPrices,
-              okxFallback: fallbackPrices,
-            }}
+            prices={prices}
           />
           <div
             className={
@@ -336,7 +328,9 @@ export function Collection({
           selected={account === "all" ? [] : [account]}
         />
       )}
-      {added || scenario === "empty" ? (
+      {page === "prices" ? (
+        <CollectionPriceDetails round={prices} error={scenario === "error"} />
+      ) : added || scenario === "empty" ? (
         <section className="panel blank-state">
           <h2>暂无采集快照</h2>
           <p className="muted">

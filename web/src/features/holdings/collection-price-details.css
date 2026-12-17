@@ -1,0 +1,67 @@
+.collection-preview .collection-price-heading,
+.collection-preview .collection-price-row-heading {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.collection-preview .collection-price-heading label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  cursor: pointer;
+}
+
+.collection-preview .collection-price-list {
+  display: grid;
+  margin-top: 12px;
+}
+
+.collection-preview .collection-price-list article {
+  min-width: 0;
+  padding-block: 12px;
+  border-top: 1px solid var(--bf-border);
+  overflow-wrap: anywhere;
+}
+
+.collection-preview .collection-price-row-heading h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.collection-preview .collection-price-row-heading h3 span {
+  margin-inline-start: 8px;
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.collection-preview .collection-price-list dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(138px, 100%), 1fr));
+  gap: 8px 16px;
+  margin: 8px 0 0;
+}
+
+.collection-preview .collection-price-list dt {
+  color: var(--bf-muted);
+  font-size: 0.8125rem;
+}
+
+.collection-preview .collection-price-list dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.collection-preview .collection-price-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  font-size: 0.875rem;
+}
+
+.collection-preview .collection-price-previous {
+  border-inline-start: 2px solid var(--bf-border);
+  padding-inline-start: 12px;
+  margin-top: 12px;
+}
