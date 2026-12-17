@@ -99,7 +99,7 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 		return collection.Quote{}, false, nil
 	}
 	parent := ctx
-	ctx, budget, cancel := targetRequestBudget(ctx)
+	ctx, cancel := targetRequestBudget(ctx)
 	defer cancel()
 	at := target.In(p.newYork)
 	day, ok, err := p.sessionsAt(ctx, at)
@@ -113,12 +113,8 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 	var q collection.Quote
 	switch window := day.extendedWindow(at); {
 	case window.session.IsExtended():
-		// Static info, snapshot, trades, active minute, prior minutes and daily close.
-		budget.remaining = 5 + len(day.priorExtendedWindows(day.lastClose(at), at))
 		q, ok, err = p.extendedQuote(ctx, symbol, day, window, at)
 	case day.regularAt(at):
-		// Static info, intraday, historical minute, snapshot and trades.
-		budget.remaining = 5
 		client, supportsIntraday := p.client.(intradayMarketData)
 		if !supportsIntraday {
 			return collection.Quote{}, false, nil
@@ -129,8 +125,6 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 		}
 	default:
 		closedAt := day.lastClose(at)
-		// Static info, snapshot, trades, prior minutes and daily close.
-		budget.remaining = 4 + len(day.priorExtendedWindows(closedAt, at))
 		q, ok, err = p.closedMarketQuote(ctx, symbol, day, closedAt, at)
 	}
 	if expired := parent.Err(); expired != nil {
@@ -232,10 +226,42 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 		return collection.Quote{}, false, err
 	}
 
+	window := sessionWindow{collection.EquityRegular, day.open, day.close, midnight(at)}
+	history, supportsHistory := p.client.(historicalMarketData)
+	checkMinute := targetAware && supportsHistory && !at.Before(openedAt.Add(time.Minute))
+	if checkMinute {
+		planMarketSources(ctx, 2, true)
+	} else {
+		planMarketSources(ctx, 3, false)
+	}
 	source := "longbridge-intraday-minute-close"
 	var best pricePoint
-	lines, intradayErr := client.Intraday(ctx, key.symbol)
-	receivedAt := time.Now().UTC()
+	var lines []pricePoint
+	var receivedAt time.Time
+	readIntraday := func(ctx context.Context) error {
+		var err error
+		lines, err = client.Intraday(ctx, key.symbol)
+		receivedAt = time.Now().UTC()
+		return err
+	}
+	var minute collection.Quote
+	var minuteFound bool
+	readHistory := func(ctx context.Context) error {
+		var err error
+		minute, minuteFound, err = historicalMinuteQuote(ctx, history, symbol, window, at, day.close)
+		return err
+	}
+	var intradayErr, historyErr error
+	var concurrent bool
+	if _, httpClient := p.client.(*Client); checkMinute && httpClient {
+		intradayErr, historyErr, concurrent = parallelMinutes(ctx, readIntraday, readHistory)
+	}
+	if !concurrent {
+		intradayErr = readIntraday(ctx)
+		if checkMinute {
+			historyErr = readHistory(ctx)
+		}
+	}
 	if intradayErr != nil {
 		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "intraday", "reason", applog.FailureReason(intradayErr))
 		lines = nil
@@ -247,16 +273,13 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 			best = pricePoint{price: line.price, at: end}
 		}
 	}
-	window := sessionWindow{collection.EquityRegular, day.open, day.close, midnight(at)}
 	// 两种分钟证据均截至目标。结束时刻相同时，优先采用可按交易日复核的历史分钟。
-	if history, ok := p.client.(historicalMarketData); targetAware && ok && !at.Before(openedAt.Add(time.Minute)) {
-		q, found, historyErr := historicalMinuteQuote(ctx, history, symbol, window, at, day.close)
-		if found && !q.PricedAt.Before(best.at) {
-			return q, true, nil
-		}
-		intradayErr = errors.Join(intradayErr, historyErr)
+	if minuteFound && !minute.PricedAt.Before(best.at) {
+		return minute, true, nil
 	}
+	intradayErr = errors.Join(intradayErr, historyErr)
 	if best.at.IsZero() {
+		planMarketSources(ctx, 2, false)
 		source = "longbridge-regular-quote"
 		best, err = client.LatestPrice(ctx, key.symbol)
 		receivedAt = time.Now().UTC()

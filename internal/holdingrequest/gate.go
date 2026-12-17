@@ -91,10 +91,17 @@ func (s *scopeGate) check(rateKey string, now, batchStarted time.Time) blocked {
 			return blocked{failure: &Failure{Code: ExchangeBanned, RetryAt: entry.until}, probe: wait}
 		}
 	}
-	if until := s.rates[rateKey]; now.Before(until) {
+	if until := s.rateUntil(rateKey); now.Before(until) {
 		return blocked{failure: &Failure{Code: RateLimited, RetryAt: until}}
 	}
 	return blocked{}
+}
+
+func (s *scopeGate) rateUntil(rateKey string) time.Time {
+	if shared := s.rates[""]; shared.After(s.rates[rateKey]) {
+		return shared
+	}
+	return s.rates[rateKey]
 }
 
 func (g *Gate) pending(scope, rateKey string) blocked {
@@ -151,7 +158,10 @@ func (g *Gate) finish(ctx context.Context, scope, rateKey string, probe *ban, fa
 // publishFinish 同步发布冷却及持久化屏障。调用方释放请求槽后须执行返回的回调一次。
 func (g *Gate) publishFinish(scope, rateKey string, probe *ban, failure *Failure) func(context.Context) error {
 	banned := failure != nil && failure.Code == ExchangeBanned
-	limited := failure != nil && failure.Code == RateLimited && rateKey != ""
+	limited := failure != nil && failure.Code == RateLimited && (rateKey != "" || failure.SharedRateLimit)
+	if limited && failure.SharedRateLimit {
+		rateKey = ""
+	}
 	if probe == nil && !banned && !limited {
 		return nil
 	}

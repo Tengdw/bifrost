@@ -43,16 +43,17 @@ type holdingRecoveryKey struct {
 }
 
 type holdingSnapshots struct {
-	target    *time.Time
-	wallets   []holdingWalletSnapshot
-	quantity  map[[2]string]holdingSnapshot
-	prices    map[string]holdingPriceTask
-	valued    map[[2]string][]valuation.Holding
-	recovered map[holdingRecoveryKey]*priceobservations.Observation
+	independent bool
+	target      *time.Time
+	wallets     []holdingWalletSnapshot
+	quantity    map[[2]string]holdingSnapshot
+	prices      map[string]holdingPriceTask
+	valued      map[[2]string][]valuation.Holding
+	recovered   map[holdingRecoveryKey]*priceobservations.Observation
 }
 
 func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet string, includeValuation bool) (holdingSnapshots, error) {
-	result := holdingSnapshots{target: b.TargetAt, wallets: []holdingWalletSnapshot{}, quantity: make(map[[2]string]holdingSnapshot),
+	result := holdingSnapshots{independent: s.usesIndependentOverview(b), target: b.TargetAt, wallets: []holdingWalletSnapshot{}, quantity: make(map[[2]string]holdingSnapshot),
 		prices: make(map[string]holdingPriceTask), valued: make(map[[2]string][]valuation.Holding)}
 	for _, run := range b.Runs {
 		state := holdingSnapshot{State: run.State, Reason: holdingrequest.RecordedFailureCode(run.Reason)}
@@ -93,8 +94,13 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 			if err := readHoldingPriceTasks(ctx, tx, &result); err != nil {
 				return fmt.Errorf("read holding price tasks: %w", err)
 			}
-			if err := result.readRecoveredQuotes(ctx, tx, b, wallet); err != nil || !includeValuation {
-				return err
+			if result.independent {
+				if err := result.readRecoveredQuotes(ctx, tx, b, wallet); err != nil {
+					return err
+				}
+			}
+			if !includeValuation {
+				return nil
 			}
 			asOf := s.now()
 			if next := b.TargetAt.Add(collectionInterval); asOf.After(next) {
@@ -279,7 +285,7 @@ func (snap holdingSnapshots) recoveryFor(run Run, provider string, item holdings
 
 func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string, item holdings.Item, observed bool, h *valuation.Holding) *decimal.Decimal {
 	var recovered *priceobservations.Observation
-	if observed {
+	if observed && snap.independent {
 		recovered = snap.recoveryFor(run, provider, item)
 	}
 	row["quantitySnapshot"] = snap.quantity[[2]string{run.Account, run.Wallet}]
@@ -289,6 +295,9 @@ func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string,
 	}
 	if !observed {
 		return nil
+	}
+	if !snap.independent {
+		return item.Value()
 	}
 	if recovered != nil {
 		price := &recovered.Quote.Price

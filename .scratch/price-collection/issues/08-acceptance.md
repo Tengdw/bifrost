@@ -215,3 +215,22 @@ git diff --check
 - Web lint、格式检查、17 项单测、正式与离线生产构建、16 套正式浏览器及离线浏览器全部通过。合成工作区烟测通过双账号采集、混合 Binance / OKX、区域绑定、密钥轮换、Passkey 和三种视口。
 - `go vet`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、合成 Compose 配置及 `git diff --check` 均通过。
 - 复验仅使用 mock 和合成数据。真实行情权限、真实限流、真实夜盘、真实账户、生产规模、部署和历史删除均不在本轮验证范围。
+
+### 2026-12-18 第八轮审查修复复验
+
+从 `codex/price-collection` 的 `8581c83a58e4f5061612948b657edc2db0f42310` 开始。沿用专项 Testing Decisions，经长桥 HTTP mock、隔离 PostgreSQL 的受保护 API 及正式和离线浏览器逐项核验。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1、Spec P1 · 分钟请求提前截断 | 在 60 秒整轮、10 秒单请求下，`TestTargetQuoteRetainsEvidenceWhenASourceTimesOut` 复现日历和币种各耗 9.9 秒、逐笔耗 4 秒，来源挂起或返回 HTTP 408 与 53 秒退避后，合格历史分钟仍被提前取消。修复后，盘前、常规盘、盘后和休市的对应场景实采和历史均可采用 9.5 秒返回的 103 USD。另以真实计时器检验缩短的配置。先保留优先分钟的请求时间，再为可达回退分配余量。常规盘具备两个同级请求槽时两种分钟请求实际重叠。两源同时返回可重试错误时共发送两次初始请求及两次重试。单槽、来源取消、分钟失败后保留已核验报价和落库余量均复验。 |
+| Spec P1 · 接口与网关限流 | 同一用例对照常规盘分时、盘后及休市快照。HTTP 429 携带长桥接口级 `429002` 与 `Retry-After: 53` 时，受限接口保持退避，实采和历史仍可使用独立分钟 103 USD。IP 级 `429001`、统一网关 `459101` 与未标明范围的 HTTP 429 继续共享冷却，退避超出窗口时两个入口都不发分钟请求。网关以时长字符串返回 90 秒时，所有行情路由诊断均保留完整 90 秒。适用范围见[长桥错误码](https://open.longbridge.com/docs/error-codes)。 |
+| Standards P2、Spec P2 · Legacy 首屏严格实采 | `TestHoldingSnapshotPreservesRecoveredEquityEvidence` 经受保护 API 对照同批两个账号。切回旧读后，独立总览与持仓首屏总额均为空、小计均 20 USD，两笔股票行的严格金额为空并保留原批缺价证据。独立估值证据仍可核对 13 USD 单价，独立读模式两行各 26 USD、总览 72 USD。 |
+| Spec P2 · 休市畸形成交 | `TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence` 中，盘后快照的价格为 103 USD、市场时间合格、成交量为零。逐笔和分钟均无合格证据时，实采与历史均返回时段未核验，也不查询常规日 K。独立分钟成功时两入口均接受 103 USD。 |
+| Spec P3 · 失效账号价格深链接 | `collection-price-details.browser.mjs` 在 1440 和 390 px 验证明示价格页只读取 `pricesOnly=true&includePriceDetails=true`，工作区进度和明细可见，数量仍显示账号不可用。`TestProtectedCollectionPriceDetails` 验证仅价格读取跳过账号和数量范围、保留鉴权及无缓存，并拒绝同时传账号范围。`account-replay.browser.mjs` 原断言原样通过，打开及重新读取普通失效链接只核对账号列表。 |
+
+16 套正式浏览器、离线浏览器、Web lint、格式检查、17 项 Web 单测、正式和离线生产构建全部通过。localhost 合成工作区烟测通过双账号、混合 Binance / OKX、区域绑定与密钥轮换、Passkey 及三种视口。Go vet、变更文件 Go 格式、OpenAPI 3.1.0 与 251 个内部引用、合成 Compose 配置及 diff 空白检查均通过。
+
+本机 SysV 共享内存配额已满。全量使用同一隔离 Linux 虚拟机内的 Go 1.25.7 和 PostgreSQL 18.1，关闭容器网络，使用本轮专属 Unix socket 和六个初始空库。应用烟测从 macOS 经本轮专属 Unix socket 连接隔离容器的 Unix socket，应用只监听 localhost。两条调度用例在固定基线及新代码首次复跑时均在纽约收盘后得到 `no_eligible_equity_quote`。只为这两处 mock 报价补充有效截止，保留既有断言。两条用例在独立空库竞态定向复验通过。
+
+- 最终 `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 713 项（含子用例）和 22 个包，2 个包无测试。迁移包内需启动独立实例的三项另将同一源码编译为 Linux 测试二进制，在隔离的 PostgreSQL 18.1 容器以 `BIFROST_UPGRADE_PGBIN=/usr/lib/postgresql/18/bin` 运行，三项均通过，合计 716 项。
+- 专属临时 PostgreSQL 实例和转发均已停止。验证范围为合成库、合成账号和 mock 行情。真实行情权限、供应商实际限流、夜盘、生产数据与部署环境未参与验证。

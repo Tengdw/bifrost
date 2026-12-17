@@ -176,6 +176,25 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 			t.Fatalf("failure with prior successful price: %+v (previous %+v)", mu, p)
 		}
 	}
+	pricesOnly := details + "&pricesOnly=true"
+	get(pricesOnly, false, http.StatusUnauthorized)
+	get(pricesOnly+"&accountIds="+uuid(), true, http.StatusBadRequest)
+	get(pricesOnly+"&pricesOnly=false", true, http.StatusBadRequest)
+	t.Run("workspace prices without quantity scope", func(t *testing.T) {
+		service.AllAccounts = func(context.Context) ([]string, error) {
+			t.Error("price-only request attempted to enumerate the account scope")
+			return nil, nil
+		}
+		defer func() { service.AllAccounts = nil }()
+		_, rows := read(pricesOnly)
+		if rows[3].Instrument != stock.Instrument {
+			t.Fatalf("workspace prices: %+v", rows)
+		}
+		var response struct{ Quantity collectionRoundProgress }
+		if err := json.Unmarshal([]byte(get(pricesOnly, true, http.StatusOK)), &response); err != nil || response.Quantity != (collectionRoundProgress{}) {
+			t.Fatalf("price-only quantity round = %+v, %v", response.Quantity, err)
+		}
+	})
 	if body := get("progress", true, http.StatusOK); strings.Contains(body, `"details"`) {
 		t.Fatalf("unsolicited price details: %s", body)
 	}

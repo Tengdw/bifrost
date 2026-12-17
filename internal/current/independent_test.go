@@ -211,7 +211,7 @@ func TestIndependentSchedulerSharesSlotAndReusesWallets(t *testing.T) {
 	svc.EnableIndependentSnapshots(syntheticEquitySource(func(_ context.Context, symbol string, at time.Time) (collection.Quote, bool) {
 		quoted <- symbol
 		return collection.Quote{Price: decimal.NewFromInt(11), Path: symbol + "/USD", Source: "synthetic",
-			PricedAt: at.Add(-time.Second), ReceivedAt: at, MarketOpen: true}, true
+			PricedAt: at.Add(-time.Second), ReceivedAt: at, MarketOpen: true, ValidBefore: at.Add(time.Minute)}, true
 	}))
 	if err := svc.StartScheduler(ctx, true); err != nil {
 		t.Fatal(err)

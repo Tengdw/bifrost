@@ -95,7 +95,7 @@ func TestPriceClaimRejectsResultFromDisplacedCollector(t *testing.T) {
 				return collection.Quote{}, false
 			}
 			return collection.Quote{Price: decimal.NewFromInt(price), Source: "synthetic", Path: symbol + "/USD",
-				PricedAt: asOf, ReceivedAt: asOf, MarketOpen: true}, true
+				PricedAt: asOf, ReceivedAt: asOf, MarketOpen: true, ValidBefore: asOf.Add(time.Minute)}, true
 		}))
 		return svc
 	}

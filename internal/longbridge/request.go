@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"bifrost/internal/holdingrequest"
@@ -27,7 +28,7 @@ func marketRequest[T any](ctx context.Context, path string, send func(context.Co
 	ctx = holdingrequest.WithEndpoint(ctx, path, "")
 	ctx = holdingrequest.WithDefaultOperation(ctx, holdingrequest.EquityQuote, 0)
 	var result T
-	err := holdingrequest.Do(ctx, "longbridge", "quote", nil, func(ctx context.Context) (err error) {
+	err := holdingrequest.Do(ctx, "longbridge", path, nil, func(ctx context.Context) (err error) {
 		result, err = send(ctx)
 		return err
 	})
@@ -47,6 +48,14 @@ func (t managedQuoteTransport) RoundTrip(req *http.Request) (*http.Response, err
 	defer resp.Body.Close()
 	now := time.Now()
 	retryAfter := resp.Header.Get("Retry-After")
+	if resp.StatusCode == http.StatusTooManyRequests {
+		var envelope struct{ Code json.RawMessage }
+		// Longbridge documents 429002 as API-specific. IP, unified gateway
+		// and unclassified 429 responses retain the shared quote cooldown.
+		shared := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&envelope) != nil ||
+			!matchesQuoteCode(envelope.Code, "429002")
+		return nil, quoteRateLimit(retryAfter, now, shared)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, holdingrequest.HTTPFailure(resp.StatusCode, retryAfter, now)
 	}
@@ -63,10 +72,24 @@ func (t managedQuoteTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, holdingrequest.DecodeFailure(err)
 	}
 	code := strconv.Itoa(lbhttp.CodeGatewayRateLimited)
-	if string(envelope.Code) == code || string(envelope.Code) == strconv.Quote(code) {
-		return nil, holdingrequest.HTTPFailure(http.StatusTooManyRequests, retryAfter, now)
+	if matchesQuoteCode(envelope.Code, code) {
+		return nil, quoteRateLimit(retryAfter, now, true)
 	}
 	copy := *resp
 	copy.Body = io.NopCloser(bytes.NewReader(body))
 	return &copy, nil
+}
+
+func quoteRateLimit(retryAfter string, now time.Time, shared bool) *holdingrequest.Failure {
+	failure := holdingrequest.HTTPFailure(http.StatusTooManyRequests, retryAfter, now)
+	// The Longbridge gateway also sends duration strings, such as "1.5s".
+	if delay, err := time.ParseDuration(strings.TrimSpace(retryAfter)); err == nil && delay >= 0 {
+		failure.RetryAt = now.Add(delay)
+	}
+	failure.SharedRateLimit = shared
+	return failure
+}
+
+func matchesQuoteCode(raw json.RawMessage, code string) bool {
+	return string(raw) == code || string(raw) == strconv.Quote(code)
 }

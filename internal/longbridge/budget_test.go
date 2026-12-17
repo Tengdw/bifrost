@@ -20,11 +20,15 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 		name, target, bar, snapshot, tradesSession string
 	}{
 		{"closed", "2026-07-11T15:45:00Z", "2026-07-10T23:58:00Z", "/quote/quotes", "2"},
+		{"pre-market", "2026-07-10T12:45:00Z", "2026-07-10T12:43:00Z", "/quote/quotes", "1"},
 		{"post-market", "2026-07-10T23:45:00Z", "2026-07-10T23:43:00Z", "/quote/quotes", "2"},
 		{"regular", "2026-07-10T15:45:00Z", "2026-07-10T15:43:00Z", "/quote/intraday", "0"},
 	} {
-		for _, slow := range []string{"snapshot", "minute", "short-retry", "late-retry", "late-minute-retry", "cancel", "wall-clock"} {
-			if slow == "wall-clock" && session.name != "closed" {
+		for _, slow := range []string{"snapshot", "minute", "short-retry", "late-retry", "late-minute-retry", "slow-minute-after-timeout", "slow-minute-after-retry", "endpoint-rate-limit", "ip-rate-limit", "gateway-rate-limit", "gateway-duration-rate-limit", "unknown-rate-limit", "parallel-minutes", "parallel-retries", "cancel", "wall-clock"} {
+			if strings.HasPrefix(slow, "parallel-") && session.name != "regular" ||
+				slow == "wall-clock" && session.name != "closed" ||
+				slow == "slow-minute-after-retry" && session.name != "pre-market" ||
+				session.name == "pre-market" && !strings.HasPrefix(slow, "slow-minute") {
 				continue
 			}
 			for _, entry := range []string{"live", "closing"} {
@@ -35,8 +39,9 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 						timeouts := holdingrequest.DefaultTimeouts()
 						prerequisiteDelay, tradesDelay := 9900*time.Millisecond, 4*time.Second
 						saveReserve := 5 * time.Second
-						lateRetry := strings.HasPrefix(slow, "late-")
-						if lateRetry {
+						lateRetry := strings.HasPrefix(slow, "late-") || slow == "slow-minute-after-retry"
+						rateLimit := strings.HasSuffix(slow, "rate-limit")
+						if strings.HasPrefix(slow, "late-") {
 							prerequisiteDelay, tradesDelay = 0, 0
 						}
 						if slow == "wall-clock" {
@@ -53,19 +58,87 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 						client := NewClient("synthetic-key", "synthetic-secret", "synthetic-token")
 						t.Cleanup(client.Close)
 						var attempts, timeoutsSeen, minuteCalls int
+						parallel := strings.HasPrefix(slow, "parallel-")
+						parallelRetries := slow == "parallel-retries"
+						minuteStarted := make(chan struct{})
+						intradayStarted := make(chan struct{})
+						var overlap bool
+						var limitedAt time.Time
 						client.config.Client = &http.Client{Transport: clientRoundTripper(func(req *http.Request) (*http.Response, error) {
 							path := req.URL.Path
 							status, headers := http.StatusOK, http.Header{"Content-Type": {"application/json"}}
 							var data string
+							code := "0"
 							if path == "/quote/history-candlesticks" {
 								minuteCalls++
+								if parallel && minuteCalls == 1 {
+									close(minuteStarted)
+									<-intradayStarted
+								}
+								if parallelRetries {
+									headers.Set("Retry-After", "1")
+									return &http.Response{StatusCode: http.StatusRequestTimeout, Header: headers, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+								}
+								if strings.HasPrefix(slow, "slow-minute") || slow == "wall-clock" {
+									delay := 9500 * time.Millisecond
+									if slow == "wall-clock" {
+										delay = 45 * time.Millisecond
+									}
+									timer := time.NewTimer(delay)
+									defer timer.Stop()
+									select {
+									case <-timer.C:
+									case <-req.Context().Done():
+										return nil, req.Context().Err()
+									}
+								}
 							}
 							switch {
+							case path == slowPath && parallelRetries:
+								attempts++
+								if attempts == 1 {
+									close(intradayStarted)
+									<-minuteStarted
+								}
+								status, data = http.StatusRequestTimeout, "{}"
+								headers.Set("Retry-After", "1")
+							case path == slowPath && parallel:
+								if attempts > 0 {
+									<-req.Context().Done()
+									return nil, req.Context().Err()
+								}
+								attempts++
+								close(intradayStarted)
+								select {
+								case <-minuteStarted:
+									overlap = true
+									data = `{"symbol":"MU.US","lines":[]}`
+								case <-req.Context().Done():
+									return nil, req.Context().Err()
+								}
 							case path == slowPath && slow == "cancel":
 								cancel()
 								return nil, req.Context().Err()
 							case path == slowPath:
 								attempts++
+								if rateLimit {
+									status = http.StatusTooManyRequests
+									headers.Set("Retry-After", "53")
+									data = "{}"
+									switch slow {
+									case "endpoint-rate-limit":
+										code = "429002"
+									case "ip-rate-limit":
+										code = "429001"
+									case "gateway-rate-limit", "gateway-duration-rate-limit":
+										status, code = http.StatusOK, `"459101"`
+										if slow == "gateway-duration-rate-limit" {
+											limitedAt = time.Now()
+											headers.Set("Retry-After", "90s")
+										}
+									}
+									break
+								}
 								if (lateRetry || slow == "short-retry") && attempts == 1 {
 									status = http.StatusRequestTimeout
 									delay := "1"
@@ -100,10 +173,14 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 									t.Fatalf("unexpected request %s", path)
 								}
 							}
-							body := `{"code":0,"data":` + data + `}`
+							body := `{"code":` + code + `,"data":` + data + `}`
 							return &http.Response{StatusCode: status, Header: headers, Body: io.NopCloser(strings.NewReader(body))}, nil
 						})}
-						executor := holdingrequest.NewExecutor(timeouts, nil, 1, 1)
+						slots := 1
+						if parallel {
+							slots = 2
+						}
+						executor := holdingrequest.NewExecutor(timeouts, nil, slots, 1)
 						ctx, wallet := executor.Requests(ctx, holdingrequest.Normal, nil)
 						provider := NewProviderWithExtendedTrades(client, target.Add(-time.Hour))
 						request := priceobservations.Request{Instrument: "synthetic:MU", Asset: "MU", Class: "us_equity", Provider: "binance", TargetAt: target, AsOf: target}
@@ -112,7 +189,7 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 							switch {
 							case entry == "live":
 								result, err = priceobservations.ResolveLive(ctx, nil, provider, request)
-							case session.name == "post-market":
+							case session.name == "post-market" || session.name == "pre-market":
 								q, ok, err := provider.HistoricalQuote(ctx, request.Asset, request.TargetAt)
 								if ok {
 									result = []priceobservations.Observation{{Quote: &q}}
@@ -129,6 +206,31 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 							}
 							return
 						}
+						if parallelRetries {
+							if retries := wallet.Finish(err).RetryCount; retries != 2 || attempts+minuteCalls != 4 {
+								t.Fatalf("parallel minutes did not share two retries: retries=%d intraday=%d history=%d", retries, attempts, minuteCalls)
+							}
+							return
+						}
+						if rateLimit && slow != "endpoint-rate-limit" {
+							for _, observation := range result {
+								if observation.Quote != nil {
+									t.Fatalf("shared rate limit produced a quote: %+v", observation)
+								}
+							}
+							if minuteCalls != 0 || attempts != 1 {
+								t.Fatalf("violated shared Retry-After: limited requests=%d minute requests=%d", attempts, minuteCalls)
+							}
+							if slow == "gateway-duration-rate-limit" {
+								want := limitedAt.Add(90 * time.Second)
+								for _, status := range executor.RequestStatuses() {
+									if status.NextRetryAt == nil || !status.NextRetryAt.Equal(want) {
+										t.Fatalf("gateway Retry-After = %v, want %v (%s)", status.NextRetryAt, want, status.Route)
+									}
+								}
+							}
+							return
+						}
 						deadline, _ := ctx.Deadline()
 						if err != nil || len(result) != 1 || result[0].Quote == nil || result[0].Quote.Price.String() != "103" || minuteCalls == 0 {
 							t.Fatalf("expected qualified 103 USD; result=%+v err=%v, source timeouts=%d minute requests=%d", result, err, timeoutsSeen, minuteCalls)
@@ -136,7 +238,10 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 						if remaining := time.Until(deadline); remaining < saveReserve {
 							t.Fatalf("time left to save: %v", remaining)
 						}
-						if !lateRetry && timeoutsSeen == 0 || lateRetry && attempts != 1 || slow == "short-retry" && attempts < 2 {
+						if parallel && !overlap {
+							t.Fatal("independent minute requests did not overlap with two available request slots")
+						}
+						if !lateRetry && !rateLimit && !parallel && timeoutsSeen == 0 || (lateRetry || rateLimit) && attempts != 1 || slow == "short-retry" && attempts < 2 {
 							t.Fatalf("unexpected failure coverage: attempts=%d timeouts=%d", attempts, timeoutsSeen)
 						}
 						if retries := wallet.Finish(err).RetryCount; retries > 2 {

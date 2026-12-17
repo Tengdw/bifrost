@@ -129,6 +129,7 @@ try {
         return route.fulfill({ status: 503, json: { code: "read_failed" } });
       const selected = url.searchParams.has("accountIds");
       const empty = scenario === "empty";
+      const pricesOnly = url.searchParams.get("pricesOnly") === "true";
       const include = url.searchParams.has("includePriceDetails");
       const old = include && !selected && delayOld;
       if (old) await old;
@@ -165,8 +166,8 @@ try {
         .fulfill({
           json: {
             quantity: {
-              targetAt,
-              ...counts({
+              targetAt: pricesOnly ? null : targetAt,
+              ...counts(pricesOnly ? {} : {
                 total: selected ? 1 : 2,
                 succeeded: selected ? 1 : 2,
               }),
@@ -353,6 +354,38 @@ try {
   scenario = "empty";
   await reread.click();
   await panel.getByText("暂无价格采集任务", { exact: true }).waitFor();
+
+  scenario = "ready";
+  const invalidAccount = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const reads = [];
+    const recordRead = (request) => {
+      const url = new URL(request.url());
+      if (/^\/api\/v1\/(overview|holdings|positions|sync\/[^/]+)$/.test(url.pathname)) {
+        reads.push(url);
+      }
+    };
+    page.on("request", recordRead);
+    await page.goto(origin + "/latest?tab=prices&accountId=" + invalidAccount);
+    await page
+      .getByRole("group", { name: "数量 · 所选账号" })
+      .getByText("所选账号不可用", { exact: true })
+      .waitFor({ timeout: 5000 });
+    await panel.getByRole("article", { name: "MU · 共享行情" })
+      .getByText("104", { exact: true })
+      .waitFor({ timeout: 5000 });
+    assert.equal(await round.locator("time").getAttribute("datetime"), targetAt);
+    assert.ok(reads.length > 0);
+    for (const url of reads) {
+      assert.equal(url.pathname, "/api/v1/sync/progress");
+      assert.deepEqual(Object.fromEntries(url.searchParams), {
+        pricesOnly: "true",
+        includePriceDetails: "true",
+      });
+    }
+    page.off("request", recordRead);
+  }
 
   const preview = await browser.newPage({ offline: true });
   await preview.goto(

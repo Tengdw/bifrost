@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -818,8 +819,14 @@ func TestHoldingSnapshotPreservesRecoveredEquityEvidence(t *testing.T) {
 		}
 		rows, _ := read(path)
 		for _, row := range rows {
-			if row.BatchMissingPriceReason != item.MissingReason() {
+			if row.ValueUSD != nil || row.Coverage.Quality != "partial" || row.Price != nil {
+				t.Errorf("legacy strict amount differs from the original batch: %+v", row)
+			}
+			if row.BatchMissingPriceReason != item.MissingReason() || !slices.Contains(row.Coverage.Reasons, item.MissingReason()) {
 				t.Errorf("original missing price evidence: %+v", row)
+			}
+			if row.Valuation.PriceUSD == nil || *row.Valuation.PriceUSD != "13" {
+				t.Errorf("independent valuation evidence missing: %+v", row)
 			}
 		}
 	})
