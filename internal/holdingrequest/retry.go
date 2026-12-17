@@ -46,6 +46,7 @@ type Wallet struct {
 	lastFailed     operation
 	terminal       error
 	publish        func(Progress)
+	diagnostic     *requestRun
 }
 
 func WithWallet(ctx context.Context, gate *Gate, slots chan struct{}, publish func(Progress)) (context.Context, *Wallet) {
@@ -132,7 +133,7 @@ func DoWithCooldown(ctx context.Context, scope string, cooldown func() time.Time
 	return do(ctx, scope, "", cooldown, prepare, send)
 }
 
-func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) error {
+func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (result error) {
 	w, _ := ctx.Value(walletKey{}).(*Wallet)
 	if w == nil {
 		return send(ctx)
@@ -142,6 +143,11 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 	}
 	w.operation = operationFromContext(ctx)
 	key, _ := ctx.Value(endpointKey{}).(endpoint)
+	w.diagnostic = w.gate.beginRequest(scope, rateKey, key, w.progress.RetryCount)
+	defer func() {
+		w.diagnostic.finish(result)
+		w.diagnostic = nil
+	}()
 	retry := false
 	for {
 		err, sent := w.attempt(ctx, scope, rateKey, key, retry, cooldown, prepare, send)
@@ -314,11 +320,14 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoin
 			w.progress.RetryCount++
 		}
 		request, cancelRequest := context.WithTimeout(context.WithValue(ctx, managedRequestKey{}, true), w.requestTimeout)
+		started := time.Now().UTC()
+		w.diagnostic.send(w.progress.RetryCount, started)
 		err = Run(request, func(request context.Context) error {
 			w.report(Requesting, "", time.Time{})
 			return Run(request, send)
 		})
 		cancelRequest()
+		w.diagnostic.finishSend(started, err)
 		w.gate.finishCircuit(scope, circuit, err)
 		var failure *Failure
 		if err != nil {
@@ -362,6 +371,7 @@ func (w *Wallet) wait(ctx context.Context, latest time.Time, hold blocked) error
 	if timer == nil && hold.probe == nil {
 		return nil
 	}
+	w.diagnostic.wait(hold.failure.Code, at)
 	w.report(Waiting, hold.failure.Code, at)
 	select {
 	case <-timer:

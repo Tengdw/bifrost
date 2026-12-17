@@ -1,12 +1,16 @@
 package current
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +42,7 @@ func TestHoldingSyncAPIPersistsRetryDiagnostics(t *testing.T) {
 	}
 	calls := 0
 	svc := NewService(ctx, db, func(ctx context.Context, _, _ string, _ *collection.PriceBook) (collection.Result, error) {
+		ctx = holdingrequest.WithPrivateEndpoint(ctx, "/sapi/v1/earn/locked")
 		ctx = holdingrequest.WithOperation(ctx, holdingrequest.EarnLocked, 3)
 		err := holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(context.Context) error {
 			calls++
@@ -87,6 +92,8 @@ func TestHoldingSyncAPIPersistsRetryDiagnostics(t *testing.T) {
 		task := findTask(readTasks(svc, http.MethodGet, "/api/v1/sync/active", "", http.StatusOK))
 		if task != nil && task.RequestPhase != nil && *task.RequestPhase == holdingrequest.Waiting {
 			verifyDiagnosis(task, 0)
+			diag := historyRequest(t, svc, "/api/v1/sync/diagnostics")
+			assertHistoryJSON(t, diag, `"state":"rate_limited"`, `"lastSuccessAt":null`, `"route":"/sapi/v1/earn/locked"`)
 			if task.NextRetryAt == nil {
 				t.Fatal("active cooldown is missing its scheduled time")
 			}
@@ -112,7 +119,86 @@ func TestHoldingSyncAPIPersistsRetryDiagnostics(t *testing.T) {
 	if final.State != "succeeded" || final.RequestPhase != nil || final.NextRetryAt != nil {
 		t.Fatalf("terminal status still indicates a request in progress: %+v", final)
 	}
+	assertHistoryJSON(t, historyRequest(t, reloaded, "/api/v1/sync/diagnostics"),
+		`"wallet":"earn"`, `"state":"succeeded"`, `"retryCount":1`, `"reason":"rate_limited"`)
 	if findTask(readTasks(reloaded, http.MethodGet, "/api/v1/sync/active", "", http.StatusOK)) != nil {
 		t.Fatal("terminal task returned in active list")
 	}
+}
+
+func TestCollectionDiagnosticsRedactsRejectedRequest(t *testing.T) {
+	_, pool := independentHistoryFixture(t)
+	id := historyAccount(t, pool, time.Now().Add(-time.Hour))
+	const detail = "sentinel-token apiKey=synthetic signature=synthetic bills=SYNTHETIC-BILL"
+	var logs diagnosticLogBuffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	svc := NewService(ctx, pool, func(ctx context.Context, _, _ string, _ *collection.PriceBook) (collection.Result, error) {
+		ctx = holdingrequest.WithPrivateEndpoint(ctx, "/api/v3/account")
+		err := holdingrequest.Do(ctx, holdingrequest.BinanceScope, holdingrequest.BinanceScope, nil, func(context.Context) error {
+			return errors.Join(&holdingrequest.Failure{Code: holdingrequest.PermissionDenied}, errors.New(detail))
+		})
+		return collection.Result{}, err
+	})
+	svc.SetRequestGate(holdingrequest.NewGate(nil))
+	svc.Validate = func(context.Context, string) error { return nil }
+	tasks, err := svc.Refresh(ctx, []string{id}, []string{"spot"})
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	for ctx.Err() == nil {
+		rows, err := svc.Status(ctx, tasks[0].Batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 1 && rows[0].State == "failed" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
+	}
+	rec := historyRequest(t, svc, "/api/v1/sync/diagnostics")
+	if strings.Contains(rec.Body.String(), "sentinel-token") || strings.Contains(rec.Body.String(), "SYNTHETIC-BILL") {
+		t.Fatal("raw request failure reached the diagnostics response")
+	}
+	var diagnostic collectionDiagnosis
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &diagnostic) != nil ||
+		len(diagnostic.Requests) != 1 {
+		t.Fatalf("did not read a request diagnosis: HTTP %d", rec.Code)
+	}
+	request := diagnostic.Requests[0]
+	if request.Route != "/api/v3/account" || request.AccountID != id || request.Reason != holdingrequest.PermissionDenied {
+		t.Fatalf("unexpected sanitized request status: %+v", request)
+	}
+	for !strings.Contains(logs.String(), "collection batch finished") {
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if strings.Contains(logs.String(), "sentinel-token") || strings.Contains(logs.String(), "SYNTHETIC-BILL") {
+		t.Fatal("raw request failure reached the logs")
+	}
+}
+
+type diagnosticLogBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *diagnosticLogBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *diagnosticLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }

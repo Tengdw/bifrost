@@ -35,16 +35,18 @@ type closingBackfill struct {
 // BackfillStatus describes the last or running scan. Pending counts discovered
 // requests that still need an eligible price, including deferred requests.
 type BackfillStatus struct {
-	State         string                  `json:"state"`
-	StartedAt     *time.Time              `json:"startedAt"`
-	FinishedAt    *time.Time              `json:"finishedAt"`
-	NextRetryAt   *time.Time              `json:"nextRetryAt"`
-	LastSuccessAt *time.Time              `json:"lastSuccessAt"`
-	TargetAt      *time.Time              `json:"targetAt"`
-	Pending       int                     `json:"pending"`
-	Filled        int                     `json:"filled"`
-	Reason        string                  `json:"reason,omitempty"`
-	Progress      holdingrequest.Progress `json:"request"`
+	State               string                  `json:"state"`
+	StartedAt           *time.Time              `json:"startedAt"`
+	FinishedAt          *time.Time              `json:"finishedAt"`
+	NextRetryAt         *time.Time              `json:"nextRetryAt"`
+	LastSuccessAt       *time.Time              `json:"lastSuccessAt"`
+	TargetAt            *time.Time              `json:"targetAt"`
+	RetryCount          int                     `json:"retryCount"`
+	ConsecutiveFailures int                     `json:"consecutiveFailures"`
+	Pending             int                     `json:"pending"`
+	Filled              int                     `json:"filled"`
+	Reason              string                  `json:"reason"`
+	Progress            holdingrequest.Progress `json:"request"`
 }
 
 func (b *closingBackfill) noteRetry(at time.Time) {
@@ -88,7 +90,7 @@ func (s *Service) CheckClosingPrices(ctx context.Context, now time.Time, include
 	defer b.run.Unlock()
 	started := time.Now().UTC()
 	b.update(func(status *BackfillStatus) {
-		*status = BackfillStatus{State: "running", StartedAt: &started, LastSuccessAt: status.LastSuccessAt}
+		*status = BackfillStatus{State: "running", StartedAt: &started, LastSuccessAt: status.LastSuccessAt, ConsecutiveFailures: status.ConsecutiveFailures}
 	})
 	round, cancel := context.WithTimeout(ctx, s.execution.Timeouts.Backfill)
 	defer cancel()
@@ -105,6 +107,11 @@ func (s *Service) CheckClosingPrices(ctx context.Context, now time.Time, include
 			status.State, status.Reason = "failed", holdingrequest.Classified(err).Code
 		case status.Pending != 0:
 			status.State, status.Reason = "pending", "closing_prices_unavailable"
+		}
+		if status.State == "complete" {
+			status.ConsecutiveFailures = 0
+		} else {
+			status.ConsecutiveFailures++
 		}
 	})
 	return err
@@ -255,7 +262,10 @@ func (s *Service) backfillPrice(ctx context.Context, request priceobservations.R
 		results = nil
 	}
 	cancel()
-	b.update(func(status *BackfillStatus) { status.Progress = wallet.Finish(priceErr) })
+	b.update(func(status *BackfillStatus) {
+		status.Progress = wallet.Finish(priceErr)
+		status.RetryCount += status.Progress.RetryCount
+	})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

@@ -73,15 +73,16 @@ func legacyScopePlan(accounts []string) scopePlan {
 }
 
 type Task struct {
-	Batch          string     `json:"batchId"`
-	Account        string     `json:"accountId"`
-	Wallet         string     `json:"wallet"`
-	State          string     `json:"state"`
-	Last           *time.Time `json:"lastSuccessAt"`
-	Reason         *string    `json:"reason"`
-	PositionReason string     `json:"positionReason,omitempty"`
-	TargetAt       *time.Time `json:"targetAt,omitempty"`
-	provider       string
+	Batch              string     `json:"batchId"`
+	Account            string     `json:"accountId"`
+	Wallet             string     `json:"wallet"`
+	State              string     `json:"state"`
+	Last               *time.Time `json:"lastSuccessAt"`
+	Reason             *string    `json:"reason"`
+	PositionReason     string     `json:"positionReason,omitempty"`
+	TargetAt           *time.Time `json:"targetAt,omitempty"`
+	provider           string
+	executionStartedAt *time.Time
 	holdingrequest.Progress
 }
 
@@ -383,6 +384,10 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 	defer s.requestProgress.Delete(key)
 	var r collection.Result
 	walletStarted := time.Now().UTC()
+	t.executionStartedAt = &walletStarted
+	startKey := walletStartedKey{key}
+	s.requestProgress.Store(startKey, walletStarted)
+	defer s.requestProgress.Delete(startKey)
 	walletCtx, stop := context.WithTimeout(ctx, s.execution.Timeouts.Wallet)
 	defer stop()
 	if round != nil {
@@ -488,9 +493,10 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 		return s.saveResult(ctx, t, state, reason, r)
 	}); err != nil {
 		slog.ErrorContext(persist, "persist current wallet result failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(err))
-		_, markErr := s.pool.Exec(persist, `UPDATE bifrost.current_runs SET state='failed',reason='结果保存失败',
-			retry_count=$4,retry_reason=$5,retry_stage=$6,retry_page=$7 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 AND state='running'`,
-			t.Batch, t.Account, t.Wallet, t.RetryCount, t.RetryReason, t.RetryStage, t.RetryPage)
+		_, markErr := s.pool.Exec(persist, `UPDATE bifrost.current_runs SET state='failed',reason='结果保存失败',execution_finished_at=clock_timestamp(),
+			retry_count=$4,retry_reason=$5,retry_stage=$6,retry_page=$7,quantity_started_at=COALESCE(quantity_started_at,$8)
+			WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 AND state='running'`,
+			t.Batch, t.Account, t.Wallet, t.RetryCount, t.RetryReason, t.RetryStage, t.RetryPage, t.executionStartedAt)
 		if markErr != nil {
 			slog.ErrorContext(persist, "record wallet failure state failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(markErr))
 		}

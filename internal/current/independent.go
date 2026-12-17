@@ -164,7 +164,7 @@ func (s *Service) loadMarket(ctx context.Context, round *priceRound, cache **mar
 
 	ctx = context.WithValue(ctx, batchTimeKey{}, round.target)
 	var book *collection.PriceBook
-	err := s.runPriceRequest(ctx, priority, func(ctx context.Context) (err error) {
+	_, err := s.runPriceRequest(ctx, priority, nil, func(ctx context.Context) (err error) {
 		book, err = read(ctx)
 		return err
 	})
@@ -172,13 +172,17 @@ func (s *Service) loadMarket(ctx context.Context, round *priceRound, cache **mar
 	return load.result
 }
 
-func (s *Service) runPriceRequest(ctx context.Context, priority holdingrequest.Priority, work func(context.Context) error) error {
+func (s *Service) runPriceRequest(ctx context.Context, priority holdingrequest.Priority, publish func(holdingrequest.Progress), work func(context.Context) error) (*holdingrequest.Progress, error) {
 	if s.requestGate == nil {
-		return s.execution.WithRequest(ctx, priority, work)
+		return nil, s.execution.WithRequest(ctx, priority, work)
 	}
-	requestCtx, wallet := s.execution.Requests(ctx, priority, nil)
-	return wallet.CollectionError(holdingrequest.Run(requestCtx, work))
+	requestCtx, wallet := s.execution.Requests(ctx, priority, publish)
+	err := wallet.CollectionError(holdingrequest.Run(requestCtx, work))
+	progress := wallet.Finish(err)
+	return &progress, err
 }
+
+type priceProgressKey struct{ claimID string }
 
 func (s *Service) enqueuePrice(round *priceRound, provider string, item holdings.Item, priority holdingrequest.Priority) *priceJob {
 	if item.Quantity.IsZero() || item.ValuationBlockedReason != "" {
@@ -215,7 +219,8 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 		tag, err := s.pool.Exec(ctx, `INSERT INTO bifrost.collection_price_tasks(target_at,instrument,started_at,state,claim_id)
 			VALUES($1,$2,$3,'running',$4)
 			ON CONFLICT(target_at,instrument) DO UPDATE SET started_at=EXCLUDED.started_at,finished_at=NULL,state='running',
-				claim_id=EXCLUDED.claim_id,reason=NULL,okx_fallback_state=NULL,okx_fallback_reason=NULL
+				claim_id=EXCLUDED.claim_id,reason=NULL,okx_fallback_state=NULL,okx_fallback_reason=NULL,
+				diagnostic_retry_count=NULL,diagnostic_retry_reason=NULL
 			WHERE collection_price_tasks.state='interrupted'`, round.target, instrument, time.Now().UTC(), claimID)
 		claimed = tag.RowsAffected() != 0
 		return err
@@ -237,13 +242,24 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 		}
 		return nil
 	}
+	key := priceProgressKey{claimID}
+	defer s.requestProgress.Delete(key)
 	var results []priceobservations.Observation
+	var progress *holdingrequest.Progress
 	err = holdingrequest.Run(ctx, func(ctx context.Context) error {
-		results = s.resolvePrice(ctx, round, item, instrument, priority)
+		results, progress = s.resolvePrice(ctx, round, item, instrument, priority, func(progress holdingrequest.Progress) {
+			s.requestProgress.Store(key, progress)
+		})
 		return nil
 	})
 	if err != nil {
 		results = []priceobservations.Observation{priceFailure(round, instrument, priceobservations.Shared, err)}
+	}
+	var retryCount *int
+	var retryReason *string
+	if progress != nil {
+		retryCount = &progress.RetryCount
+		retryReason = progress.RetryReason
 	}
 	saveCtx := ctx
 	// 超时后允许记录失败诊断，行情事实的写入仍受整轮截止限制。
@@ -261,9 +277,10 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 				fallbackState, fallbackReason = priceTaskResult(results[1])
 			}
 			tag, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks
-				SET finished_at=$3,state=$4,reason=$5,okx_fallback_state=$6,okx_fallback_reason=$7
+				SET finished_at=$3,state=$4,reason=$5,okx_fallback_state=$6,okx_fallback_reason=$7,
+					diagnostic_retry_count=$9,diagnostic_retry_reason=$10
 				WHERE target_at=$1 AND instrument=$2 AND state='running' AND claim_id=$8`, round.target, instrument, time.Now().UTC(),
-				state, optional(reason), optional(fallbackState), optional(fallbackReason), claimID)
+				state, optional(reason), optional(fallbackState), optional(fallbackReason), claimID, retryCount, retryReason)
 			if err != nil || tag.RowsAffected() == 0 {
 				return err
 			}
@@ -291,8 +308,8 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 		persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
 		_, markErr := s.pool.Exec(persist, `UPDATE bifrost.collection_price_tasks SET state='failed',
-			reason=$4,finished_at=clock_timestamp()
-			WHERE target_at=$1 AND instrument=$2 AND state='running' AND claim_id=$3`, round.target, instrument, claimID, reason)
+			reason=$4,finished_at=clock_timestamp(),diagnostic_retry_count=$5,diagnostic_retry_reason=$6
+			WHERE target_at=$1 AND instrument=$2 AND state='running' AND claim_id=$3`, round.target, instrument, claimID, reason, retryCount, retryReason)
 		return errors.Join(err, markErr)
 	}
 	return nil
@@ -305,7 +322,7 @@ func priceTaskResult(obs priceobservations.Observation) (string, string) {
 	return "succeeded", ""
 }
 
-func (s *Service) resolvePrice(ctx context.Context, round *priceRound, item holdings.Item, instrument string, priority holdingrequest.Priority) []priceobservations.Observation {
+func (s *Service) resolvePrice(ctx context.Context, round *priceRound, item holdings.Item, instrument string, priority holdingrequest.Priority, publish func(holdingrequest.Progress)) ([]priceobservations.Observation, *holdingrequest.Progress) {
 	asset := item.Asset
 	if item.Class == "us_equity" {
 		asset = strings.TrimPrefix(asset, "EQ_")
@@ -320,10 +337,11 @@ func (s *Service) resolvePrice(ctx context.Context, round *priceRound, item hold
 	priceCtx, stop := context.WithTimeout(ctx, s.execution.Timeouts.Price)
 	defer stop()
 	var result []priceobservations.Observation
+	var progress *holdingrequest.Progress
 	var err error
 	switch {
 	case item.Class == "us_equity" && s.independent.equity != nil:
-		err = s.runPriceRequest(priceCtx, priority, func(ctx context.Context) (err error) {
+		progress, err = s.runPriceRequest(priceCtx, priority, publish, func(ctx context.Context) (err error) {
 			result, err = priceobservations.ResolveLive(ctx, nil, s.independent.equity, request)
 			return err
 		})
@@ -333,9 +351,9 @@ func (s *Service) resolvePrice(ctx context.Context, round *priceRound, item hold
 		result, err = s.resolvePublicPrice(priceCtx, round, request, priority)
 	}
 	if err == nil {
-		return result
+		return result, progress
 	}
-	return []priceobservations.Observation{priceFailure(round, instrument, priceobservations.Shared, err)}
+	return []priceobservations.Observation{priceFailure(round, instrument, priceobservations.Shared, err)}, progress
 }
 
 func (s *Service) resolvePublicPrice(ctx context.Context, round *priceRound, request priceobservations.Request, priority holdingrequest.Priority) ([]priceobservations.Observation, error) {

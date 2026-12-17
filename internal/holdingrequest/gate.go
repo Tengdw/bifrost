@@ -31,6 +31,7 @@ type scopeGate struct {
 	persisting chan struct{}
 	rates      map[string]time.Time
 	circuits   map[endpoint]*circuit
+	requests   map[endpoint]*requestRecord
 	quotas     map[string]quotaUsage
 }
 

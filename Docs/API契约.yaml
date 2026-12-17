@@ -849,6 +849,22 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
+  "/sync/diagnostics":
+    get:
+      operationId: getCollectionDiagnostics
+      summary: 查看钱包、行情源请求和日终回补的实际运行状态
+      description: 无查询参数。受工作区会话保护，响应不缓存。请求身份只包含固定路由与适用的工作区账号，原因使用脱敏分类码。
+      responses:
+        '200':
+          description: 当前工作区的任务状态及最近日终原始失败。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CollectionDiagnostics'}
+        default:
+          description: 400 参数无效，401/403 未授权，503 读取失败。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
   "/sync/{batchId}":
     get:
       operationId: getSync
@@ -1941,6 +1957,104 @@ components:
         startedAt: {type: [string, 'null'], format: date-time}
         finishedAt: {type: [string, 'null'], format: date-time}
         durationMs: {type: [integer, 'null'], format: int64, minimum: 0}
+    DiagnosticTime:
+      type: [string, 'null']
+      format: date-time
+    DiagnosticRun:
+      type: object
+      required: [state, reason, lastSuccessAt, durationMs, consecutiveFailures, retryCount, nextRetryAt]
+      properties:
+        state: {type: string}
+        reason: {type: string, description: 脱敏分类码。空字符串表示没有错误原因。}
+        lastSuccessAt: {$ref: '#/components/schemas/DiagnosticTime'}
+        durationMs: {type: [integer, 'null'], minimum: 0}
+        consecutiveFailures: {type: integer, minimum: 0}
+        retryCount: {type: [integer, 'null'], minimum: 0, description: 任务的实际额外请求数。共享行情请求的重试在 requests 中查看。}
+        nextRetryAt: {$ref: '#/components/schemas/DiagnosticTime'}
+    CollectionDiagnostics:
+      type: object
+      required: [wallets, prices, requests, closingBackfill, closingFailures]
+      properties:
+        wallets:
+          type: array
+          description: 各账号和钱包最近一次执行。独立采集时以数量观察为准，旧批次使用原采集结果。
+          items:
+            allOf:
+            - $ref: '#/components/schemas/DiagnosticRun'
+            - type: object
+              required: [batchId, accountId, wallet, lastExecutedAt, requestPhase]
+              properties:
+                batchId: {type: string, format: uuid}
+                accountId: {type: string, format: uuid}
+                wallet: {$ref: '#/components/schemas/Wallet'}
+                lastExecutedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+                requestPhase: {enum: [queued, requesting, waiting, null]}
+        prices:
+          type: array
+          description: 每个标的及报价口径的最近一次实采任务。日终回补不改写此处的失败状态。
+          items:
+            allOf:
+            - $ref: '#/components/schemas/DiagnosticRun'
+            - type: object
+              required: [instrument, scope, targetAt, lastExecutedAt, requestPhase]
+              properties:
+                instrument: {type: string}
+                scope: {enum: [shared, okx_usdt_fallback]}
+                targetAt: {type: string, format: date-time}
+                lastExecutedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+                requestPhase: {enum: [queued, requesting, waiting, null]}
+        requests:
+          type: array
+          description: 本服务进程实际管理的请求。状态直接反映限频、熔断和恢复探测。请求连续失败次数按熔断作用域计算。
+          items:
+            allOf:
+            - $ref: '#/components/schemas/DiagnosticRun'
+            - type: object
+              required: [exchange, route, accountId, lastFailureReason, lastExecutedAt]
+              properties:
+                exchange: {type: string, description: 请求执行器的交易所或行情源作用域。}
+                route: {type: string, description: 固定路径，无查询字符串。}
+                accountId: {type: string, description: 工作区账号 UUID。公共请求为空字符串。}
+                lastFailureReason: {type: string, description: 最近实际请求失败的分类码。探测成功后保留。}
+                lastExecutedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+                state: {enum: [queued, requesting, waiting, succeeded, failed, rate_limited, exchange_banned, circuit_open, awaiting_probe, probing]}
+        closingBackfill:
+          allOf:
+          - $ref: '#/components/schemas/DiagnosticRun'
+          - type: object
+            required: [state, startedAt, finishedAt, targetAt, pending, filled, request]
+            properties:
+              state: {enum: [disabled, idle, running, pending, complete, failed, interrupted]}
+              startedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+              finishedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+              targetAt: {$ref: '#/components/schemas/DiagnosticTime'}
+              pending: {type: integer, minimum: 0, description: 已发现且仍需回补的请求数，包含已退避。}
+              filled: {type: integer, minimum: 0, description: 本轮成功补齐的请求数。}
+              request:
+                type: object
+                required: [requestPhase, retryCount, retryReason, retryStage, retryPage, nextRetryAt]
+                properties:
+                  requestPhase: {enum: [queued, requesting, waiting, null]}
+                  retryCount: {type: integer, minimum: 0}
+                  retryReason: {type: [string, 'null']}
+                  retryStage: {type: [string, 'null']}
+                  retryPage: {type: [integer, 'null'], minimum: 1}
+                  nextRetryAt: {$ref: '#/components/schemas/DiagnosticTime'}
+        closingFailures:
+          type: array
+          maxItems: 100
+          description: 最近的北京时间 23:45 实采及回补失败。相同标的、口径和时点补价后保留原失败，补取时间填入 recoveredAt。
+          items:
+            type: object
+            required: [instrument, scope, origin, targetAt, attemptedAt, reason, recoveredAt]
+            properties:
+              instrument: {type: string}
+              scope: {enum: [shared, okx_usdt_fallback]}
+              origin: {enum: [live, backfill]}
+              targetAt: {type: string, format: date-time}
+              attemptedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+              reason: {type: string}
+              recoveredAt: {$ref: '#/components/schemas/DiagnosticTime'}
     SyncObservations:
       type: object
       required: [batchId, targetAt, expectedScopes, quantities, prices]

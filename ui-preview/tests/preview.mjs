@@ -46,6 +46,34 @@ try {
     }
     console.log(width + "px · 7 screens");
   }
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(entry + "#/holdings");
+    await page.getByText("任务运行诊断", { exact: true }).click();
+    const scenario = page.getByLabel("诊断示例状态");
+    await page.getByText(/^交易所与行情源请求（/).click();
+    await page.getByText(/^日终原始失败记录（/).click();
+    await scenario.selectOption("limited");
+    await page.getByText("限频中", { exact: true }).waitFor();
+    await scenario.selectOption("circuit");
+    await page.getByText("熔断冷却中", { exact: true }).waitFor();
+    await scenario.selectOption("resumed");
+    await page.getByText("待回补", { exact: true }).waitFor();
+    await screenshot("diagnostics-limited-" + width);
+    await scenario.selectOption("probe");
+    await page.getByText("恢复探测中", { exact: true }).waitFor();
+    await scenario.selectOption("filled");
+    await page.getByText("行情已补齐", { exact: true }).waitFor();
+    await page.getByText("缺少合格行情", { exact: true }).filter({ visible: true }).waitFor();
+    await page.evaluate(() => {
+      localStorage.setItem("bifrost.amountsHidden", "true");
+      window.dispatchEvent(new Event("bifrost:amount-visibility"));
+    });
+    await page.getByText("****", { exact: true }).first().waitFor();
+    await screenshot("diagnostics-recovered-hidden-" + width);
+    await page.evaluate(() => localStorage.removeItem("bifrost.amountsHidden"));
+    await page.reload();
+  }
   await page.goto(entry);
   await page.reload();
   await link("最新采集").click();

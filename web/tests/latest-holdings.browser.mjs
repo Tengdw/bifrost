@@ -148,6 +148,17 @@ try {
   let historicalRetry = false;
   let delaySelection;
   let readProblem;
+  let diagnosticsPhase = "rate_limited";
+  const diagnosis = {
+    state: "succeeded",
+    reason: "",
+    lastExecutedAt: observedAt,
+    lastSuccessAt: observedAt,
+    durationMs: 21,
+    consecutiveFailures: 0,
+    retryCount: 0,
+    nextRetryAt: null,
+  };
   const queries = [];
   const posts = [];
   const screenshots = process.env.BIFROST_COLLECTION_SCREENSHOTS;
@@ -184,6 +195,72 @@ try {
     switch (path) {
       case "/api/v1/capabilities":
         return route.fulfill({ json: { mode } });
+      case "/api/v1/sync/diagnostics": {
+        const recovered = diagnosticsPhase === "succeeded";
+        return route.fulfill({
+          json: {
+            wallets: [
+              {
+                ...diagnosis,
+                batchId,
+                accountId,
+                wallet: "spot",
+                requestPhase: null,
+              },
+            ],
+            prices: [],
+            requests: [
+              {
+                ...diagnosis,
+                exchange: "binance",
+                route: "/api/v3/klines",
+                accountId: "",
+                state: diagnosticsPhase,
+                lastSuccessAt: recovered ? observedAt : null,
+                reason: recovered
+                  ? ""
+                  : diagnosticsPhase === "rate_limited"
+                    ? "rate_limited"
+                    : "circuit_open",
+                lastFailureReason: "rate_limited",
+                nextRetryAt:
+                  recovered || diagnosticsPhase === "probing"
+                    ? null
+                    : observedAt,
+                consecutiveFailures:
+                  diagnosticsPhase === "circuit_open" ? 5 : 0,
+              },
+            ],
+            closingBackfill: {
+              ...diagnosis,
+              state: recovered ? "complete" : "pending",
+              startedAt: observedAt,
+              finishedAt: observedAt,
+              targetAt: observedAt,
+              pending: recovered ? 0 : 2,
+              filled: recovered ? 2 : 0,
+              reason: recovered ? "" : "closing_prices_unavailable",
+              request: {
+                requestPhase: null,
+                retryReason: null,
+                retryCount: 0,
+                nextRetryAt: null,
+              },
+            },
+            closingFailures: [
+              {
+                instrument: "crypto:BTC",
+                scope: "shared",
+                origin: "live",
+                targetAt: observedAt,
+                attemptedAt: observedAt,
+                reason: "no_eligible_market_quote",
+                recoveredAt: recovered ? observedAt : null,
+              },
+            ],
+          },
+        });
+      }
       case "/api/v1/accounts":
         return route.fulfill({
           json: accounts.map((account) => ({
@@ -764,6 +841,39 @@ try {
     0,
   );
   await expectText(subtotal, /^800\.00$/);
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(origin + "/latest");
+  const diagnosticPanel = page.locator(".collection-diagnostics");
+  await page.getByText("任务运行诊断", { exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await diagnosticPanel.getByText(/^交易所与行情源请求（/).click();
+  await diagnosticPanel.getByText(/^日终原始失败记录（/).click();
+  await diagnosticPanel.getByText("限频中", { exact: true }).waitFor();
+  const requestCard = diagnosticPanel
+    .getByRole("article")
+    .filter({ hasText: "/api/v3/klines" });
+  assert.equal(await requestCard.getByLabel("未知").count(), 1);
+  await capture("diagnostics-rate-limited-1440");
+  diagnosticsPhase = "circuit_open";
+  await diagnosticPanel.getByText("熔断冷却中", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+    390,
+  );
+  diagnosticsPhase = "probing";
+  await diagnosticPanel.getByText("恢复探测中", { exact: true }).waitFor();
+  diagnosticsPhase = "succeeded";
+  await diagnosticPanel.getByText("行情已补齐", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    localStorage.setItem("bifrost.amountsHidden", "true");
+    window.dispatchEvent(new Event("bifrost:amount-visibility"));
+  });
+  await page.getByText("****", { exact: true }).first().waitFor();
+  await diagnosticPanel.getByText("缺少合格行情", { exact: true }).waitFor();
+  await capture("diagnostics-recovered-hidden-390");
+  await page.evaluate(() => localStorage.removeItem("bifrost.amountsHidden"));
 
   mode = "readonly";
   await page.goto(origin + "/latest?tab=replay");

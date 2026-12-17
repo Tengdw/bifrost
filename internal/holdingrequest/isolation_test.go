@@ -95,6 +95,73 @@ func TestCircuitIsScopedAndRecoveryProbesAreSingle(t *testing.T) {
 	})
 }
 
+func TestRequestDiagnosticsFollowRateLimitCircuitAndProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := holdingrequest.NewGate(nil)
+		slots := make(chan struct{}, 2)
+		call := func(send func(context.Context) error) error {
+			ctx, _ := holdingrequest.WithWallet(t.Context(), gate, slots, nil)
+			ctx = holdingrequest.WithEndpoint(ctx, "/balances", "")
+			return holdingrequest.Do(ctx, "mock", "shared", nil, send)
+		}
+		read := func(want string) holdingrequest.RequestStatus {
+			t.Helper()
+			rows := gate.RequestStatuses()
+			if len(rows) != 1 || rows[0].State != want {
+				t.Fatalf("want %s, got %+v", want, rows)
+			}
+			return rows[0]
+		}
+		done := make(chan error, 1)
+		go func() {
+			attempts := 0
+			done <- call(func(context.Context) error {
+				attempts++
+				if attempts == 1 {
+					return &holdingrequest.Failure{Code: holdingrequest.RateLimited, RetryAt: time.Now().Add(time.Second)}
+				}
+				return nil
+			})
+		}()
+		synctest.Wait()
+		limited := read("rate_limited")
+		if limited.NextRetryAt == nil || limited.LastSuccessAt != nil {
+			t.Fatalf("limited = %+v", limited)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		recovered := read("succeeded")
+		if recovered.RetryCount != 1 || recovered.LastSuccessAt == nil || recovered.DurationMS == nil || recovered.NextRetryAt != nil {
+			t.Fatalf("recovered = %+v", recovered)
+		}
+		unavailable := func(context.Context) error {
+			return &holdingrequest.Failure{Code: holdingrequest.UpstreamUnavailable}
+		}
+		_ = call(unavailable)
+		_ = call(unavailable)
+		open := read("circuit_open")
+		if open.ConsecutiveFailures != 5 || open.LastSuccessAt == nil || open.NextRetryAt == nil {
+			t.Fatalf("open = %+v", open)
+		}
+		time.Sleep(time.Until(*open.NextRetryAt))
+		read("awaiting_probe")
+		release := make(chan struct{})
+		go func() {
+			done <- call(func(context.Context) error { <-release; return nil })
+		}()
+		synctest.Wait()
+		read("probing")
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if restored := read("succeeded"); restored.ConsecutiveFailures != 0 || restored.NextRetryAt != nil {
+			t.Fatalf("restored = %+v", restored)
+		}
+	})
+}
+
 func TestExecutorReservesCapacityAndServesPriority(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		executor := holdingrequest.NewExecutor(holdingrequest.DefaultTimeouts(), holdingrequest.NewGate(nil), 2, 2)

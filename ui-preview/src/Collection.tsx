@@ -21,6 +21,7 @@ import type { ReplayEventRow } from "../../web/src/features/replay/ReplayResultV
 import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
+import { CollectionDiagnosticsExample } from "./CollectionDiagnosticsExample";
 
 type Page = "holdings" | "positions" | "replay";
 type Scenario = PreviewScenario | "empty" | "error";
@@ -298,6 +299,12 @@ export function Collection({
         </CollectionToolbar>
       }
     >
+      {page === "holdings" && (
+        <CollectionDiagnosticsExample
+          accountNames={new Map(accounts.map(({ id, name }) => [id, name]))}
+          selected={account === "all" ? [] : [account]}
+        />
+      )}
       {added || scenario === "empty" ? (
         <section className="panel blank-state">
           <h2>暂无采集快照</h2>

@@ -2,6 +2,7 @@ package current
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -134,6 +135,15 @@ func TestClosingBackfillAtStartupDoesNotBlockRefreshAndResumesAfterCancel(t *tes
 	historyQuote(t, pool, id, start, "80")
 	historyCash(t, pool, id, dayStart(start).AddDate(0, 0, 1), "99")
 
+	// The live failure remains independently readable after historical recovery.
+	original := priceobservations.Observation{
+		Key:      priceobservations.Key{Instrument: "instrument:" + id, Scope: priceobservations.Shared},
+		TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Reason: priceobservations.MissingQuote,
+	}
+	if _, err := priceobservations.NewStore(pool).Write(t.Context(), original); err != nil {
+		t.Fatal(err)
+	}
+
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	svc := NewService(ctx, pool, func(ctx context.Context, _, _ string, _ *collection.PriceBook) (collection.Result, error) {
@@ -171,6 +181,7 @@ func TestClosingBackfillAtStartupDoesNotBlockRefreshAndResumesAfterCancel(t *tes
 	if status := svc.ClosingPriceBackfillStatus(); status.State != "running" || status.Pending < 1 || !status.TargetAt.Equal(target) {
 		t.Fatalf("active diagnostic = %+v", status)
 	}
+	readClosingDiagnostics(t, svc, original, false)
 	tasks, err := svc.Refresh(ctx, []string{id}, []string{"spot"})
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("normal refresh = %+v %v", tasks, err)
@@ -214,6 +225,32 @@ func TestClosingBackfillAtStartupDoesNotBlockRefreshAndResumesAfterCancel(t *tes
 		t.Fatal(err)
 	}
 	assertHistoryJSON(t, historyRequest(t, resumed, "/api/v1/calendar/2010-05-12?accountIds="+id), `"closingUsd":"204"`)
+	readClosingDiagnostics(t, resumed, original, true)
+}
+
+func readClosingDiagnostics(t *testing.T, svc *Service, original priceobservations.Observation, recovered bool) {
+	t.Helper()
+	response := historyRequest(t, svc, "/api/v1/sync/diagnostics")
+	var diagnostics collectionDiagnosis
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &diagnostics) != nil {
+		t.Fatalf("closing diagnostics HTTP %d", response.Code)
+	}
+	status := diagnostics.ClosingBackfill
+	if !recovered && (status.State != "running" || status.Pending < 1 || status.DurationMS != nil) {
+		t.Fatalf("active closing diagnostics: %+v", status)
+	}
+	if recovered && (status.Filled < 1 || status.LastSuccessAt == nil || status.DurationMS == nil) {
+		t.Fatalf("completed closing diagnostics: %+v", status)
+	}
+	for _, row := range diagnostics.ClosingFailures {
+		if row.Instrument == original.Instrument && row.Origin == "live" && row.TargetAt.Equal(original.TargetAt) {
+			if row.Reason != string(original.Reason) || (row.Recovered != nil) != recovered {
+				t.Fatalf("closing evidence: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("original failure missing from closing diagnostics")
 }
 
 func TestClosingBackfillPersistsProviderCooldown(t *testing.T) {

@@ -16,6 +16,7 @@ import {
   scopeLabel,
 } from "../../shared/accountScopes";
 import { Latest } from "./Latest";
+import { LiveCollectionDiagnostics } from "./LiveCollectionDiagnostics";
 import { Replay } from "../replay/Replay";
 import {
   accountReplayOrigin,
@@ -621,6 +622,18 @@ export function Workspace({
         followWorkspaceLink(event, navigateAccountReplayWorkspace)
       }
       controls={controls}
+      diagnostics={
+        managed &&
+        tab === "holdings" &&
+        !linkedAccountUnavailable && (
+          <LiveCollectionDiagnostics
+            accounts={items}
+            selected={selected}
+            revision={version}
+            onUnauthorized={onUnauthorized}
+          />
+        )
+      }
       replay={replay}
       replayReturn={
         replayOrigin && (

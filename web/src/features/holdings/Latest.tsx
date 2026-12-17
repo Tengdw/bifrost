@@ -103,6 +103,7 @@ export function Latest({
   tabs,
   onTabClick,
   controls,
+  diagnostics,
   replay,
   replayReturn,
   onUnauthorized,
@@ -115,6 +116,7 @@ export function Latest({
   tabs: ComponentProps<typeof CollectionLayout>["tabs"];
   onTabClick: ComponentProps<typeof CollectionLayout>["onLinkClick"];
   controls?: ReactNode;
+  diagnostics?: ReactNode;
   replay?: ReactNode;
   replayReturn?: ReactNode;
   onUnauthorized: () => void;
@@ -198,6 +200,7 @@ export function Latest({
       replayReturn={replayReturn}
       onLinkClick={onTabClick}
     >
+      {diagnostics}
       {children}
     </CollectionLayout>
   );

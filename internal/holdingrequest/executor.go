@@ -47,6 +47,11 @@ func NewExecutor(timeouts Timeouts, gate *Gate, requests, database int) *Executo
 	}
 }
 
+// RequestStatuses returns diagnostics from the executor’s shared request gate.
+func (e *Executor) RequestStatuses() []RequestStatus {
+	return e.gate.RequestStatuses()
+}
+
 type requestContext struct {
 	executor *Executor
 	priority Priority
