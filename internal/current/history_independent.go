@@ -80,14 +80,16 @@ func (s *Service) loadIndependentHistory(ctx context.Context, from, to, today ti
 	for date := from; !date.After(last); date = date.AddDate(0, 0, 1) {
 		target := date.Add(23*time.Hour + 45*time.Minute)
 		key := date.Format(dateLayout)
-		point, err := s.readIndependentPoint(ctx, historyAnchor{target, target}, selected, manual[key], overview && date.Equal(to))
+		request := valuation.Request{TargetAt: target, AsOf: target, AccountIDs: selected}
+		point, err := s.readIndependentPoint(ctx, request, manual[key], overview && date.Equal(to))
 		if err != nil {
 			return h, err
 		}
 		h.points[key] = point
 	}
 	if anchor != nil && !today.Before(from) && !today.After(to) {
-		point, err := s.readIndependentPoint(ctx, *anchor, selected, nil, false)
+		request := valuation.Request{TargetAt: anchor.TargetAt, AsOf: anchor.AsOf, AccountIDs: selected, CurrentScope: true}
+		point, err := s.readIndependentPoint(ctx, request, nil, false)
 		if err != nil {
 			return h, err
 		}
@@ -146,10 +148,15 @@ func (s *Service) loadManualHistory(ctx context.Context, from, to, today time.Ti
 	return result, nil
 }
 
-func (s *Service) readIndependentPoint(ctx context.Context, anchor historyAnchor, selected []string, manual map[string]manualHistoryEstimate, withOverview bool) (independentPoint, error) {
-	result, err := s.ValuationAt(ctx, valuation.Request{TargetAt: anchor.TargetAt, AsOf: anchor.AsOf, AccountIDs: selected})
+func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Request, manual map[string]manualHistoryEstimate, withOverview bool) (independentPoint, error) {
+	result, err := s.ValuationAt(ctx, request)
 	if err != nil {
 		return independentPoint{}, err
+	}
+	anchor := historyAnchor{TargetAt: result.TargetAt, AsOf: result.AsOf}
+	stalenessAt := anchor.TargetAt
+	if request.CurrentScope {
+		stalenessAt = anchor.AsOf
 	}
 	point := independentPoint{valuationPoint: valuationPoint{historyAnchor: anchor, Totals: result.Totals},
 		accounts: make(map[string]historyAccountPoint, len(result.Accounts))}
@@ -170,10 +177,10 @@ func (s *Service) readIndependentPoint(ctx context.Context, anchor historyAnchor
 			}
 		} else {
 			for _, wallet := range account.Wallets {
-				point.observeSource(&point.QuantityStaleness, wallet.QuantitySource)
+				point.observeSource(&point.QuantityStaleness, wallet.QuantitySource, stalenessAt)
 				for _, holding := range wallet.Holdings {
-					point.observeSource(&point.QuantityStaleness, holding.QuantitySource)
-					point.observeSource(&point.PriceStaleness, holding.PriceSource)
+					point.observeSource(&point.QuantityStaleness, holding.QuantitySource, stalenessAt)
+					point.observeSource(&point.PriceStaleness, holding.PriceSource, stalenessAt)
 				}
 			}
 			if withOverview {
@@ -234,7 +241,7 @@ func (p *independentPoint) noteObservation(at *time.Time) {
 	}
 }
 
-func (p *independentPoint) observeSource(summary *string, source valuation.Source) {
+func (p *independentPoint) observeSource(summary *string, source valuation.Source, stalenessAt time.Time) {
 	p.noteObservation(source.SourceAt)
 	if source.State != valuation.Carried && source.State != valuation.Unverified {
 		return
@@ -242,7 +249,7 @@ func (p *independentPoint) observeSource(summary *string, source valuation.Sourc
 	if source.SourceAt == nil {
 		return
 	}
-	age := p.TargetAt.Sub(*source.SourceAt)
+	age := stalenessAt.Sub(*source.SourceAt)
 	switch {
 	case age > 24*time.Hour:
 		*summary = "over_24h"

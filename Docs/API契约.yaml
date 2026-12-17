@@ -171,6 +171,10 @@ paths:
                 required: [mode]
                 properties:
                   mode: {type: string, enum: [snapshot, synthetic, readonly]}
+                  independentSnapshots:
+                    type: boolean
+                    default: false
+                    description: 为 true 时启用独立快照看板读取。切换验收前保持 false。
   "/accounts/providers":
     get:
       operationId: listProviders
@@ -342,6 +346,10 @@ paths:
       summary: 按时点读取独立数量与行情估值
       description: 账号、钱包与持仓共享一次来源选择。缺价或首次失败时保留部分结果。
       parameters:
+      - name: basis
+        in: query
+        schema: {type: string, enum: [latest]}
+        description: 当前资产分析按 asOf 选择启用账号和钱包范围，仍按 targetAt 限定观察目标。历史查询省略此参数。
       - name: targetAt
         in: query
         required: true
@@ -359,7 +367,7 @@ paths:
           type: array
           uniqueItems: true
           items: {type: string, format: uuid}
-        description: 重复参数选择账号。省略为目标时点已启用且尚未停用的账号。
+        description: 重复参数选择账号。省略时为查询范围时点已启用且尚未停用的所有账号。
       responses:
         '200':
           description: 估值和独立来源。首次失败是正常的未知结果。
@@ -939,7 +947,7 @@ components:
     HistoryCutoff:
       name: asOf
       in: query
-      description: 独立快照开启且指定 targetAt 时可用。复制同屏 /valuation 返回的 asOf，限定本轮实际观察截止；默认等于 targetAt。不得早于 targetAt 或晚于服务端当前时间。
+      description: 独立快照开启且指定 targetAt 时可用。复制同屏 /valuation 返回的 asOf，限定本轮实际观察截止，并用于今日账号范围和沿用时长；默认等于 targetAt。不得早于 targetAt 或晚于服务端当前时间。
       schema: {type: string, format: date-time}
   requestBodies:
     WebAuthnResponse:
@@ -1082,7 +1090,7 @@ components:
         fxSource: {type: string}
     ValuedHolding:
       type: object
-      required: [key, asset, assetClass, instrumentKey, quantity, priceUsd, valueUsd, quantitySource, priceSource]
+      required: [key, asset, assetClass, instrumentKey, present, quantity, priceUsd, valueUsd, quantitySource, priceSource]
       properties:
         key: {type: string}
         asset: {type: string}
@@ -1093,6 +1101,7 @@ components:
         assetClass: {type: string}
         symbol: {type: string}
         instrumentKey: {type: string}
+        present: {type: boolean, description: 本次采用的数量版本仍包含该持仓。为 false 的清仓记录保留供追溯。}
         quantity: {$ref: '#/components/schemas/NullableDecimal'}
         priceUsd: {$ref: '#/components/schemas/NullableDecimal'}
         valueUsd: {$ref: '#/components/schemas/NullableDecimal'}
@@ -1124,13 +1133,44 @@ components:
       allOf:
       - $ref: '#/components/schemas/ValuationTotals'
       - type: object
-        required: [targetAt, asOf, accounts]
+        required: [targetAt, asOf, accounts, distribution]
         properties:
           targetAt: {type: string, format: date-time}
           asOf: {type: string, format: date-time}
           accounts:
             type: array
             items: {$ref: '#/components/schemas/AccountValuation'}
+          distribution:
+            type: object
+            required: [accounts, wallets, classes, symbols]
+            description: 所有分组共享本响应采用的逐钱包和逐项估值。已知组合金额为正且无负持仓时，以组合 pricedSubtotalUsd 为统一分母。
+            properties:
+              accounts:
+                type: array
+                items: {$ref: '#/components/schemas/ValuationAllocation'}
+              wallets:
+                type: array
+                items: {$ref: '#/components/schemas/ValuationAllocation'}
+              classes:
+                type: array
+                items: {$ref: '#/components/schemas/ValuationAllocation'}
+              symbols:
+                type: array
+                items: {$ref: '#/components/schemas/ValuationAllocation'}
+    ValuationAllocation:
+      allOf:
+      - $ref: '#/components/schemas/ValuationTotals'
+      - type: object
+        required: [key, share]
+        properties:
+          key: {type: string, description: 账号 ID、钱包、资产类别或标的身份。}
+          share:
+            $ref: '#/components/schemas/NullableDecimal'
+            description: 此组已知小计占组合已知小计的比例。全未知、分母非正或含负持仓时为空。
+          symbol: {type: string}
+          assetClass: {type: string}
+          market: {type: string}
+          instrumentId: {type: string}
     Decimal:
       type: string
       pattern: "^-?[0-9]+(\\.[0-9]+)?$"

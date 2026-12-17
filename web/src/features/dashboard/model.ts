@@ -1,3 +1,4 @@
+import type { ValuationAccount } from "../../api/valuation";
 import { assetClassLabel } from "../../shared/assetLabels";
 
 export type Amount = string | null;
@@ -99,6 +100,7 @@ export interface AllocationGroup {
   valueUsd: Amount;
   pricedSubtotalUsd?: Amount;
   share: Amount;
+  estimated?: boolean;
   coverage: Coverage;
 }
 
@@ -175,6 +177,10 @@ export interface AllocationAccount {
   totalUsd: Amount;
   wallets: AllocationGroup[];
   collection?: AccountCollection;
+  valuation?: ValuationAccount;
+  pricedSubtotalUsd?: Amount;
+  estimated?: boolean;
+  share?: Amount;
 }
 
 export interface AccountCollection {
@@ -195,6 +201,12 @@ export interface Overview {
   symbols: SymbolGroup[];
   accounts: AllocationAccount[];
   excludedAccountIds?: string[];
+  independent?: {
+    targetAt: string;
+    asOf: string;
+    estimated: boolean;
+    classes: AllocationGroup[];
+  };
 }
 
 export interface AccountOption {

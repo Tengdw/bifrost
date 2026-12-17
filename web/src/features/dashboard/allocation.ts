@@ -47,6 +47,7 @@ export function symbolAllocation(
   const other = small.length
     ? {
         key: "其他",
+        estimated: small.some((entry) => entry.estimated),
         name: "其他",
         valueUsd: sumDecimals(values),
         share: sumDecimals(shares),

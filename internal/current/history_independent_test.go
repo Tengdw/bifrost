@@ -138,6 +138,45 @@ func TestIndependentHistoryPinsTodayAndComparesPeriodEndpoints(t *testing.T) {
 	}
 }
 
+func TestIndependentHistoryUsesLatestValuationScopeAndTimes(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	today := dayStart(time.Now())
+	target, cutoff := today, today.Add(2*time.Second)
+	a := historyAccount(t, pool, today.AddDate(0, 0, -1))
+	newlyBound := historyAccount(t, pool, target.Add(time.Second))
+	observed := target.Add(-time.Hour + time.Second)
+	historyScope(t, pool, a, observed, "spot")
+	historyCash(t, pool, a, observed, "100")
+	query := url.Values{"accountIds": {a, newlyBound}, "basis": {"latest"},
+		"targetAt": {target.Format(time.RFC3339)}, "asOf": {cutoff.Format(time.RFC3339)}}
+	valuation := historyRequest(t, svc, "/api/v1/valuation?"+query.Encode())
+	assertHistoryJSON(t, valuation, `"availableTotalUsd":null`, `"pricedSubtotalUsd":"100"`,
+		`"accountId":"`+newlyBound+`"`)
+	day := historyRequest(t, svc, "/api/v1/calendar/"+today.Format(dateLayout)+"?"+query.Encode())
+	assertHistoryJSON(t, day, `"closingUsd":null`, `"pricedSubtotalUsd":"100"`,
+		`"accountId":"`+newlyBound+`","reason":"outside_opening_scope"`)
+	var card struct {
+		historyAnchor
+	}
+	var todayValue struct {
+		Opening valuationPoint `json:"openingValuation"`
+		Closing valuationPoint `json:"closingValuation"`
+	}
+	if err := json.Unmarshal(valuation.Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(day.Body.Bytes(), &todayValue); err != nil {
+		t.Fatal(err)
+	}
+	if !todayValue.Closing.TargetAt.Equal(card.TargetAt) || !todayValue.Closing.AsOf.Equal(card.AsOf) {
+		t.Fatalf("closing valuation anchor = %+v, latest valuation anchor = %+v", todayValue.Closing.historyAnchor, card.historyAnchor)
+	}
+	if todayValue.Opening.QuantityStaleness != "under_1h" || todayValue.Closing.QuantityStaleness != "1h_to_24h" {
+		t.Fatalf("opening quantity staleness = %q, latest closing quantity staleness = %q",
+			todayValue.Opening.QuantityStaleness, todayValue.Closing.QuantityStaleness)
+	}
+}
+
 func historyScope(t *testing.T, pool *pgxpool.Pool, id string, at time.Time, wallet string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes)

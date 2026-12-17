@@ -9,6 +9,7 @@ import {
   historyWindow,
   latestOverview,
 } from "../../api/dashboard";
+import { latestValuation } from "../../api/valuation";
 import { Dashboard } from "./Dashboard";
 import {
   allAccounts,
@@ -16,7 +17,13 @@ import {
   selectedAccountIds,
   shanghaiDate,
 } from "./model";
-import type { Calendar, Daily, DashboardSelection, Performance } from "./model";
+import type {
+  Calendar,
+  Daily,
+  DashboardSelection,
+  Overview,
+  Performance,
+} from "./model";
 import { accountLabel } from "../../shared/accountScopes";
 
 type Load<T> =
@@ -83,8 +90,10 @@ function historyNotice(
 
 export function DashboardPage({
   onUnauthorized,
+  independentSnapshots = false,
 }: {
   navigation?: ReactNode;
+  independentSnapshots?: boolean;
   onUnauthorized: () => void;
 }) {
   const [latestDate, setLatestDate] = useState(shanghaiDate);
@@ -101,14 +110,19 @@ export function DashboardPage({
   const [accountResult, setAccounts] = useState<Load<Account[]>>();
   const [accountLookup, setAccountLookup] = useState<Load<Account[]>>();
   const [overview, setOverview] =
-    useState<Load<Awaited<ReturnType<typeof latestOverview>>>>();
+    useState<Load<(Overview & { batchId?: string }) | null>>();
   const [today, setToday] = useState<Load<Daily>>();
   const [performance, setPerformance] = useState<Load<Performance>>();
   const [calendar, setCalendar] = useState<Load<Calendar>>();
 
   const accountId = selection.account;
   const { range, month } = selection;
-  const dayKey = JSON.stringify([accountId, latestDate, revision]);
+  const dayKey = JSON.stringify([
+    accountId,
+    latestDate,
+    revision,
+    independentSnapshots,
+  ]);
   const accountKey = String(revision);
   const currentAccounts = current(accountResult, accountKey);
   const currentAccountLookup = current(accountLookup, accountKey);
@@ -116,20 +130,16 @@ export function DashboardPage({
   const accountList = data(currentAccounts);
   const readyOverview = data(currentOverview);
   const batchId = readyOverview?.batchId;
-  const valuation =
-    readyOverview && "independent" in readyOverview
-      ? readyOverview.independent
-      : undefined;
-  const historyAnchor =
-    valuation &&
-    typeof valuation === "object" &&
-    "targetAt" in valuation &&
-    typeof valuation.targetAt === "string" &&
-    "asOf" in valuation &&
-    typeof valuation.asOf === "string"
-      ? (valuation as { targetAt: string; asOf: string })
-      : undefined;
-  const historyKey = JSON.stringify([dayKey, batchId, historyAnchor]);
+  const historyAnchor = independentSnapshots
+    ? readyOverview?.independent
+    : undefined;
+  const historyKey = JSON.stringify([
+    dayKey,
+    batchId,
+    historyAnchor?.targetAt,
+    historyAnchor?.asOf,
+  ]);
+  const todayHistoryAvailable = !independentSnapshots || Boolean(historyAnchor);
   const todayKey = [historyKey, todayRevision].join("/");
   const performanceKey = [historyKey, range, performanceRevision].join("/");
   const calendarKey = [historyKey, month, calendarRevision].join("/");
@@ -200,7 +210,9 @@ export function DashboardPage({
     let retry: number | undefined;
     const readOverview = () => {
       observe(
-        latestOverview(controller.signal, ids, names),
+        independentSnapshots
+          ? latestValuation(controller.signal, ids, names)
+          : latestOverview(controller.signal, ids, names),
         controller.signal,
         dayKey,
         setOverview,
@@ -222,7 +234,7 @@ export function DashboardPage({
       controller.abort();
       window.clearTimeout(retry);
     };
-  }, [ids, accountList, dayKey]);
+  }, [ids, accountList, dayKey, independentSnapshots]);
 
   useEffect(() => {
     if (!readyOverview || !needsAccountLookup) return;
@@ -237,7 +249,7 @@ export function DashboardPage({
   }, [accountKey, needsAccountLookup, readyOverview]);
 
   useEffect(() => {
-    if (!overviewSettled || !ids) return;
+    if (!overviewSettled || !ids || !todayHistoryAvailable) return;
     const controller = new AbortController();
     observe(
       historyDay(controller.signal, ids, latestDate, batchId, historyAnchor),
@@ -246,7 +258,15 @@ export function DashboardPage({
       setToday,
     );
     return () => controller.abort();
-  }, [ids, batchId, historyAnchor, todayKey, latestDate, overviewSettled]);
+  }, [
+    ids,
+    batchId,
+    historyAnchor,
+    todayKey,
+    latestDate,
+    overviewSettled,
+    todayHistoryAvailable,
+  ]);
 
   useEffect(() => {
     if (!overviewSettled || !ids) return;
@@ -288,7 +308,7 @@ export function DashboardPage({
 
   const problems = [
     [currentAccounts, "账号列表"],
-    [currentOverview, "最新采集"],
+    [currentOverview, independentSnapshots ? "资产估值" : "最新采集"],
   ] as const;
   const failed = problems
     .filter(([result]) => result?.state === "error")
@@ -342,13 +362,13 @@ export function DashboardPage({
       excludedAccountNames={excludedAccountIds.map(accountName)}
       historicalSummaries={overviewSettled && !batchId && !historyAnchor}
       today={data(currentToday)}
-      todayDetailDisabled={!historyAvailable}
+      todayDetailDisabled={!historyAvailable || !todayHistoryAvailable}
       performance={data(currentPerformance)}
       calendar={data(currentCalendar)}
       todayNotice={historyNotice(
         currentToday,
         "今日明细",
-        historyAvailable,
+        historyAvailable && todayHistoryAvailable,
         () => retryToday((value) => value + 1),
       )}
       performanceNotice={historyNotice(

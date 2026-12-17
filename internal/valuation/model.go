@@ -22,6 +22,9 @@ type Request struct {
 	AsOf time.Time
 	// AccountIDs selects accounts enabled at the target. An empty list selects all.
 	AccountIDs []string
+	// CurrentScope selects accounts enabled at AsOf for the current dashboard.
+	// Observation targets are still bounded by TargetAt.
+	CurrentScope bool
 	// Scopes pins the caller's recorded account and wallet scope, if supplied.
 	Scopes []AccountScope
 }
@@ -77,6 +80,7 @@ type Holding struct {
 	Quantity       *decimal.Decimal `json:"quantity"`
 	UnitUSD        *decimal.Decimal `json:"priceUsd"`
 	ValueUSD       *decimal.Decimal `json:"valueUsd"`
+	Present        bool             `json:"present"`
 	QuantitySource Source           `json:"quantitySource"`
 	PriceSource    Source           `json:"priceSource"`
 }

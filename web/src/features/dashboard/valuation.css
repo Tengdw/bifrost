@@ -1,0 +1,86 @@
+.valuation-label {
+  display: inline-block;
+  margin-inline-start: 0.35rem;
+  color: var(--ink-muted, #4b5563);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.valuation-details {
+  display: grid;
+  gap: 1rem;
+}
+
+.valuation-details :is(h3, h4, p) {
+  margin: 0;
+}
+
+.valuation-wallet {
+  padding-block: 0.6rem;
+  border-top: 1px solid #e2e8f0;
+}
+
+.valuation-holding {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0.5rem 0 0;
+  padding: 0.65rem;
+  border-radius: 0.35rem;
+  background: #f8fafc;
+  overflow-wrap: anywhere;
+}
+
+.valuation-holding dt,
+.valuation-holding small {
+  display: block;
+  color: #475569;
+  font-size: 0.75rem;
+}
+
+.valuation-holding dd {
+  margin: 0;
+}
+
+.valuation-source button {
+  padding: 0.1rem 0.35rem;
+  border: 1px solid currentColor;
+  border-radius: 0.25rem;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 0.75rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.valuation-source button[data-level="yellow"] {
+  color: #714700;
+  background: #fef9c3;
+}
+
+.valuation-source button[data-level="orange"] {
+  color: #8a300b;
+  background: #ffedd5;
+}
+
+.valuation-source button[data-level="red"] {
+  color: #9f1239;
+  background: #ffe4e6;
+}
+
+.valuation-source-details:not([hidden]) {
+  display: block;
+  margin-block: 0.25rem;
+  color: #334155;
+  font-size: 0.75rem;
+}
+
+.valuation-source-details span {
+  display: block;
+}
+
+@media (max-width: 600px) {
+  .valuation-holding {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

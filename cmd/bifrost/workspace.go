@@ -42,7 +42,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 	mux.Handle("GET /api/v1/display-precision", httpapi.DisplayPrecision(displayRules.Config))
 	mux.HandleFunc("GET /api/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"mode": mode})
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": mode, "independentSnapshots": false})
 	})
 	if mode == "snapshot" {
 		mux.Handle("/api/", httpapi.New(postgres.Store{Pool: pool}))
