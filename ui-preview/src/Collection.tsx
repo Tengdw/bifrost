@@ -50,6 +50,7 @@ interface CollectionProps {
 interface Batch {
   accounts: AccountIndex[];
   wallets: Wallet[];
+  targetAt: number;
 }
 
 const walletLabels: Record<Wallet, string> = {
@@ -64,10 +65,11 @@ const accountWallets: Wallet[][] = [
   ["funding", "earn", "trading"],
 ];
 const allWallets: Wallet[] = ["spot", "funding", "earn", "usdm", "trading"];
-const initialBatch: Batch = { accounts: [0, 1], wallets: allWallets };
 const tabs = collectionTabs.map((tab) => ({ ...tab, href: "#/" + tab.page }));
 const startReplayDate = "2026-11-06";
 const initialObservation = Date.parse(latestDate + "T14:30:00+08:00");
+const initialBatch: Batch = { accounts: [0, 1], wallets: allWallets, targetAt: initialObservation };
+
 const readPreviewPriceHistory: typeof readCollectionPriceHistory =
   async (instrument, scope) => previewPriceHistory(initialObservation, instrument, scope);
 const observationClock = new Intl.DateTimeFormat("sv-SE", {
@@ -168,6 +170,11 @@ export function Collection({
   const amountsHidden = useAmountsHidden();
   const [walletSelection, setWalletSelection] = useState<Wallet[] | null>(null);
   const [batch, setBatch] = useState(initialBatch);
+  const [quantityAttempt, setQuantityAttempt] = useState<{
+    batch: Batch;
+    state: "running" | "failed";
+    scenario: Scenario;
+  } | null>(null);
   const [pending, setPending] = useState<"read" | "collect" | null>(null);
   const [feedback, setFeedback] = useState<{ scenario: Scenario; account: string; text: string } | null>(
     null,
@@ -212,12 +219,19 @@ export function Collection({
 
   function refresh(action: "read" | "collect") {
     if (pending || added || (action === "collect" && !selectedWallets.length)) return;
+    const nextBatch = action === "collect" ? {
+      accounts: enabled,
+      wallets: selectedWallets,
+      targetAt: (quantityAttempt?.batch.targetAt ?? batch.targetAt) + 15 * 60 * 1000,
+    } : null;
+    if (nextBatch) setQuantityAttempt({ batch: nextBatch, state: "running", scenario });
     setPending(action);
     setFeedback(null);
     timer.current = setTimeout(() => {
       timer.current = null;
       setPending(null);
       if (scenario === "error") {
+        if (nextBatch) setQuantityAttempt({ batch: nextBatch, state: "failed", scenario });
         setFeedback({
           scenario,
           account,
@@ -225,8 +239,9 @@ export function Collection({
         });
         return;
       }
-      if (action === "collect") {
-        setBatch({ accounts: enabled, wallets: selectedWallets });
+      if (nextBatch) {
+        setBatch(nextBatch);
+        setQuantityAttempt(null);
         if (scenario === "empty") onCollected();
       }
       setFeedback({ scenario, account, text: action === "read" ? "已重新读取示例批次。" : "模拟采集完成。" });
@@ -242,9 +257,10 @@ export function Collection({
           ? feedback.text
           : "";
 
-  const walletTasks = added || scenario === "empty" ? 0 : batch.accounts
-    .filter((index) => accountIndices.includes(index))
-    .flatMap((index) => accountWallets[index].filter((wallet) => batch.wallets.includes(wallet)))
+  const activeAttempt = quantityAttempt?.scenario === scenario ? quantityAttempt : null;
+  const quantityBatch = activeAttempt?.batch ?? batch;
+  const walletTasks = added || (scenario === "empty" && !activeAttempt) ? 0 : accountIndices
+    .flatMap((index) => allWallets.filter((wallet) => wasCollected(quantityBatch, index, wallet)))
     .length;
   const counts = (values: Partial<CollectionCounts> = {}): CollectionCounts => ({
     total: 0, succeeded: 0, failed: 0, running: 0, waitingRetry: 0,
@@ -303,9 +319,10 @@ export function Collection({
         >
           <CollectionProgress
             error={scenario === "error"}
+            quantityError={scenario === "error" && !activeAttempt}
             quantity={{
-              targetAt: walletTasks ? new Date(initialObservation).toISOString() : null,
-              ...counts({ total: walletTasks, succeeded: walletTasks }),
+              targetAt: walletTasks ? new Date(quantityBatch.targetAt).toISOString() : null,
+              ...counts({ total: walletTasks, [activeAttempt?.state ?? "succeeded"]: walletTasks }),
             }}
             prices={prices}
           />

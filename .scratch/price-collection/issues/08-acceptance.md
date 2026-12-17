@@ -69,3 +69,26 @@ git diff --check
 ```
 
 浏览器使用本机 Chromium，需自定义路径时设置 `CHROME_BIN`。正式页面的 mock 在浏览器内完成，离线示例直接读取本次构建的单文件。
+
+### 2026-12-18 审查修复复验
+
+按专项 Testing Decisions 使用长桥 HTTP mock、隔离库持久化和 API 读回，以及正式页 mock 与离线示例的浏览器交互。修复起点为 `codex/price-collection` 的 `5e521994a07112fef59d792183d168aa637eb06e`。以下覆盖 Standards 与 Spec 本轮全部发现，合并两份审查重复报告的三种持仓失败原因。
+
+| 审查项 | 可观察的回归结果 |
+| --- | --- |
+| Standards P1 · 夜盘无成交 | `TestEmptyExtendedSessionUsesVerifiedPreviousTrade` 首次复现缺少盘后快照时 103 USD 退成 100 USD。修复后使用逐笔核验的 103 USD 及原盘后时刻，无合格前价时仍覆盖常规收盘回退及完全缺价。 |
+| Spec P1 · 目标后成交 | `TestFutureExtendedQuoteUsesLatestEligibleTick` 首次返回缺价。修复后从逐笔选择 04:14:59 的 103 USD，晚于 04:15 目标的 104 USD、错误时段及错误标的均未采纳。实时逐笔查询使用[长桥接口](https://open.longbridge.com/docs/api/list_trades)支持的最近成交范围。 |
+| Spec P2 · 实际取得时间 | `TestProtectedCollectionPriceDetails` 覆盖请求开始与实际取得时间不同的本轮、最近成功、24 小时历史及两腿组合报价。成功时间取报价证据，组合报价采用两腿较晚时间，失败仍使用单独的观察记录。 |
+| Standards / Spec P2 · 失败原因 | 在同一合成行情任务上对照持仓和价格历史。权限不足、时段未核验和无成交三种原因均可读回，未知上游文本仍脱敏。正式页浏览器核对展开后的权限提示。 |
+| Standards P2 · 恢复后的覆盖状态 | 同轮报价恢复后严格金额为 26 USD，价格状态成功，行级覆盖完整。原批次缺价通过 `batchMissingPriceReason` 保留。正式页在桌面和窄屏均可展开核对，显隐开关遮蔽原因中的数量。 |
+| Spec P2 · 未请求的钱包 | 只刷新现货时，资金钱包仍显示未采集及实际采用的沿用持仓。严格数量、金额为空，估值保留历史数量来源及本轮价格证据。 |
+| Spec P2 · 跨刻钟的非美股实采 | 14:59:50 发起的 14:45 轮手动刷新于 15:00:10 确认 2 单位。持仓返回此前已核验的 26 USD 和真实观察时间，取价规则沿用原口径。 |
+| Spec P2 · 默认数量进度 | 停用账号拥有更新的轮次时，默认范围读取当前启用账号，显式选择仍能读取其对应轮次。无启用账号时数量为空，价格继续覆盖整个工作区。 |
+| Spec P3 · 离线在途任务 | 1440 / 390 px 验证单选账号的模拟任务从进行中变为成功或失败。计数相互排斥，成功沿用模拟任务的目标时点，价格仍显示自己的时点。 |
+
+复验沿用上节命令。使用本机 PostgreSQL 18.1，直接以 `postgres --single` 初始化六个空库。本轮定向与全量各自创建独有实例和 Unix socket，禁用 PostgreSQL TCP 监听。合成工作区烟测另起自己的临时实例，仅通过 localhost 访问。
+
+- `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 565 项（含子用例）和 21 个包，2 个包无测试。唯一失败为 `TestIndependentSchedulerSharesSlotAndReusesWallets`。北京时间 01:02 进入用例，12 秒后在 `independent_test.go:280` 报 `missing same-slot quote`，与基线已确认的 00:45–01:14 模拟时槽落在午夜的问题一致。调度代码未纳入本轮修复，后续由用户安排复验。
+- `go vet`、变更 Go 文件格式、OpenAPI YAML 及内部引用、合成 Compose 配置和 `git diff --check` 均通过。
+- 正式 Web lint、格式检查、17 项单测、正式与离线生产构建均通过。上节六套浏览器检查及 `workspace-demo.sh verify-browser` 均通过，覆盖双账号与混合 Binance / OKX 合成采集、Passkey 和桌面、平板、窄屏交互。
+- 仅使用合成输入。真实库、账户、行情权限、夜盘和部署环境均未参与验证。

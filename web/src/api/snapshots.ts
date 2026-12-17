@@ -101,6 +101,7 @@ const holding = assetMetadata.extend({
   quantity: decimal.nullable(),
   quantitySnapshot: holdingSnapshot.optional(),
   priceSnapshot: holdingSnapshot.optional(),
+  batchMissingPriceReason: z.string().optional(),
   valuation: z
     .object({
       quantity: decimal.nullable(),

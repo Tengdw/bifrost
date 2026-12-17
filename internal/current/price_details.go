@@ -44,7 +44,7 @@ const priceTaskEvidenceQuery = `
 	SELECT p.target_at,p.instrument,q.scope,q.state,COALESCE(q.claim_id::text,''),
 		COALESCE(q.reason,''),q.retry_count,COALESCE(q.retry_reason,''),
 		failure.attempted_at,quote.reference_price::text,quote.fx_rate::text,COALESCE(quote.inverse,false),
-		NULLIF(quote.source,''),quote.source_session,quote.equity_fallback,quote.market_at,quote.attempted_at
+		NULLIF(quote.source,''),quote.source_session,quote.equity_fallback,quote.market_at,quote.collected_at
 	FROM bifrost.collection_price_tasks p
 	CROSS JOIN LATERAL (VALUES
 		('shared',p.state,p.claim_id,p.reason,p.diagnostic_retry_count,p.diagnostic_retry_reason),
@@ -53,7 +53,7 @@ const priceTaskEvidenceQuery = `
 	LEFT JOIN bifrost.price_observation_failures failure ON $1 AND q.state='failed'
 		AND failure.instrument=p.instrument AND failure.scope=q.scope AND failure.target_at=p.target_at AND failure.origin='live'
 	LEFT JOIN LATERAL (
-		SELECT reference_price,fx_rate,inverse,source,source_session,equity_fallback,market_at,attempted_at
+		SELECT reference_price,fx_rate,inverse,source,source_session,equity_fallback,market_at,greatest(received_at,fx_received_at) AS collected_at
 		FROM bifrost.price_observations
 		WHERE $1 AND instrument=p.instrument AND scope=q.scope AND origin='live'
 		  AND target_at <= p.target_at

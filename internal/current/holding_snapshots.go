@@ -11,6 +11,8 @@ import (
 	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/valuation"
+
+	"github.com/shopspring/decimal"
 )
 
 type holdingSnapshot struct {
@@ -78,6 +80,7 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 			state, ok := result.quantity[key]
 			if !ok {
 				state = holdingSnapshot{State: "not_collected"}
+				result.quantity[key] = state
 			}
 			result.wallets = append(result.wallets, holdingWalletSnapshot{account, name, state})
 		}
@@ -124,22 +127,10 @@ func (s *Service) readHoldingPriceTasks(ctx context.Context, result *holdingSnap
 			return err
 		}
 		task.shared.QuoteScope, task.fallback.QuoteScope = string(priceobservations.Shared), string(priceobservations.OKXFallback)
-		task.shared.Reason, task.fallback.Reason = holdingPriceReason(task.shared.Reason), holdingPriceReason(task.fallback.Reason)
+		task.shared.Reason, task.fallback.Reason = priceDiagnosticReason(task.shared.Reason), priceDiagnosticReason(task.fallback.Reason)
 		result.prices[instrument] = task
 	}
 	return rows.Err()
-}
-
-func holdingPriceReason(reason string) string {
-	switch priceobservations.Reason(reason) {
-	case priceobservations.LegacyMissingUSD, priceobservations.MissingQuote, priceobservations.MissingFX,
-		priceobservations.MissingEquity, priceobservations.SourceFailed, priceobservations.TimedOut:
-		return reason
-	}
-	if reason == "price_write_failed" {
-		return reason
-	}
-	return ""
 }
 
 func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, hasQuantity bool, h *valuation.Holding) holdingSnapshot {
@@ -166,7 +157,7 @@ func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, ha
 	return holdingSnapshot{State: "not_collected", QuoteScope: string(priceobservations.Shared)}
 }
 
-func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string, item holdings.Item, observed bool, h *valuation.Holding) {
+func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string, item holdings.Item, observed bool, h *valuation.Holding) *decimal.Decimal {
 	q := snap.quantity[[2]string{run.Account, run.Wallet}]
 	price := snap.priceStatus(provider, item, observed || h != nil && h.Quantity != nil, h)
 	row["quantitySnapshot"], row["priceSnapshot"] = q, price
@@ -174,24 +165,27 @@ func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string,
 		row["valuation"] = h
 	}
 	if snap.target == nil {
-		return
+		return item.Value()
 	}
-	// 同批原始报价仍可展开核对。明细金额仅采用本轮合格的独立实采。
-	row["valueUsd"] = nil
-	if !observed || q.State != "succeeded" {
-		return
+	if !observed || q.State != "succeeded" || item.QuantityUnknown || item.ValuationBlockedReason != "" {
+		return nil
 	}
 	if price.State == "not_required" {
-		row["valueUsd"] = item.Quantity
-	} else if price.State == "succeeded" && h != nil && h.UnitUSD != nil && h.PriceSource.Origin == string(priceobservations.Live) &&
+		return &item.Quantity
+	}
+	if price.State == "succeeded" && h != nil && h.UnitUSD != nil && h.PriceSource.Origin == string(priceobservations.Live) &&
 		h.PriceSource.TargetAt != nil && h.PriceSource.TargetAt.Equal(*snap.target) && h.PriceSource.QuoteScope == price.QuoteScope {
-		row["valueUsd"] = item.Quantity.Mul(*h.UnitUSD)
-	} else if price.State == "succeeded" && item.Class == "us_equity" {
-		// 美股仅使用共享报价。盘中价后来失效时，保留本批余额观察时已核对并冻结的金额。
+		value := item.Quantity.Mul(*h.UnitUSD)
+		return &value
+	}
+	crossedRound := run.Result.ObservedAt.After(snap.target.Add(collectionInterval))
+	if price.State == "succeeded" && (item.Class == "us_equity" || crossedRound) {
+		// 余额观察跨刻钟或美股盘中价已到期时，仍保留本批已核验的冻结金额。
 		if _, ok := run.Result.Quotes[item.Key]; ok {
-			row["valueUsd"] = item.Value()
+			return item.Value()
 		}
 	}
+	return nil
 }
 
 func (snap holdingSnapshots) carriedRows(run Run, provider, class string, actual map[string]bool) []map[string]any {
@@ -204,7 +198,7 @@ func (snap holdingSnapshots) carriedRows(run Run, provider, class string, actual
 		item := holdings.Item{Key: h.Key, Asset: h.Asset, Class: h.Class, InstrumentID: h.InstrumentID,
 			AssetKind: h.Kind, Market: h.Market, QuantityUnit: h.Unit, Quantity: *h.Quantity}
 		row := map[string]any{"accountId": run.Account, "wallet": run.Wallet, "provider": provider, "itemKey": h.Key,
-			"asset": h.Asset, "assetClass": h.Class, "underlyingSymbol": h.Symbol, "quantity": nil, "observedAt": nil,
+			"asset": h.Asset, "assetClass": h.Class, "underlyingSymbol": h.Symbol, "quantity": nil, "valueUsd": nil, "observedAt": nil,
 			"components": map[string]string{}, "coverage": holdings.Coverage{Quality: "partial", Reasons: []string{}, Accounts: []string{run.Account}}}
 		addAssetMetadata(row, item)
 		snap.apply(row, run, provider, item, false, &h)

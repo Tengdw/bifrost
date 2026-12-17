@@ -76,9 +76,11 @@ export function CollectionProgress({
   quantity,
   prices,
   error = false,
+  quantityError = error,
   quantityUnavailable,
 }: Partial<CollectionProgressData> & {
   error?: boolean;
+  quantityError?: boolean;
   quantityUnavailable?: boolean;
 }) {
   return (
@@ -86,7 +88,7 @@ export function CollectionProgress({
       <RoundProgress
         title="数量 · 所选账号"
         round={quantity}
-        error={error}
+        error={quantityError}
         unavailable={quantityUnavailable}
       />
       <RoundProgress title="价格 · 整个工作区" round={prices} error={error}>

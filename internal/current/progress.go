@@ -124,6 +124,13 @@ func collectionProgressReadError(w http.ResponseWriter, r *http.Request, err err
 // 同一刻钟可以有多个钱包批次。每个钱包只取该轮最近的尝试，数量确认优先读取独立快照。
 func (s *Service) quantityRoundProgress(ctx context.Context, selected []string) (collectionRoundProgress, error) {
 	var result collectionRoundProgress
+	if len(selected) == 0 && s.AllAccounts != nil {
+		var err error
+		selected, err = s.AllAccounts(ctx)
+		if err != nil || len(selected) == 0 {
+			return result, err
+		}
+	}
 	rows, err := s.pool.Query(ctx, `
 		WITH latest AS (
 			SELECT COALESCE(b.target_at,b.requested_at) AS target_at

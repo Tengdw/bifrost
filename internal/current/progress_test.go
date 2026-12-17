@@ -157,6 +157,23 @@ func TestCollectionProgressCountsOnlyLatestPriceRound(t *testing.T) {
 		t.Fatalf("account selection changed workspace prices: quantity=%+v prices=%+v", q, p)
 	}
 
+	// The newer wallet-only round belongs to a disabled account.
+	svc.AllAccounts = func(context.Context) ([]string, error) { return []string{b}, nil }
+	q, p = read("")
+	if q.TargetAt == nil || !q.TargetAt.Equal(current) || q.Total != 1 || q.Running != 1 || p.Total != 3 {
+		t.Fatalf("default progress included disabled account: quantity=%+v prices=%+v", q, p)
+	}
+	q, _ = read(a)
+	if q.TargetAt == nil || !q.TargetAt.Equal(walletOnly) || q.Total != 1 || q.Succeeded != 1 {
+		t.Fatalf("explicit disabled account scope changed: %+v", q)
+	}
+	svc.AllAccounts = func(context.Context) ([]string, error) { return nil, nil }
+	q, p = read("")
+	if q.TargetAt != nil || q.Total != 0 || p.Total != 3 {
+		t.Fatalf("no enabled accounts: quantity=%+v prices=%+v", q, p)
+	}
+	svc.AllAccounts = nil
+
 	addPrice(current, "crypto:XRP", "succeeded", nil)
 	exec(`UPDATE bifrost.collection_price_tasks SET finished_at=$2 WHERE target_at=$1`, old, walletOnly)
 	_, p = read(a)

@@ -1848,6 +1848,9 @@ components:
           format: date-time
         quantitySnapshot:
           $ref: '#/components/schemas/HoldingSnapshotStatus'
+        batchMissingPriceReason:
+          type: string
+          description: 原批次持仓缺价、同轮实采报价已恢复时保留的原批次原因。coverage 反映本行最终返回的实采结果。
         priceSnapshot:
           $ref: '#/components/schemas/HoldingSnapshotStatus'
         valuation:
@@ -2092,7 +2095,7 @@ components:
       required: [quantity, prices]
       properties:
         quantity:
-          description: 所选账号的钱包进度。同轮同钱包重刷只取最近一次。旧批次无目标时点时使用请求时间。
+          description: 所选账号的钱包进度。未指定账号时取当前启用账号。同轮同钱包重刷只取最近一次。旧批次无目标时点时使用请求时间。
           $ref: '#/components/schemas/CollectionRoundProgress'
         prices:
           description: 整个工作区同一轮的行情任务。日终回补不计入。
@@ -2166,7 +2169,9 @@ components:
           enum: [market_closed, session_no_trades, null]
           description: 此价格采用此前已核验行情的依据。保留原时段和市场时间。旧记录及普通报价为空。
         marketAt: {$ref: '#/components/schemas/DiagnosticTime'}
-        collectedAt: {$ref: '#/components/schemas/DiagnosticTime'}
+        collectedAt:
+          $ref: '#/components/schemas/DiagnosticTime'
+          description: 实采报价的实际取得时间。组合报价取报价与汇率中较晚的取得时间。
     CollectionRoundProgress:
       allOf:
       - $ref: '#/components/schemas/CollectionProgressCounts'
