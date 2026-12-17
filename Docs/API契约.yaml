@@ -608,6 +608,10 @@ paths:
         in: query
         description: 从最新总览打开明细时传回该总览的批次 ID；所有分页固定在同批，不回退到较早的有效观察。
         schema: {type: string, format: uuid}
+      - name: snapshotStatus
+        in: query
+        description: 请求持仓数量与价格的同轮状态、估值实际使用的来源以及无持仓行的钱包状态。启用时可追加有历史数量依据的沿用持仓，其严格实采数量、金额和观察时间为 null。
+        schema: {type: boolean, enum: [true]}
       - name: asOf
         in: query
         required: false
@@ -1742,6 +1746,25 @@ components:
           description: 月内有每日资产变化值的天数；即使月度合计因有效日范围不一致而为空，该计数仍保留。
         coverage:
           "$ref": "#/components/schemas/Coverage"
+    HoldingSnapshotStatus:
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [succeeded, partial, failed, interrupted, running, skipped, not_collected, not_required, unknown]
+          description: 本批数量或同目标时点所用报价口径的采集状态。无需独立报价时为 not_required。
+        observedAt: {type: string, format: date-time}
+        quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}
+        reason: {type: string, description: 已识别的脱敏原因代码。}
+    HoldingWalletSnapshotStatus:
+      allOf:
+      - $ref: '#/components/schemas/HoldingSnapshotStatus'
+      - type: object
+        required: [accountId, wallet]
+        properties:
+          accountId: {type: string, format: uuid}
+          wallet: {$ref: '#/components/schemas/Wallet'}
     Holding:
       type: object
       required:
@@ -1782,12 +1805,20 @@ components:
           type: [string, 'null']
           description: 已核验的直接美股返回标的代码，如 MU；asset 保留 EQ_MU，其余持仓此字段为 null。
         quantity:
-          "$ref": "#/components/schemas/Decimal"
+          "$ref": "#/components/schemas/NullableDecimal"
+          description: 本批观察的原币数量。仅有沿用依据时为空。真实零使用十进制字符串 "0"。
         valueUsd:
           "$ref": "#/components/schemas/NullableDecimal"
         observedAt:
-          type: string
+          type: [string, 'null']
           format: date-time
+        quantitySnapshot:
+          $ref: '#/components/schemas/HoldingSnapshotStatus'
+        priceSnapshot:
+          $ref: '#/components/schemas/HoldingSnapshotStatus'
+        valuation:
+          $ref: '#/components/schemas/ValuedHolding'
+          description: 按目标时点由 Go 选用的实际估值来源及金额，可含沿用或回补。数量或价格不可用时对应金额留空。
         price:
           type: object
           description: 同批冻结的 USD 报价；无合格报价时不返回。
@@ -2216,6 +2247,14 @@ components:
       - items
       - nextCursor
       properties:
+        targetAt:
+          type: [string, 'null']
+          format: date-time
+          description: snapshotStatus=true 时返回持仓对应的采集目标时点。无可核对目标的旧批次留空。
+        quantitySnapshots:
+          type: array
+          description: snapshotStatus=true 时返回所选账号和钱包的本批数量状态，包含无持仓行的钱包。
+          items: {$ref: '#/components/schemas/HoldingWalletSnapshotStatus'}
         staleWallets:
           type: array
           items: {"$ref": "#/components/schemas/StaleWallet"}

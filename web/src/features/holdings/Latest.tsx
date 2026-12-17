@@ -9,6 +9,7 @@ import {
   HoldingsSummary,
   HoldingsDistribution,
   HoldingsTable,
+  snapshotStateLabel,
 } from "./HoldingsView";
 import type { DistributionMode } from "./HoldingsView";
 import { Panel } from "../../shared/ui/components";
@@ -68,6 +69,14 @@ const publicComponents = new Set([
   "autoLendStatus",
   "principalSource",
 ]);
+const priceFailureLabels: Record<string, string> = {
+  no_eligible_market_quote: "缺少有效行情",
+  no_eligible_usd_conversion: "缺少美元折算汇率",
+  no_eligible_equity_quote: "缺少有效美股行情",
+  price_source_failed: "行情请求失败",
+  price_source_timeout: "行情请求超时",
+  price_write_failed: "行情保存失败",
+};
 const positionScopes = new Set(["usdm", "trading"]);
 function displayEquitySymbols(text: string) {
   return text
@@ -324,6 +333,8 @@ function HoldingsDetails({
   const items = data.items.filter(
     (row) =>
       providerOf(row.accountId, row.provider, row.wallet) !== "okx" ||
+      row.quantitySnapshot !== undefined ||
+      row.quantity === null ||
       compareDecimal(row.quantity, "0") !== 0,
   );
   const wallets = mode === "wallet";
@@ -333,6 +344,7 @@ function HoldingsDetails({
   const holdingScopes = orderedScopes([
     ...o.allocation.map(({ wallet }) => wallet),
     ...items.map(({ wallet }) => wallet),
+    ...data.quantitySnapshots.map(({ wallet }) => wallet),
   ]);
   const holdingClasses = new Set([
     ...o.assetClassAllocation.map(({ assetClass }) => assetClass),
@@ -361,9 +373,17 @@ function HoldingsDetails({
         ]
       : []),
   ];
-  const confirmedEmpty = (
-    visibleCoverage.length ? visibleCoverage : [o.coverage]
-  ).every((coverage) => coverage?.quality === "complete");
+  const quantityIssues = data.quantitySnapshots.filter(
+    ({ wallet, state, accountId }) =>
+      state !== "succeeded" &&
+      !uncollectedAccountIds.has(accountId) &&
+      (!visibleScope || visibleScope === wallet),
+  );
+  const confirmedEmpty =
+    quantityIssues.length === 0 &&
+    (visibleCoverage.length ? visibleCoverage : [o.coverage]).every(
+      (coverage) => coverage?.quality === "complete",
+    );
 
   const observedRows = o.accountRows.filter(
     ({ accountId }) => !uncollectedAccountIds.has(accountId),
@@ -386,9 +406,10 @@ function HoldingsDetails({
     id: string,
     wallet: string,
     asset: string,
-    quantity: string,
+    quantity: string | null,
     provider?: string,
   ) {
+    if (quantity === null) return "—";
     if (amountsHidden) return MASKED_AMOUNT;
     const source = providerOf(id, provider, wallet);
     const f = formats(source);
@@ -477,6 +498,17 @@ function HoldingsDetails({
       />
       <HoldingsTable
         sorted
+        targetAt={data.targetAt}
+        notices={
+          quantityIssues.length > 0 &&
+          quantityIssues.map((issue) => (
+            <p key={issue.accountId + "/" + issue.wallet}>
+              {renderAccount(issue.accountId)} ·{" "}
+              {holdingScopeLabel(issue.wallet)} · 数量快照
+              {snapshotStateLabel(issue.state)}
+            </p>
+          ))
+        }
         empty={
           confirmedEmpty
             ? "已确认空仓"
@@ -540,16 +572,16 @@ function HoldingsDetails({
                 row.quantity,
                 row.provider,
               ),
-              quantityUnitLabel(row.quantityUnit),
+              row.quantity !== null && quantityUnitLabel(row.quantityUnit),
             ]
               .filter(Boolean)
               .join(" "),
             value: usdAmount(row.valueUsd),
-            status:
-              row.valueUsd !== null
-                ? "已估值"
-                : diagnosticText(row.coverage.reasons) || "待估值",
-            priced: row.valueUsd !== null,
+            quantityState:
+              row.quantitySnapshot?.state ??
+              (row.observedAt ? "succeeded" : "unknown"),
+            priceState:
+              row.priceSnapshot?.state ?? (row.price ? "succeeded" : "unknown"),
             evidence: (
               <dl className="bf-holding-evidence">
                 <div>
@@ -618,6 +650,100 @@ function HoldingsDetails({
                       : diagnosticText(row.coverage.reasons) || "—"}
                   </dd>
                 </div>
+                {row.priceSnapshot?.quoteScope && (
+                  <div>
+                    <dt>本轮报价口径</dt>
+                    <dd>
+                      {row.priceSnapshot.quoteScope === "okx_usdt_fallback"
+                        ? "OKX 回退"
+                        : "共享行情"}
+                    </dd>
+                  </div>
+                )}
+                {row.priceSnapshot?.reason && (
+                  <div>
+                    <dt>本轮报价原因</dt>
+                    <dd>
+                      {priceFailureLabels[row.priceSnapshot.reason] ??
+                        row.priceSnapshot.reason}
+                    </dd>
+                  </div>
+                )}
+                {row.valuation &&
+                  (() => {
+                    const {
+                      quantity,
+                      priceUsd,
+                      valueUsd,
+                      quantitySource,
+                      priceSource,
+                    } = row.valuation;
+                    const usesPriorQuantity =
+                      quantitySource.state === "carried" ||
+                      quantitySource.state === "unverified_distribution" ||
+                      (quantitySource.observationId !== undefined &&
+                        quantitySource.observationId !== o.batchId);
+                    const usesPriorPrice =
+                      priceUsd !== null &&
+                      priceSource.targetAt !== null &&
+                      new Date(priceSource.targetAt).getTime() !==
+                        new Date(data.targetAt ?? "").getTime();
+                    const backfilled = priceSource.state === "backfilled";
+                    return (
+                      <>
+                        {usesPriorQuantity && (
+                          <div>
+                            <dt>
+                              {quantitySource.state ===
+                              "unverified_distribution"
+                                ? "数量归属待核实"
+                                : "沿用数量"}
+                            </dt>
+                            <dd>
+                              {quantityText(
+                                row.accountId,
+                                row.wallet,
+                                row.asset,
+                                quantity,
+                                row.provider,
+                              )}{" "}
+                              · {displayTime(quantitySource.sourceAt)}
+                            </dd>
+                          </div>
+                        )}
+                        {priceUsd !== null &&
+                          row.priceSnapshot?.state !== "not_required" && (
+                            <div>
+                              <dt>
+                                {backfilled
+                                  ? "回补行情"
+                                  : usesPriorPrice
+                                    ? "沿用行情"
+                                    : "估值行情"}
+                              </dt>
+                              <dd>
+                                {[
+                                  usdPrice(priceUsd) + " USD",
+                                  priceSource.quoteSource,
+                                  displayTime(
+                                    priceSource.marketAt ??
+                                      priceSource.sourceAt,
+                                  ),
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </dd>
+                            </div>
+                          )}
+                        {row.valueUsd === null && valueUsd !== null && (
+                          <div>
+                            <dt>可用估值</dt>
+                            <dd>{usdAmount(valueUsd)}</dd>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 <div>
                   <dt>组成</dt>
                   <dd>
