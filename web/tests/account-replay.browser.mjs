@@ -455,6 +455,10 @@ try {
   await page.getByText("所选账号不可用，请重新选择。").waitFor();
   await page.waitForLoadState("networkidle");
   assert.deepEqual(collectionReads, [], "失效链接打开时不得读取持仓或采集状态");
+  const prices = page.getByRole("group", { name: "价格 · 整个工作区" });
+  await prices.getByText("所选账号不可用").waitFor({ timeout: 5000 });
+  assert.equal(await prices.getByText("读取中…").count(), 0);
+
   await Promise.all([
     page.waitForResponse((response) =>
       response.url().endsWith("/api/v1/accounts"),

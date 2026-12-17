@@ -3,6 +3,7 @@ package collection
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"bifrost/internal/holdings"
@@ -47,6 +48,13 @@ func (r *Result) AddQuantityFailureCode(code string) {
 	}
 }
 
+const missingPriceSuffix = " 缺少合格 USD 报价"
+
+// IsMissingPriceReason identifies the wallet-level reason written by MissingPrice.
+func IsMissingPriceReason(reason string) bool {
+	return strings.HasSuffix(reason, missingPriceSuffix)
+}
+
 // MissingPrice keeps observed quantities usable even if a price is unavailable.
 func (r *Result) MissingPrice(asset string) {
 	if r.Complete {
@@ -54,7 +62,7 @@ func (r *Result) MissingPrice(asset string) {
 		r.QuantityComplete = &complete
 	}
 	r.Complete = false
-	r.Reasons = append(r.Reasons, asset+" 缺少合格 USD 报价")
+	r.Reasons = append(r.Reasons, asset+missingPriceSuffix)
 }
 
 type Position struct {

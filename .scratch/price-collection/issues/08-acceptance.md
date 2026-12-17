@@ -110,6 +110,29 @@ git diff --check
 
 - `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 582 项（含子用例）和 22 个包，另有 2 个包无测试。`TestIndependentSchedulerSharesSlotAndReusesWallets` 原样参加全量测试，并用独立空库执行 `go test -race -count=1 ./internal/current -run '^TestIndependentSchedulerSharesSlotAndReusesWallets$'`，两次均通过。
 - Web lint、格式检查、17 项单测、正式与离线生产构建均通过。前述专项六套浏览器检查通过，`workspace-demo.sh verify-browser` 通过双账号、混合 Binance / OKX 采集及 Passkey 烟测。
-- 拓展至全部 16 个正式浏览器套件时，14 套通过。两个失败均在独立构建的基线 `6e426ce` 上复现同一断言。`account-replay.browser.mjs:457` 读取了 `/api/v1/sync/progress`，`display-precision.browser.mjs:193` 的「暂无成功观察」存在但不可见。
+- 拓展至全部 16 个正式浏览器套件时，14 套通过。固定审查基线 `d94006191e5d2994570b80a50ae8ab91fa6164c3` 的独立对照通过 `account-replay.browser.mjs:457`，集成候选 `b074736663a805c81bcc0c48619644c48ddc7df4` 失效链接误读 `/api/v1/sync/progress`。两版的 `display-precision.browser.mjs:193` 均因明细折叠而无法看到「暂无成功观察」。
 - `go vet`、变更 Go 文件格式、OpenAPI 3.1.0 YAML 与 249 个内部引用、合成 Compose 配置及 `git diff --check` 通过。
 - 验证仅覆盖 mock、合成数据及隔离实例。真实库、账户、行情权限、夜盘和部署环境均未参与验证。
+
+### 2026-12-18 第三轮审查修复复验
+
+从 `codex/price-collection` 的 `b074736663a805c81bcc0c48619644c48ddc7df4` 实施。固定审查基线为 `d94006191e5d2994570b80a50ae8ab91fa6164c3`。按专项 Testing Decisions 在长桥 HTTP mock、隔离 PostgreSQL 的受保护 API 和浏览器验证，合并列出 Standards 与 Spec 的共同发现。
+
+| 审查项 | 可观察的回归结果 |
+| --- | --- |
+| Standards P1、Spec P1 · 常规盘跨收盘取价 | `TestResolveLiveKeepsRegularTargetAfterClose` 在相同美东 15:45 目标比较当时、16:00:01 和次日请求。常规盘已结束分钟的 103 USD 在收盘后仍归入原目标轮。次日分时失去原分钟时，使用核验过的历史分钟，排除目标后分钟。保留实际请求、取得时间和原收盘截止，收盘后的独立估值仍检查有效期。 |
+| Spec P1 · 时段外快照 | `TestExtendedTargetBeforeFirstTradeUsesPreviousSession` 保留同一交易日及时段内的目标后证据。常规开盘后时间戳或次日盘前字段均无法单独证明原盘前无成交，只有前夜成交时返回时段未核验。`TestResolveLiveRetainsTargetSessionAcrossRequestBoundary` 继续覆盖夜盘转盘前、盘前转常规盘、盘后跨日、次日快照覆盖以及夜盘快照缺失，有合格逐笔记录时可恢复原目标价格。周末缺盘后字段仍通过实时逐笔及历史分钟分别核验。 |
+| Standards P2 · 原批次冻结金额 | `TestHoldingSnapshotRetainsFrozenCryptoActual` 验证跨刻钟、同轮稍后清仓和原批次缺价后同轮恢复。原批 2 单位以合格的 13 USD 得到 26 USD，当前沿用估值可同时反映已确认的清仓。 |
+| Standards P2 · 分页期间行集变化 | `TestHoldingSnapshotRetainsQuantitiesFromOtherBatchesAndSelectedAccounts` 验证不变行集可读第二页，清仓改变沿用行集时旧游标收到 HTTP 409 `holding_rows_changed`。第一页重读返回剩余的持仓。正式 `latest-holdings.browser.mjs` 验证丢弃先前页并自动重读。 |
+| Spec P2 · 恢复后覆盖与原始原因 | `TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources` 在原批实际写入缺价原因，同时验证请求与恢复交错时单次读取一致。恢复后 26 USD 和完整覆盖一致，原批次原因仍可核对，钱包级价格原因不会落到其他行。 |
+| Standards P2 · 已展开历史恢复 | `collection-price-details.browser.mjs` 等待同轮明细轮询恢复至 104 USD，展开的历史随后自动更新。手动重新读取时请求当前展开记录，切换标的后过时请求无法更新页面。 |
+| Standards P3 · 失效账号链接 | `account-replay.browser.mjs` 保留第 457 行原断言及重新读取断言。失效链接及重读均不会请求全工作区进度，数量和价格区域显示账号不可用。 |
+| Spec P3 · 离线默认数量范围 | 离线浏览器停用 A 后默认数量显示启用的 B「成功 3」。显式选择 A 可查历史「成功 4」，价格仍使用独立轮次。 |
+| 既有显示精度测试 | `display-precision.browser.mjs` 先打开 `.collection-valuation-details > summary`，再执行原有「暂无成功观察」断言。正式页面的折叠行为保持原有规则。 |
+
+复验沿用上节隔离 PostgreSQL 18.1 命令。每次全量复验为新实例、独有临时目录及 Unix socket，禁用 PostgreSQL TCP。另预备独立初始空库原样复跑 `TestIndependentSchedulerSharesSlotAndReusesWallets`。全部 16 套正式浏览器可用 `for suite in web/tests/*.browser.mjs; do node "$suite" || exit; done` 复跑。
+
+- 最终 `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 591 项（含子用例）和 22 个包，另有 2 个包无测试。未修改的 `TestIndependentSchedulerSharesSlotAndReusesWallets` 随全量及独立空库单跑均通过。临时 PostgreSQL 已停止。
+- 全部 16 套正式浏览器、离线浏览器、17 项 Web 单测、正式与离线生产构建、Web lint 和格式检查均通过。
+- 合成工作区烟测通过双账号采集、混合 Binance / OKX 采集、区域绑定与密钥轮换、Passkey。一轮烟测在等待 OKX 绑定响应时超时，另起临时实例完整复跑通过。
+- `go vet`、Go 格式、OpenAPI 3.1.0 与 250 个内部引用、合成 Compose 配置和 `git diff --check` 均通过。真实数据库、账户、行情网关及权限、真实夜盘和部署环境均未参与。

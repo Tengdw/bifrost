@@ -45,6 +45,7 @@ try {
     viewport: { width: 1440, height: 950 },
   });
   let scenario = "ready";
+  let recovered = false;
   let delayOld;
   let releaseOld;
   let releaseHistory;
@@ -90,8 +91,9 @@ try {
           ...detail,
           instrument,
           targetAt,
-          status: "failed",
-          reason: "equity_session_no_trades",
+          status: recovered ? "succeeded" : "failed",
+          price: recovered ? { ...quote, priceUsd: "104", collectedAt: targetAt } : null,
+          reason: recovered ? "" : "equity_session_no_trades",
           retryReason: "timeout",
           retryCount: 2,
           collectedAt: "2026-11-16T06:30:01Z",
@@ -132,7 +134,7 @@ try {
       if (old) await old;
       const shared = empty
         ? counts()
-        : counts({ total: 2, failed: 1, succeeded: 1 });
+        : counts({ total: 2, failed: recovered ? 0 : 1, succeeded: recovered ? 2 : 1 });
       const details = empty
         ? []
         : [
@@ -151,10 +153,11 @@ try {
             {
               ...detail,
               instrument: old ? "crypto:OLD" : "legacy:us_equity:MU",
-              status: "failed",
-              reason: "price_source_timeout",
+              status: recovered ? "succeeded" : "failed",
+              reason: recovered ? "" : "price_source_timeout",
+              price: recovered ? { ...quote, priceUsd: "104", collectedAt: targetAt } : null,
               retryCount: 2,
-              previousSuccess: quote,
+              previousSuccess: recovered ? null : quote,
               collectedAt: targetAt,
             },
           ];
@@ -329,9 +332,21 @@ try {
     );
   }
   await setAmountsHidden(page, false);
-  await muHistory.click();
+  recovered = true;
+  await panel
+    .getByRole("article", { name: "MU · 共享行情" })
+    .locator(":scope > dl")
+    .getByText("104", { exact: true }).waitFor({ timeout: 8000 });
+  await records.first().getByText("104", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await muHistory.getAttribute("aria-expanded"), "true");
 
   const reread = page.getByRole("button", { name: "重新读取", exact: true });
+  await Promise.all([
+    page.waitForResponse((response) => response.url().includes("/sync/price-history?"), { timeout: 5000 }),
+    reread.click(),
+  ]);
+  await records.first().getByText("104", { exact: true }).waitFor();
+  await muHistory.click();
   scenario = "error";
   await reread.click();
   await panel.getByText("价格明细读取失败", { exact: true }).waitFor();

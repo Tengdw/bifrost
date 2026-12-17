@@ -287,11 +287,11 @@ func sessionTrade(q *quote.SecurityQuote, window sessionWindow, at time.Time) (p
 		return pricePoint{}, fmt.Errorf("%w: invalid trade evidence", collection.ErrEquitySessionUnverified)
 	}
 	tradedAt := time.Unix(point.Timestamp, 0).UTC()
-	if tradedAt.Add(time.Second).After(at) {
-		return pricePoint{}, errFutureExtendedTrade
-	}
 	if tradedAt.Before(window.start) || !tradedAt.Before(window.end) {
 		return pricePoint{}, errUnavailableExtendedQuote
+	}
+	if tradedAt.Add(time.Second).After(at) {
+		return pricePoint{}, errFutureExtendedTrade
 	}
 	return pricePoint{price: *point.LastDone, at: tradedAt}, nil
 }

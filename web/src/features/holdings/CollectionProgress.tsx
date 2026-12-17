@@ -48,7 +48,7 @@ function RoundProgress({
     <div className="collection-round" role="group" aria-label={title}>
       <div className="collection-round-heading">
         <strong>{title}</strong>
-        {!error && round?.targetAt && (
+        {!unavailable && !error && round?.targetAt && (
           <time className="muted" dateTime={round.targetAt}>
             北京时间 {displayTime(round.targetAt)}
           </time>
@@ -78,10 +78,12 @@ export function CollectionProgress({
   error = false,
   quantityError = error,
   quantityUnavailable,
+  pricesUnavailable,
 }: Partial<CollectionProgressData> & {
   error?: boolean;
   quantityError?: boolean;
   quantityUnavailable?: boolean;
+  pricesUnavailable?: boolean;
 }) {
   return (
     <section className="collection-rounds" aria-label="数量与价格进度">
@@ -91,7 +93,12 @@ export function CollectionProgress({
         error={quantityError}
         unavailable={quantityUnavailable}
       />
-      <RoundProgress title="价格 · 整个工作区" round={prices} error={error}>
+      <RoundProgress
+        title="价格 · 整个工作区"
+        round={prices}
+        error={error}
+        unavailable={pricesUnavailable}
+      >
         {prices && (
           <div className="muted collection-price-scopes">
             <span>共享 {prices.shared.total} 项</span>

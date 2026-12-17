@@ -113,9 +113,8 @@ func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquityS
 			}
 		}
 		eligibilityAt := r.AsOf
-		if q.SourceSession.IsExtended() || q.EquityFallback != "" {
-			// 扩展规则按目标轮取价，实际请求时间仍用于记录采集尝试。
-			eligibilityAt = r.TargetAt
+		if !q.SelectedAt.IsZero() {
+			eligibilityAt = q.SelectedAt
 		}
 		if ok && q.ApplicableEquityPrice(eligibilityAt) {
 			q = q.WithUSDBasis("us_equity")

@@ -46,6 +46,20 @@ try {
     }
     console.log(width + "px · 7 screens");
   }
+  const disabledProgress = await browser.newPage({ offline: true });
+  await disabledProgress.goto(entry + "#/accounts");
+  await disabledProgress.getByRole("button", { name: "停用", exact: true }).first().click();
+  await disabledProgress.getByRole("button", { name: "确认停用", exact: true }).click();
+  await disabledProgress.getByRole("link", { name: "最新采集", exact: true }).click();
+  const enabledQuantity = disabledProgress.getByRole("group", { name: "数量 · 所选账号" });
+  const globalPrices = disabledProgress.getByRole("group", { name: "价格 · 整个工作区" });
+  const priceRound = await globalPrices.locator("time").getAttribute("datetime");
+  const progressAccount = disabledProgress.getByLabel("账号范围", { exact: true });
+  await enabledQuantity.getByText("成功 3", { exact: true }).waitFor({ timeout: 5000 });
+  await progressAccount.selectOption("0");
+  await enabledQuantity.getByText("成功 4", { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await globalPrices.locator("time").getAttribute("datetime"), priceRound);
+  await disabledProgress.close();
   await page.clock.install();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });

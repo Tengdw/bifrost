@@ -282,13 +282,14 @@ export function Collection({
           ? feedback.text
           : "";
 
+  const quantityIndices = account === "all" ? enabled : accountIndices;
   const running = quantityAttempt?.scenario === scenario &&
-    quantityAttempt.batch.accounts.some((index) => accountIndices.includes(index))
+    quantityAttempt.batch.accounts.some((index) => quantityIndices.includes(index))
     ? quantityAttempt.batch : undefined;
-  const failedBatch = scenario === "error" ? latestBatch(failed, accountIndices) : undefined;
-  const quantityBatch = running ?? failedBatch ?? batch;
+  const failedBatch = scenario === "error" ? latestBatch(failed, quantityIndices) : undefined;
+  const quantityBatch = running ?? failedBatch ?? latestBatch(collected, quantityIndices) ?? initialBatch;
   const quantityState = running ? "running" : failedBatch ? "failed" : "succeeded";
-  const walletTasks = added || (scenario === "empty" && !running) ? 0 : accountIndices
+  const walletTasks = added || (scenario === "empty" && !running) ? 0 : quantityIndices
     .flatMap((index) => allWallets.filter((wallet) => wasCollected(quantityBatch, index, wallet)))
     .length;
   const counts = (values: Partial<CollectionCounts> = {}): CollectionCounts => ({
@@ -348,7 +349,7 @@ export function Collection({
         >
           <CollectionProgress
             error={scenario === "error"}
-            quantityError={scenario === "error" && !running && !failedBatch}
+            quantityError={scenario === "error" && quantityIndices.length > 0 && !running && !failedBatch}
             quantity={{
               targetAt: walletTasks ? new Date(quantityBatch.targetAt).toISOString() : null,
               ...counts({ total: walletTasks, [quantityState]: walletTasks }),

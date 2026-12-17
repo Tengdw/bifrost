@@ -195,6 +195,7 @@ function PriceDetail({
   expanded,
   onToggle,
   targetAt,
+  revision,
   loadHistory,
   onUnauthorized,
 }: {
@@ -202,6 +203,7 @@ function PriceDetail({
   expanded: boolean;
   onToggle: () => void;
   targetAt?: string | null;
+  revision: number;
   loadHistory: LoadHistory;
   onUnauthorized?: () => void;
 }) {
@@ -259,7 +261,17 @@ function PriceDetail({
       </button>
       {expanded && (
         <PriceHistoryRecords
-          key={targetAt}
+          key={JSON.stringify([
+            targetAt,
+            revision,
+            row.status,
+            row.collectedAt,
+            row.reason,
+            row.retryReason,
+            row.retryCount,
+            row.nextRetryAt,
+            row.price,
+          ])}
           id={historyId}
           instrument={row.instrument}
           scope={row.scope}
@@ -274,11 +286,15 @@ function PriceDetail({
 export function CollectionPriceDetails({
   round,
   error,
+  unavailable,
+  revision = 0,
   loadHistory = readCollectionPriceHistory,
   onUnauthorized,
 }: {
   round?: Pick<CollectionProgressData["prices"], "targetAt" | "details">;
   error?: boolean;
+  unavailable?: boolean;
+  revision?: number;
   loadHistory?: LoadHistory;
   onUnauthorized?: () => void;
 }) {
@@ -293,7 +309,7 @@ export function CollectionPriceDetails({
           <h2>价格明细</h2>
           <p className="muted">
             整个工作区
-            {!error && round?.targetAt && (
+            {!unavailable && !error && round?.targetAt && (
               <>
                 {" "}
                 · 北京时间 <PriceTime at={round.targetAt} />
@@ -313,7 +329,11 @@ export function CollectionPriceDetails({
           仅显示异常
         </label>
       </header>
-      {error ? (
+      {unavailable ? (
+        <p className="muted" role="status">
+          所选账号不可用
+        </p>
+      ) : error ? (
         <p role="alert">价格明细读取失败</p>
       ) : !rows?.length ? (
         <p className="muted" role="status">
@@ -336,6 +356,7 @@ export function CollectionPriceDetails({
                   setExpanded((current) => (current === key ? undefined : key))
                 }
                 targetAt={round?.targetAt}
+                revision={revision}
                 loadHistory={loadHistory}
                 onUnauthorized={onUnauthorized}
               />
