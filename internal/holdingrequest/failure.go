@@ -68,6 +68,20 @@ func (f *Failure) Error() string {
 	}
 }
 
+// RecordedFailureCode recognizes the canonical messages stored by wallet collection.
+func RecordedFailureCode(message string) string {
+	for _, code := range []string{
+		Timeout, Canceled, Panicked, CircuitOpen, CapacityUnavailable, ConnectionInterrupted,
+		UpstreamUnavailable, RateLimited, ExchangeBanned, PermissionDenied, InvalidResponse,
+		RequestFailed, WindowExpired, CooldownUnavailable,
+	} {
+		if (&Failure{Code: code}).Error() == message {
+			return code
+		}
+	}
+	return ""
+}
+
 func Classified(err error) *Failure {
 	var f *Failure
 	if errors.As(err, &f) {

@@ -96,7 +96,10 @@ func TestLoadPricesReadsPublicSpotBookConcurrently(t *testing.T) {
 			return req.Context().Err()
 		}
 	})
-	book := LoadPrices(ctx, client)
+	book, err := LoadPrices(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if started.Load() != 2 {
 		t.Errorf("started %d public requests, want 2", started.Load())
 	}
@@ -127,7 +130,10 @@ func TestLoadPricesRetainsUSDCWhenUSDTUSDIsUnavailable(t *testing.T) {
 			`"symbol":"USDTUSD","baseAsset":"USDT","quoteAsset":"USD","status":"HALT"`, 1)},
 		priceTestBookURL: {body: priceTestBook},
 	}
-	book := LoadPrices(context.Background(), priceTestClient(t, fixtures, nil))
+	book, err := LoadPrices(context.Background(), priceTestClient(t, fixtures, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := book.Resolve("USDT", "other", time.Now()); ok {
 		t.Error("resolved USDT with a halted USD market")
 	}
@@ -155,7 +161,10 @@ func TestLoadPricesRejectsUnavailableAndStaleBooks(t *testing.T) {
 				priceTestBookURL:    {body: priceTestBook},
 			}
 			fixtures[tc.url] = tc.response
-			book := LoadPrices(context.Background(), priceTestClient(t, fixtures, nil))
+			book, err := LoadPrices(context.Background(), priceTestClient(t, fixtures, nil))
+			if err != nil && book != nil {
+				t.Fatalf("failed market returned a usable book: %v", err)
+			}
 			for _, asset := range []string{"USDT", "USDC", "BTC"} {
 				if _, ok := book.Resolve(asset, "other", time.Now()); ok {
 					t.Errorf("%s was priced with unavailable or expired spot quotes", asset)

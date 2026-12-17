@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -30,7 +29,7 @@ type bookTicker struct {
 }
 
 // LoadPrices 为一次采集并行读取公开行情，保留各源可用的报价供估值。
-func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook {
+func LoadPrices(ctx context.Context, client *http.Client) (*collection.PriceBook, error) {
 	if client == nil {
 		client = Client()
 	}
@@ -48,31 +47,27 @@ func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook 
 	var symbols struct{ Symbols []spotSymbol }
 	var tickers []bookTicker
 	var bookAt, bookReceivedAt time.Time
+	var symbolsErr, bookErr error
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) error {
+		symbolsErr = holdingrequest.RunForked(ctx, func(ctx context.Context) error {
 			_, err := getPublicPriceData(ctx, &public, binanceMarket+"/api/v3/exchangeInfo?permissions=SPOT&showPermissionSets=false&symbolStatus=TRADING", &symbols)
 			return err
 		})
-		if err != nil {
-			symbols.Symbols = nil
-			slog.WarnContext(ctx, "Binance spot symbols unavailable", "error", err)
-		}
 	})
 	wg.Go(func() {
-		err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) (err error) {
+		bookErr = holdingrequest.RunForked(ctx, func(ctx context.Context) (err error) {
 			bookAt, err = loadOrderBook(ctx, &public, &tickers)
 			bookReceivedAt = time.Now().UTC()
 			return err
 		})
-		if err != nil {
-			tickers = nil
-			slog.WarnContext(ctx, "Binance spot order book unavailable", "error", err)
-		}
 	})
 	wg.Wait()
 
-	return freezeSpotQuotes(symbols.Symbols, tickers, bookAt, bookReceivedAt)
+	if err := errors.Join(symbolsErr, bookErr); err != nil {
+		return nil, err
+	}
+	return freezeSpotQuotes(symbols.Symbols, tickers, bookAt, bookReceivedAt), nil
 }
 
 func loadOrderBook(ctx context.Context, client *http.Client, tickers *[]bookTicker) (time.Time, error) {
@@ -89,7 +84,7 @@ func loadOrderBook(ctx context.Context, client *http.Client, tickers *[]bookTick
 	if rawAge := header.Get("Age"); rawAge != "" {
 		seconds, err := strconv.ParseUint(rawAge, 10, 32)
 		if err != nil {
-			return time.Time{}, errors.New("invalid order book cache age")
+			return time.Time{}, &holdingrequest.Failure{Code: holdingrequest.InvalidResponse}
 		}
 		if cachedAt := started.Add(-time.Duration(seconds) * time.Second); cachedAt.Before(observed) {
 			observed = cachedAt

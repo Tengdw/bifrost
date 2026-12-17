@@ -55,7 +55,7 @@ func TestRefreshIsolatesPanicTimeoutAndWalletWriteFailure(t *testing.T) {
 		return r, nil
 	})
 	svc.Validate = func(context.Context, string) error { return nil }
-	svc.LoadPrices = func(context.Context, bool) *collection.PriceBook {
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
 		panic("synthetic price loader failure")
 	}
 	timeouts := holdingrequest.DefaultTimeouts()

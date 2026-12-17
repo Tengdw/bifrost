@@ -43,6 +43,7 @@ const missing = {
   state: "unknown",
   sourceAt: null,
   reason: "quantity_attempt_failed",
+  failureReason: "permission_denied",
 } satisfies ValuationSource;
 
 function carried(sourceAt: string, reason: string): ValuationSource {
@@ -69,7 +70,10 @@ export function valuationExample(
     valueUsd: "20",
     quantitySource: recovered
       ? observed
-      : carried("2026-11-16T05:30:00Z", "quantity_attempt_failed"),
+      : {
+          ...carried("2026-11-16T05:30:00Z", "quantity_attempt_failed"),
+          failureReason: "timeout",
+        },
     priceSource: recovered
       ? observed
       : carried("2026-11-15T06:29:59Z", "price_source_timeout"),

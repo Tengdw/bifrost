@@ -111,7 +111,7 @@ async function checkDetails(
     await source.waitFor({ state: "hidden" });
     assert.equal(await dialog.isVisible(), true);
   }
-  assert.match(await source.textContent(), /钱包采集失败/);
+  assert.match(await source.textContent(), /钱包采集失败 · 请求超时/);
   const pending = dialog
     .getByRole("button", { name: /资金.*数量来源 · 无可用来源/ })
     .first();
@@ -120,6 +120,7 @@ async function checkDetails(
     '[id="' + (await pending.getAttribute("aria-controls")) + '"]',
   );
   assert.match(await panel.innerText(), /来源时间 —/);
+  assert.match(await panel.innerText(), /只读权限不足或凭据无效/);
   await closeDetails(page);
   await mainCard(page).getByRole("button", { name: "隐藏金额和数量" }).click();
   await openDetails(page);

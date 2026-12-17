@@ -1097,7 +1097,11 @@ components:
         sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
         targetAt: {type: [string, 'null'], format: date-time}
         observationId: {type: string, format: uuid}
-        reason: {type: string, description: 脱敏诊断代码。}
+        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。}
+        failureReason:
+          type: string
+          enum: [timeout, canceled, panic, circuit_open, capacity_unavailable, connection_interrupted, upstream_unavailable, rate_limited, exchange_banned, permission_denied, invalid_response, request_failed, window_expired, cooldown_unavailable]
+          description: 数量来源可识别的最近钱包采集失败分类。未知自由文本不输出。
         origin: {type: string, enum: [live, legacy, backfill, usd_identity]}
         quoteSource: {type: string}
         quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}
@@ -1970,7 +1974,7 @@ components:
         lastSuccessAt: {$ref: '#/components/schemas/DiagnosticTime'}
         durationMs: {type: [integer, 'null'], minimum: 0}
         consecutiveFailures: {type: integer, minimum: 0}
-        retryCount: {type: [integer, 'null'], minimum: 0, description: 任务的实际额外请求数。共享行情请求的重试在 requests 中查看。}
+        retryCount: {type: [integer, 'null'], minimum: 0, description: 任务实际发出的额外请求数。共享行情和 OKX 回退按报价口径分别计数。}
         nextRetryAt: {$ref: '#/components/schemas/DiagnosticTime'}
     CollectionDiagnostics:
       type: object

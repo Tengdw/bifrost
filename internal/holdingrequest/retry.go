@@ -3,6 +3,7 @@ package holdingrequest
 import (
 	"context"
 	"math/rand/v2"
+	"sync"
 	"time"
 )
 
@@ -47,6 +48,8 @@ type Wallet struct {
 	terminal       error
 	publish        func(Progress)
 	diagnostic     *requestRun
+	forkMu         sync.Mutex
+	forks          map[*Progress]Progress
 }
 
 func WithWallet(ctx context.Context, gate *Gate, slots chan struct{}, publish func(Progress)) (context.Context, *Wallet) {
@@ -87,6 +90,35 @@ func (w *Wallet) report(phase, code string, at time.Time) {
 	}
 }
 
+func (w *Wallet) reportFork(key *Progress, progress Progress) {
+	w.forkMu.Lock()
+	defer w.forkMu.Unlock()
+	if w.forks == nil {
+		w.forks = make(map[*Progress]Progress)
+	}
+	w.forks[key] = progress
+	if w.publish != nil {
+		w.publish(w.forkProgress(progress.RetryReason))
+	}
+}
+
+func (w *Wallet) forkProgress(reason *string) Progress {
+	progress := Progress{RetryReason: reason}
+	for _, fork := range w.forks {
+		progress.RetryCount += fork.RetryCount
+		if progress.RetryReason == nil {
+			progress.RetryReason = fork.RetryReason
+		}
+		if fork.NextRetryAt != nil && (progress.NextRetryAt == nil || fork.NextRetryAt.Before(*progress.NextRetryAt)) {
+			progress.RequestPhase, progress.NextRetryAt = fork.RequestPhase, fork.NextRetryAt
+			progress.RetryReason = fork.RetryReason
+		} else if fork.RequestPhase != nil && progress.NextRetryAt == nil {
+			progress.RequestPhase = fork.RequestPhase
+		}
+	}
+	return progress
+}
+
 func (w *Wallet) recordFailure(code string) {
 	if code == WindowExpired && w.progress.RetryReason != nil && w.lastFailed == w.operation {
 		return
@@ -114,6 +146,18 @@ func (w *Wallet) CollectionError(err error) error {
 }
 
 func (w *Wallet) Finish(err error) Progress {
+	w.forkMu.Lock()
+	defer w.forkMu.Unlock()
+	if len(w.forks) != 0 {
+		var reason *string
+		if err != nil {
+			code := Classified(err).Code
+			reason = &code
+		}
+		progress := w.forkProgress(reason)
+		progress.RequestPhase, progress.NextRetryAt = nil, nil
+		return progress
+	}
 	if err != nil {
 		w.recordFailure(Classified(err).Code)
 	}

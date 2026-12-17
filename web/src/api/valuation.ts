@@ -23,6 +23,7 @@ const source = z.object({
   ]),
   sourceAt: dateTime.nullable(),
   reason: z.string().optional(),
+  failureReason: z.string().optional(),
   receivedAt: dateTime.optional(),
   verifiedClose: z.boolean().optional(),
 });

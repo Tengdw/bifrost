@@ -66,12 +66,21 @@ func (e *Executor) Requests(ctx context.Context, priority Priority, publish func
 	}, publish)
 }
 
-// ForkRequests creates a separate retry budget for a parallel reader.
-func ForkRequests(ctx context.Context) context.Context {
-	if binding, ok := ctx.Value(executorKey{}).(requestContext); ok {
-		ctx, _ = binding.executor.Requests(ctx, binding.priority, nil)
+// RunForked keeps a parallel reader's retry budget independent and reports its
+// actual progress to the collector that started it.
+func RunForked(ctx context.Context, work func(context.Context) error) error {
+	binding, ok := ctx.Value(executorKey{}).(requestContext)
+	if !ok {
+		return Run(ctx, work)
 	}
-	return ctx
+	parent := ctx.Value(walletKey{}).(*Wallet)
+	key := new(Progress)
+	ctx, child := binding.executor.Requests(ctx, binding.priority, func(progress Progress) {
+		parent.reportFork(key, progress)
+	})
+	err := child.CollectionError(Run(ctx, work))
+	parent.reportFork(key, child.Finish(err))
+	return err
 }
 
 // WithRequest bounds a collector which has no managed HTTP adapter.

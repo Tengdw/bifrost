@@ -31,7 +31,7 @@ type CollectFunc func(context.Context, string, string, *collection.PriceBook) (c
 type Service struct {
 	pool             *pgxpool.Pool
 	collect          CollectFunc
-	LoadPrices       func(ctx context.Context, includesOKX bool) *collection.PriceBook
+	LoadPrices       func(ctx context.Context, includesOKX bool) (*collection.PriceBook, error)
 	LoadOKXPrices    func(context.Context) (map[string]collection.Quote, error)
 	ctx              context.Context
 	mu               sync.Mutex
@@ -50,6 +50,9 @@ type Service struct {
 
 	// IndependentSnapshots selects the history read path for the workspace.
 	IndependentSnapshots bool
+
+	// PrefetchLegacyPrices starts public quotes alongside wallet reads for rollback mode.
+	PrefetchLegacyPrices bool
 }
 
 // AccountMetadata describes the scopes expected from a bound account.
@@ -323,6 +326,9 @@ func (s *Service) startRefresh(ctx context.Context, accounts, scopes []string, e
 		go s.seedPrices(round, batchScopes)
 	}
 	if len(fresh) > 0 {
+		if round != nil && s.PrefetchLegacyPrices && s.LoadPrices != nil {
+			go s.prefetchLegacyMarket(round, includesOKX)
+		}
 		go s.runBatch(fresh, started, boundary, source, includesOKX, round)
 	}
 	return tasks, nil
@@ -350,8 +356,9 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 			priceCtx, _ = s.execution.Requests(priceCtx, holdingrequest.Normal, nil)
 		}
 		if err := holdingrequest.Run(priceCtx, func(ctx context.Context) error {
-			prices = s.LoadPrices(ctx, includesOKX)
-			return nil
+			var err error
+			prices, err = s.LoadPrices(ctx, includesOKX)
+			return err
 		}); err != nil {
 			prices = nil
 			slog.WarnContext(ctx, "load batch quotes failed", "batch_id", tasks[0].Batch, "reason", holdingrequest.Classified(err).Code)

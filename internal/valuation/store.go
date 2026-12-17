@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bifrost/internal/accounts"
+	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
 
@@ -129,19 +130,10 @@ func (r reader) accountScopes(ctx context.Context) ([]AccountScope, error) {
 
 func (r reader) account(ctx context.Context, scope AccountScope) (Account, error) {
 	account := Account{AccountID: scope.AccountID, Provider: scope.Provider, Wallets: make([]Wallet, 0, len(scope.Wallets))}
-	current := make([]quantity.WalletState, len(scope.Wallets))
-	for i, wallet := range scope.Wallets {
-		state, err := r.walletAt(ctx, scope, wallet, r.request.TargetAt)
-		if err != nil {
-			return Account{}, err
-		}
-		current[i] = state
-	}
-	baseline, err := r.distributionBaseline(ctx, scope, current)
+	current, baseline, disputed, err := r.quantityDistribution(ctx, scope)
 	if err != nil {
 		return Account{}, err
 	}
-	disputed := disputedAssets(scope, current, baseline)
 	var totals total
 	for i, name := range scope.Wallets {
 		wallet, err := r.valueWallet(ctx, scope.Provider, name, current[i], baseline[i], disputed)
@@ -153,6 +145,65 @@ func (r reader) account(ctx context.Context, scope AccountScope) (Account, error
 	}
 	account.Totals = totals.result()
 	return account, nil
+}
+
+// PriceCandidates includes the last confirmed holdings and any earlier holdings
+// still used by valuation. An absent wallet has no independent confirmation.
+func (s Store) PriceCandidates(ctx context.Context, scope AccountScope, target, asOf time.Time) (map[string][]holdings.Item, error) {
+	items := make(map[string][]holdings.Item, len(scope.Wallets))
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		r := reader{tx: tx, request: Request{TargetAt: target, AsOf: asOf}}
+		current, baseline, disputed, err := r.quantityDistribution(ctx, scope)
+		if err != nil {
+			return err
+		}
+		for i, wallet := range scope.Wallets {
+			if current[i].Confirmed == nil {
+				continue
+			}
+			items[wallet] = nil
+			for _, v := range current[i].Confirmed.Versions {
+				if v.Present && !v.Quantity.IsZero() {
+					h := holdingFrom(v, scope.Provider)
+					item := h.item(wallet)
+					item.Quantity = v.Quantity
+					items[wallet] = append(items[wallet], item)
+				}
+			}
+			if baseline[i] == nil {
+				continue
+			}
+			for _, v := range baseline[i].Versions {
+				if !v.Present || v.Quantity.IsZero() {
+					continue
+				}
+				h := holdingFrom(v, scope.Provider)
+				if disputed[h.assetKey()].useBaseline {
+					item := h.item(wallet)
+					item.Quantity = v.Quantity
+					items[wallet] = append(items[wallet], item)
+				}
+			}
+		}
+		return nil
+	})
+	return items, err
+}
+
+func (r reader) quantityDistribution(ctx context.Context, scope AccountScope) ([]quantity.WalletState, []*quantity.Snapshot, map[assetKey]dispute, error) {
+	current := make([]quantity.WalletState, len(scope.Wallets))
+	for i, wallet := range scope.Wallets {
+		state, err := r.walletAt(ctx, scope, wallet, r.request.TargetAt)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		current[i] = state
+	}
+	baseline, err := r.distributionBaseline(ctx, scope, current)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return current, baseline, disputedAssets(scope, current, baseline), nil
 }
 
 func (r reader) walletAt(ctx context.Context, scope AccountScope, wallet string, target time.Time) (quantity.WalletState, error) {
@@ -168,27 +219,25 @@ func (r reader) distributionBaseline(ctx context.Context, scope AccountScope, cu
 	if len(current) < 2 {
 		return baseline, nil
 	}
-	limit := r.request.TargetAt
 	fresh := true
-	round := distributionTarget(current)
+	attempt := distributionAttempt(current)
 	for _, state := range current {
 		if state.Confirmed == nil {
 			return baseline, nil
 		}
-		fresh = fresh && isFresh(state, round)
-		if at := state.Confirmed.Observation.TargetAt; at.Before(limit) {
-			limit = at
-		}
+		fresh = fresh && inDistribution(state, attempt)
 	}
 	if fresh {
 		return baseline, nil
 	}
-	var at time.Time
-	err := r.tx.QueryRow(ctx, `SELECT target_at FROM bifrost.quantity_observations
+	// 同刻钟不同批次的钱包成功不能合成完整分布。按批次选取并读取每个钱包的确切观察。
+	var batch string
+	err := r.tx.QueryRow(ctx, `SELECT observation_id::text FROM bifrost.quantity_observations
 		WHERE account_id=$1 AND provider=$2 AND wallet=ANY($3) AND state='complete'
 		  AND target_at <= $4 AND observed_at <= $5
-		GROUP BY target_at HAVING count(DISTINCT wallet)=cardinality($3::text[])
-		ORDER BY target_at DESC LIMIT 1`, scope.AccountID, scope.Provider, scope.Wallets, limit, r.request.AsOf).Scan(&at)
+		GROUP BY target_at, observation_id HAVING count(*)=cardinality($3::text[])
+		ORDER BY target_at DESC, max(observed_at) DESC, max(id) DESC LIMIT 1`,
+		scope.AccountID, scope.Provider, scope.Wallets, r.request.TargetAt, r.request.AsOf).Scan(&batch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return baseline, nil
 	}
@@ -196,15 +245,16 @@ func (r reader) distributionBaseline(ctx context.Context, scope AccountScope, cu
 		return nil, fmt.Errorf("find complete quantity distribution: %w", err)
 	}
 	for i, wallet := range scope.Wallets {
-		if current[i].Confirmed.Observation.TargetAt.Equal(at) {
+		if current[i].Confirmed.Observation.ID == batch {
 			baseline[i] = current[i].Confirmed
 			continue
 		}
-		state, err := r.walletAt(ctx, scope, wallet, at)
+		_, baseline[i], err = quantity.ReadRecorded(ctx, r.tx, quantity.Scope{
+			AccountID: scope.AccountID, Provider: scope.Provider, Wallet: wallet,
+		}, batch)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read complete %s distribution: %w", wallet, err)
 		}
-		baseline[i] = state.Confirmed
 	}
 	return baseline, nil
 }

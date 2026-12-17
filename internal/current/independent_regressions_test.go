@@ -16,6 +16,7 @@ import (
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
+	"bifrost/internal/valuation"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -229,13 +230,13 @@ func TestPublicPricesRespectRoundDeadline(t *testing.T) {
 	svc.SetExecutor(holdingrequest.NewExecutor(timeouts, nil, 4, 4))
 	elapsed := make(chan time.Duration, 1)
 	started := time.Now()
-	svc.LoadPrices = func(ctx context.Context, _ bool) *collection.PriceBook {
+	svc.LoadPrices = func(ctx context.Context, _ bool) (*collection.PriceBook, error) {
 		select {
 		case <-ctx.Done():
 		case <-time.After(700 * time.Millisecond):
 		}
 		elapsed <- time.Since(started)
-		return syntheticSpotBook(asset, time.Now().UTC(), 10)
+		return syntheticSpotBook(asset, time.Now().UTC(), 10), nil
 	}
 	task := refreshSpot(t, ctx, svc, account)
 	key := priceobservations.Key{Instrument: item.InstrumentKey("binance"), Scope: priceobservations.Shared}
@@ -270,10 +271,10 @@ func TestFirstWalletValuationUsesLaterSameSlotPrice(t *testing.T) {
 	})
 	singleSpotAccount(svc, account)
 	svc.EnableIndependentSnapshots(nil)
-	svc.LoadPrices = func(context.Context, bool) *collection.PriceBook {
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
 		// This wallet has no previous quantities, so its price request can only
 		// have been caused by the first successful wallet response.
-		return syntheticSpotBook(asset, time.Now().UTC(), 10)
+		return syntheticSpotBook(asset, time.Now().UTC(), 10), nil
 	}
 	task := refreshSpot(t, ctx, svc, account)
 	eventually(t, ctx, "first wallet did not settle", func() bool {
@@ -315,4 +316,98 @@ func syntheticSpotBook(asset string, at time.Time, price int64) *collection.Pric
 	fx := collection.Quote{Price: decimal.NewFromInt(1), Source: "synthetic", Path: "USDT/USD", PricedAt: at, ReceivedAt: at}
 	quote := collection.Quote{Price: decimal.NewFromInt(price), Source: "synthetic", Path: asset + "/USDT", PricedAt: at, ReceivedAt: at}
 	return collection.FreezePrices(nil, map[string]collection.Quote{asset: quote}, &fx)
+}
+
+func TestCarriedDistributionKeepsGettingQuotesAfterClearance(t *testing.T) {
+	ctx, pool, account := independentRegressionAccount(t)
+	asset := "CARRIED-" + account
+	base := time.Now().UTC().Truncate(collectionInterval).Add(-2 * collectionInterval)
+	var step atomic.Int64
+	svc := NewService(ctx, pool, func(_ context.Context, _, wallet string, _ *collection.PriceBook) (collection.Result, error) {
+		result := collection.Result{ObservedAt: time.Now().UTC(), Complete: true}
+		if step.Load() == 0 && wallet == "spot" {
+			result.Items = []holdings.Item{{Wallet: wallet, Key: asset, Asset: asset, Class: "other", Quantity: decimal.NewFromInt(1)}}
+		}
+		if step.Load() != 0 && wallet == "earn" {
+			return collection.Result{}, context.DeadlineExceeded
+		}
+		return result, nil
+	})
+	singleSpotAccount(svc, account)
+	scopes := []string{"spot", "earn"}
+	svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
+		return AccountMetadata{Provider: "binance", Scopes: scopes}, nil
+	}
+	svc.now = func() time.Time { return base.Add(time.Duration(step.Load()) * collectionInterval) }
+	svc.EnableIndependentSnapshots(nil)
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
+		return syntheticSpotBook(asset, time.Now().UTC(), 100+10*step.Load()), nil
+	}
+	for i, want := range []string{"100", "110", "120"} {
+		step.Store(int64(i))
+		tasks, err := svc.Refresh(ctx, []string{account}, nil)
+		if err != nil || len(tasks) != 2 || tasks[0].State != "started" || tasks[1].State != "started" {
+			t.Fatalf("refresh %d: %+v %v", i, tasks, err)
+		}
+		batch := tasks[0].Batch
+		eventually(t, ctx, "wallets did not settle", func() bool {
+			current, err := svc.Status(ctx, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(current) == 2 && current[0].State != "running" && current[1].State != "running"
+		})
+		eventually(t, ctx, "retained holding did not receive the current-slot quote "+want, func() bool {
+			result, err := svc.ValuationAt(ctx, valuation.Request{TargetAt: *tasks[0].TargetAt, AsOf: time.Now().UTC(),
+				Scopes: []valuation.AccountScope{{AccountID: account, Provider: "binance", Wallets: scopes}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.AvailableUSD != nil && result.AvailableUSD.String() == want
+		})
+	}
+}
+
+func TestLegacyModePrefetchesFirstWalletPublicQuote(t *testing.T) {
+	ctx, pool, account := independentRegressionAccount(t)
+	asset := "LEGACY-FIRST-" + account
+	priceObserved := make(chan time.Time, 1)
+	walletWaitedForQuote := make(chan bool, 1)
+	svc := NewService(ctx, pool, func(ctx context.Context, _, wallet string, _ *collection.PriceBook) (collection.Result, error) {
+		select {
+		case <-priceObserved:
+			walletWaitedForQuote <- true
+		case <-time.After(time.Second):
+			walletWaitedForQuote <- false
+		case <-ctx.Done():
+			return collection.Result{}, ctx.Err()
+		}
+		return collection.Result{Complete: true, ObservedAt: time.Now().UTC(), Items: []holdings.Item{
+			{Wallet: wallet, Key: asset, Asset: asset, Class: "other", Quantity: decimal.NewFromInt(2)},
+		}}, nil
+	})
+	singleSpotAccount(svc, account)
+	svc.EnableIndependentSnapshots(nil)
+	svc.PrefetchLegacyPrices = true
+	// The readonly workspace's legacy mode must start prefetch before a
+	// newly discovered asset can enter the independent queue.
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
+		at := time.Now().UTC()
+		priceObserved <- at
+		return syntheticSpotBook(asset, at, 10), nil
+	}
+	task := refreshSpot(t, ctx, svc, account)
+	eventually(t, ctx, "legacy first wallet did not settle", func() bool {
+		status, err := svc.Status(ctx, task.Batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(status) != 1 || status[0].State == "running" {
+			return false
+		}
+		if status[0].State != "succeeded" || !<-walletWaitedForQuote {
+			t.Fatalf("first wallet did not receive a cutoff-eligible public quote: %+v", status[0])
+		}
+		return true
+	})
 }

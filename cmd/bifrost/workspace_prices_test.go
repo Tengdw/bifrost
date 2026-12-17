@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,5 +120,97 @@ func TestWorkspaceSharedPriceSurvivesOKXTimeout(t *testing.T) {
 		priceobservations.Key{Instrument: "crypto:" + asset, Scope: priceobservations.Shared}, *tasks[0].TargetAt)
 	if err != nil || obs == nil || obs.Quote.Price.String() != "10" {
 		t.Fatalf("shared converted quote: %+v %v", obs, err)
+	}
+}
+
+func TestPublicMarketDiagnosticsClassifyFailuresAndReportRetries(t *testing.T) {
+	dsn := os.Getenv("BIFROST_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	for _, tc := range []struct{ name, scope, reason string }{
+		{"shared outage", "shared", "price_source_failed"},
+		{"fallback outage", "okx_usdt_fallback", "price_source_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			pool, err := pgxpool.New(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			if err := migrations.Apply(ctx, pool); err != nil {
+				t.Fatal(err)
+			}
+			var id string
+			if err := pool.QueryRow(ctx, `INSERT INTO bifrost.accounts (id,provider,external_account_id,alias,enabled_from)
+				VALUES(gen_random_uuid(),'okx',gen_random_uuid()::text,'market diagnostics',now()-interval '1 minute') RETURNING id::text`).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			asset := "RETRY" + strings.ReplaceAll(id, "-", "")
+			failurePath := "/api/v3/ticker/bookTicker"
+			if tc.scope == "okx_usdt_fallback" {
+				failurePath = "/api/v5/market/tickers"
+			}
+			var calls atomic.Int32
+			transport := holdingsRetryTransport(func(req *http.Request) (*http.Response, error) {
+				path := req.URL.Path
+				if path == failurePath {
+					calls.Add(1)
+					return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header),
+						Body: io.NopCloser(strings.NewReader("synthetic private diagnostic"))}, nil
+				}
+				body := `{"symbols":[]}`
+				if path == "/api/v3/ticker/bookTicker" {
+					body = `[]`
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			svc := current.NewService(ctx, pool, func(_ context.Context, _, wallet string, _ *collection.PriceBook) (collection.Result, error) {
+				return collection.Result{Complete: true, ObservedAt: time.Now(), Items: []holdings.Item{
+					{Wallet: wallet, Asset: asset, Key: asset, Class: "other", Quantity: decimal.NewFromInt(1)},
+				}}, nil
+			})
+			svc.LookupAccount = func(context.Context, string) (current.AccountMetadata, error) {
+				return current.AccountMetadata{Provider: "okx", Scopes: []string{"funding"}}, nil
+			}
+			svc.Validate = func(context.Context, string) error { return nil }
+			svc.SetRequestGate(holdingrequest.NewGate(nil))
+			svc.EnableIndependentSnapshots(nil)
+			configurePublicPrices(svc, &http.Client{Transport: transport}, false)
+			if _, err := svc.Refresh(ctx, []string{id}, nil); err != nil {
+				t.Fatal(err)
+			}
+			waiting := false
+			for ctx.Err() == nil {
+				w := httptest.NewRecorder()
+				svc.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/sync/diagnostics", nil))
+				var result struct {
+					Prices []struct {
+						Instrument, Scope, State, Reason string
+						NextRetryAt                      *time.Time
+						RetryCount                       *int
+					}
+				}
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+					t.Fatalf("diagnostics HTTP %d", w.Code)
+				}
+				for _, row := range result.Prices {
+					if row.Instrument != "crypto:"+asset || row.Scope != tc.scope {
+						continue
+					}
+					waiting = waiting || row.NextRetryAt != nil
+					if row.State == "failed" {
+						if !waiting || row.Reason != tc.reason || row.RetryCount == nil || *row.RetryCount != 2 || calls.Load() != 3 || row.NextRetryAt != nil {
+							t.Fatalf("expected two actual retries and prior waiting state, got %+v (waiting %v, requests %d)", row, waiting, calls.Load())
+						}
+						return
+					}
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			t.Fatal("no terminal market diagnostic for ", tc.scope)
+		})
 	}
 }

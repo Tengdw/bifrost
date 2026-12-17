@@ -18,14 +18,32 @@ type dispute struct {
 	latest time.Time
 }
 
-func distributionTarget(states []quantity.WalletState) time.Time {
-	var at time.Time
+func distributionAttempt(states []quantity.WalletState) *quantity.Attempt {
+	var latest *quantity.Attempt
 	for _, state := range states {
-		if state.Latest != nil && state.Latest.TargetAt.After(at) {
-			at = state.Latest.TargetAt
+		attempt := state.Latest
+		if attempt == nil {
+			continue
+		}
+		if latest == nil || attempt.TargetAt.After(latest.TargetAt) ||
+			(attempt.TargetAt.Equal(latest.TargetAt) && attemptTime(attempt).After(attemptTime(latest))) {
+			latest = attempt
 		}
 	}
-	return at
+	return latest
+}
+
+func attemptTime(attempt *quantity.Attempt) time.Time {
+	for _, at := range []*time.Time{attempt.ObservedAt, attempt.FinishedAt, attempt.StartedAt} {
+		if at != nil {
+			return *at
+		}
+	}
+	return attempt.TargetAt
+}
+
+func inDistribution(state quantity.WalletState, attempt *quantity.Attempt) bool {
+	return attempt != nil && isFresh(state, attempt.TargetAt) && state.Latest.ID == attempt.ID
 }
 
 func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline []*quantity.Snapshot) map[assetKey]dispute {
@@ -33,10 +51,10 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 	if len(states) < 2 {
 		return disputed
 	}
-	target := distributionTarget(states)
+	attempt := distributionAttempt(states)
 	allFresh := true
 	for _, state := range states {
-		allFresh = allFresh && isFresh(state, target)
+		allFresh = allFresh && inDistribution(state, attempt)
 	}
 	if allFresh {
 		return disputed
@@ -44,7 +62,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 	if baseline[0] != nil {
 		staleAssets := make(map[assetKey]bool)
 		for i, state := range states {
-			if isFresh(state, target) {
+			if inDistribution(state, attempt) {
 				continue
 			}
 			// 钱包失去确认时仍可能贡献这些余额。这些标的有跨钱包重复计入风险。
@@ -77,7 +95,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 		if state.Confirmed == nil {
 			continue
 		}
-		at := state.Confirmed.Observation.TargetAt
+		at := attemptTime(&state.Confirmed.Observation)
 		for _, version := range state.Confirmed.Versions {
 			asset := holdingFrom(version, scope.Provider).assetKey()
 			if version.Present && at.After(disputed[asset].latest) {

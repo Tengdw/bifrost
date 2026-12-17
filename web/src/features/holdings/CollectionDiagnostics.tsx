@@ -1,3 +1,4 @@
+import { requestFailureLabels } from "../../shared/requestFailureLabels";
 import type { ReactNode } from "react";
 import type {
   CollectionDiagnostics,
@@ -29,20 +30,6 @@ const states = new Map([
   ["disabled", "未启用"],
 ]);
 const reasons = new Map([
-  ["timeout", "请求超时"],
-  ["window_expired", "采集窗口已截止"],
-  ["canceled", "执行已取消"],
-  ["panic", "采集执行异常"],
-  ["rate_limited", "交易所限频"],
-  ["exchange_banned", "交易所暂时封禁请求"],
-  ["circuit_open", "接口连续失败"],
-  ["connection_interrupted", "交易所连接中断或响应截断"],
-  ["upstream_unavailable", "行情或交易所服务暂不可用"],
-  ["permission_denied", "只读权限不足或凭据无效"],
-  ["invalid_response", "交易所响应无效"],
-  ["request_failed", "交易所请求失败"],
-  ["capacity_unavailable", "后台任务容量不足"],
-  ["cooldown_unavailable", "无法确认交易所冷却状态"],
   ["wallet_failed", "钱包采集失败"],
   ["wallet_incomplete", "本次钱包数据不完整"],
   ["wallet_interrupted", "本次钱包任务未完成"],
@@ -59,7 +46,11 @@ const reasons = new Map([
 ]);
 
 function reasonLabel(code: string) {
-  return reasons.get(code) ?? (code ? "执行出现异常" : "—");
+  return (
+    requestFailureLabels.get(code) ??
+    reasons.get(code) ??
+    (code ? "执行出现异常" : "—")
+  );
 }
 
 function Time({ value }: { value: string | null }) {

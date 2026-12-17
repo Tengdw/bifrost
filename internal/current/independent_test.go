@@ -49,13 +49,13 @@ func TestRefreshCommitsQuantityWhilePricesAreBlocked(t *testing.T) {
 	})
 	svc.Validate = func(context.Context, string) error { return nil }
 	entered, release := make(chan struct{}), make(chan struct{})
-	svc.LoadPrices = func(ctx context.Context, _ bool) *collection.PriceBook {
+	svc.LoadPrices = func(ctx context.Context, _ bool) (*collection.PriceBook, error) {
 		close(entered)
 		select {
 		case <-release:
 		case <-ctx.Done():
 		}
-		return nil
+		return nil, nil
 	}
 	svc.EnableIndependentSnapshots(nil)
 	post := httptest.NewRequest(http.MethodPost, "/api/v1/refresh", strings.NewReader(`{"accountIds":["`+account+`"],"wallets":["spot"]}`))
@@ -170,11 +170,12 @@ func TestIndependentSchedulerSharesSlotAndReusesWallets(t *testing.T) {
 			Class: "us_equity", Quantity: decimal.NewFromInt(2)}
 	}
 	lastAt := slot.Add(-time.Minute)
+	emptySymbol := ""
 	if err := quantity.NewStore(pool).Record(ctx, quantity.Scope{AccountID: failedAccount, Provider: "binance", Wallet: "spot"},
 		quantity.Observation{Attempt: quantity.Attempt{ID: uuid(), TargetAt: slot.Add(-collectionInterval),
 			State: quantity.Complete, ObservedAt: &lastAt}, Holdings: []quantity.Holding{{
 			Identity: quantity.Identity{Key: oldSymbol, Asset: "EQ_" + oldSymbol},
-			Class:    "us_equity", Symbol: &oldSymbol, Quantity: decimal.NewFromInt(2),
+			Class:    "us_equity", Symbol: &emptySymbol, Quantity: decimal.NewFromInt(2),
 		}}}); err != nil {
 		t.Fatal(err)
 	}

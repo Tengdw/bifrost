@@ -120,6 +120,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		srv.SetRequestGate(requestGate)
 		srv.EnableIndependentSnapshots(liveEquities)
 		srv.IndependentSnapshots = independentReads
+		srv.PrefetchLegacyPrices = mode == "readonly" && !independentReads
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
 		configurePublicPrices(srv, client, mode == "synthetic")
 		srv.AllAccounts = func(ctx context.Context) ([]string, error) {
@@ -190,9 +191,9 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 }
 
 func configurePublicPrices(srv *current.Service, client *http.Client, synthetic bool) {
-	srv.LoadPrices = func(ctx context.Context, _ bool) *collection.PriceBook {
+	srv.LoadPrices = func(ctx context.Context, _ bool) (*collection.PriceBook, error) {
 		if synthetic {
-			return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
+			return exchange.Synthetic{}.Prices(current.BatchTime(ctx)), nil
 		}
 		return exchange.LoadPrices(ctx, client)
 	}

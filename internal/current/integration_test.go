@@ -59,9 +59,9 @@ func TestRefreshPersistsAndReusesInFlight(t *testing.T) {
 		return binance.Result{Items: items, ObservedAt: BatchTime(ctx), Complete: true}, nil
 	}
 	svc := NewService(ctx, p, collect)
-	svc.LoadPrices = func(context.Context, bool) *binance.PriceBook {
+	svc.LoadPrices = func(context.Context, bool) (*binance.PriceBook, error) {
 		loads.Add(1)
-		return book
+		return book, nil
 	}
 	svc.Validate = func(context.Context, string) error { return nil }
 	tasks, err := svc.Refresh(ctx, []string{a, b}, holdings.WalletNames)

@@ -103,11 +103,11 @@ func TestIndependentRefreshFaultSequenceAndResourceRecovery(t *testing.T) {
 	timeouts := holdingrequest.DefaultTimeouts()
 	timeouts.Wallet = 150 * time.Millisecond
 	svc.SetExecutor(holdingrequest.NewExecutor(timeouts, nil, 5, int(pool.Config().MaxConns)))
-	svc.LoadPrices = func(context.Context, bool) *collection.PriceBook {
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
 		if price := cycles[step.Load()].price; price != 0 {
-			return syntheticSpotBook(asset, time.Now().UTC().Add(-time.Second), price)
+			return syntheticSpotBook(asset, time.Now().UTC().Add(-time.Second), price), nil
 		}
-		return nil
+		return nil, nil
 	}
 	// Query the live read path with a pinned target and an actual cutoff.
 	reader := NewService(ctx, pool, nil)

@@ -3,9 +3,11 @@ package current
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"bifrost/internal/applog"
 	"bifrost/internal/valuation"
 )
 
@@ -75,6 +77,7 @@ func (s *Service) serveValuation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, valuation.ErrInvalidRequest):
 		fail(w, 400, "invalid_time")
 	case err != nil:
+		slog.WarnContext(r.Context(), "read time-point valuation failed", "reason", applog.FailureReason(err))
 		fail(w, 503, "read_failed")
 	case currentScope:
 		pin := s.valuationAnchors.save(key, result, s.now())

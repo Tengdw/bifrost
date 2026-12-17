@@ -4,6 +4,7 @@ import { assetClassLabel, quantityUnitLabel } from "../../shared/assetLabels";
 import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
 import { MASKED_AMOUNT, useAmountsHidden } from "../../shared/amountPrivacy";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
+import { requestFailureLabels } from "../../shared/requestFailureLabels";
 import { displayTime } from "../../shared/displayTime";
 import { useDashboardAmounts, percent } from "./format";
 import type { AllocationAccount, Amount } from "./model";
@@ -55,6 +56,7 @@ function SourceHint({
   const [dismissed, setDismissed] = useState(false);
   const status = sourceStatus(source, at);
   if (!status) return null;
+  const failure = requestFailureLabels.get(source.failureReason ?? "");
   const open = !dismissed && (hover || focused || pinned);
   return (
     <div
@@ -106,7 +108,10 @@ function SourceHint({
           <span>回补时间 {displayTime(source.receivedAt)}</span>
         )}
         {source.state !== "backfilled" && (
-          <span>{reasons.get(source.reason ?? "") ?? "来源待核对"}</span>
+          <span>
+            {reasons.get(source.reason ?? "") ?? "来源待核对"}
+            {failure && " · " + failure}
+          </span>
         )}
       </span>
     </div>

@@ -240,7 +240,8 @@ func (s *Service) priceDiagnostics(ctx context.Context) ([]priceDiagnosis, error
 			FROM bifrost.collection_price_tasks p
 			CROSS JOIN LATERAL (VALUES
 				('shared',p.state,p.reason,p.diagnostic_retry_count,p.diagnostic_retry_reason),
-				('okx_usdt_fallback',p.okx_fallback_state,p.okx_fallback_reason,NULL,NULL)) q(scope,state,reason,retry_count,retry_reason)
+				('okx_usdt_fallback',COALESCE(p.okx_fallback_state,CASE WHEN p.state='running' THEN 'running' END),
+					p.okx_fallback_reason,p.okx_retry_count,p.okx_retry_reason)) q(scope,state,reason,retry_count,retry_reason)
 			WHERE q.state IS NOT NULL
 		), observations AS (
 			SELECT *,
@@ -256,12 +257,13 @@ func (s *Service) priceDiagnostics(ctx context.Context) ([]priceDiagnosis, error
 		)
 		SELECT instrument,scope,target_at,state,COALESCE(reason,''),started_at,finished_at,last_success,failures,
 			retry_count,COALESCE(retry_reason,''),COALESCE(claim_id::text,'')
-		FROM counters WHERE recency=1 ORDER BY instrument,scope`)
+		FROM counters WHERE recency=1 OR (recency=2 AND scope='okx_usdt_fallback') ORDER BY instrument,scope,recency`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []priceDiagnosis{}
+	seen := make(map[[2]string]bool)
 	for rows.Next() {
 		var row priceDiagnosis
 		var finished *time.Time
@@ -271,15 +273,23 @@ func (s *Service) priceDiagnostics(ctx context.Context) ([]priceDiagnosis, error
 			&row.RetryCount, &requestReason, &claimID); err != nil {
 			return nil, err
 		}
+		key := [2]string{row.Instrument, row.Scope}
+		if seen[key] {
+			continue
+		}
 		if row.State == "running" {
-			if saved, ok := s.requestProgress.Load(priceProgressKey{claimID}); ok {
-				progress := saved.(holdingrequest.Progress)
+			progress, tracked := s.livePriceProgress(priceProgressKey{claimID, priceobservations.Scope(row.Scope)})
+			if row.Scope == string(priceobservations.OKXFallback) && !tracked {
+				continue
+			}
+			if progress != nil {
 				row.RequestPhase, row.NextRetryAt, row.RetryCount = progress.RequestPhase, progress.NextRetryAt, &progress.RetryCount
 				if progress.RetryReason != nil {
 					requestReason = *progress.RetryReason
 				}
 			}
 		}
+		seen[key] = true
 		row.Instrument = instrumentDiagnostic(row.Instrument)
 		row.Reason = priceDiagnosticReason(row.Reason)
 		if requestReason != "" && row.Reason == "" {

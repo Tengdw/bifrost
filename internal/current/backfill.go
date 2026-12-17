@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"bifrost/internal/holdingrequest"
+	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/valuation"
 
@@ -199,10 +199,7 @@ func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) 
 				}
 				asset := holding.Asset
 				if holding.Class == "us_equity" {
-					asset = strings.TrimPrefix(asset, "EQ_")
-					if holding.Symbol != nil {
-						asset = *holding.Symbol
-					}
+					asset = (holdings.Item{Asset: asset, Class: holding.Class, Symbol: holding.Symbol}).DisplaySymbol()
 				}
 				prev, found := gaps[holding.InstrumentKey]
 				if !found || prev.Provider != "okx" && account.Provider == "okx" {

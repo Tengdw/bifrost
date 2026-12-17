@@ -1,7 +1,10 @@
 package valuation_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -156,5 +159,54 @@ func TestLatestValuationRetainsAccountBoundDuringSlot(t *testing.T) {
 		if basis == "latest" && (len(response.Accounts) != 1 || response.Accounts[0].AccountID != f.accounts[0].AccountID || response.Accounts[0].Quality != "unknown") {
 			t.Fatalf("current valuation did not retain the newly bound unknown account: %s", w.Body)
 		}
+	}
+}
+
+func TestTimePointValuationReportsSafeWalletFailureReason(t *testing.T) {
+	f := setup(t, "spot")
+	f.wallet(t, 0, "spot", quantity.Complete, f.holding("BTC", "1"))
+	f.quote(t, 0, "BTC", "100")
+	api := current.NewService(f.ctx, f.pool, nil).Handler()
+	for i, tc := range []struct{ message, code string }{
+		{"交易所请求超时", "timeout"},
+		{"交易所拒绝请求，请检查只读权限", "permission_denied"},
+		{"unrecognized private diagnostic text", ""},
+	} {
+		target := f.at.Add(time.Duration(i+1) * 15 * time.Minute)
+		observed := target.Add(time.Second)
+		scope := quantity.Scope{AccountID: f.accounts[0].AccountID, Provider: "binance", Wallet: "spot"}
+		if err := quantity.NewStore(f.pool).Record(f.ctx, scope, quantity.Observation{Attempt: quantity.Attempt{
+			ID: fmt.Sprintf("12345678-1234-4234-9234-%012d", i), TargetAt: target, FinishedAt: &observed, State: quantity.Failed, Reason: tc.message,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		query := url.Values{"accountIds": {scope.AccountID}, "targetAt": {target.Format(time.RFC3339)},
+			"asOf": {observed.Add(time.Second).Format(time.RFC3339)}}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/valuation?"+query.Encode(), nil))
+		token := `"failureReason":"` + tc.code + `"`
+		if w.Code != 200 || strings.Contains(w.Body.String(), tc.message) ||
+			(tc.code != "" && strings.Count(w.Body.String(), token) != 2) ||
+			(tc.code == "" && strings.Contains(w.Body.String(), "failureReason")) {
+			t.Fatalf("expected safe wallet and holding diagnostics %q: HTTP %d %s", tc.code, w.Code, w.Body)
+		}
+	}
+}
+
+func TestTimePointValuationLogsReadFailure(t *testing.T) {
+	f := setup(t, "spot")
+	f.pool.Close()
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	w := httptest.NewRecorder()
+	api := current.NewService(f.ctx, f.pool, nil).Handler()
+	api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/valuation?basis=latest", nil))
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "read_failed") ||
+		strings.Count(logs.String(), "read time-point valuation failed") != 1 ||
+		!strings.Contains(logs.String(), `"reason":"pool_closed"`) {
+		t.Fatalf("HTTP %d %s, log %s", w.Code, w.Body, logs.String())
 	}
 }

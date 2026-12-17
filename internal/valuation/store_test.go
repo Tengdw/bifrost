@@ -23,7 +23,6 @@ type fixture struct {
 	accounts   []valuation.AccountScope
 	instrument string
 	at         time.Time
-	seq        int
 }
 
 func setup(t *testing.T, wallets ...string) *fixture {
@@ -59,10 +58,14 @@ func (f *fixture) holding(asset, value string) quantity.Holding {
 
 func (f *fixture) wallet(t *testing.T, step int, wallet string, state quantity.State, items ...quantity.Holding) {
 	t.Helper()
-	f.seq++
+	f.walletAttempt(t, step, step, 3*time.Second, wallet, state, items...)
+}
+
+func (f *fixture) walletAttempt(t *testing.T, step, batch int, offset time.Duration, wallet string, state quantity.State, items ...quantity.Holding) {
+	t.Helper()
 	at := f.at.Add(time.Duration(step) * 15 * time.Minute)
-	observed := at.Add(3 * time.Second)
-	obs := quantity.Observation{Attempt: quantity.Attempt{ID: fmt.Sprintf("12345678-1234-4234-8234-%012d", f.seq),
+	observed := at.Add(offset)
+	obs := quantity.Observation{Attempt: quantity.Attempt{ID: fmt.Sprintf("12345678-1234-4234-8234-%012d", batch),
 		TargetAt: at, FinishedAt: &observed, State: state}, Holdings: items}
 	if state == quantity.Complete {
 		obs.ObservedAt = &observed
@@ -319,4 +322,29 @@ func TestCarryDistributionWhenPreviouslyEmptyWalletCannotConfirmTransfer(t *test
 	if len(earn.Holdings) != 1 || earn.Holdings[0].QuantitySource.State != valuation.Observed {
 		t.Fatalf("confirmed distribution did not replace the baseline: %+v", earn)
 	}
+}
+
+func TestPartialBatchesInSameSlotDoNotFormCompleteDistribution(t *testing.T) {
+	f := setup(t, "spot", "earn")
+	f.wallet(t, 0, "spot", quantity.Complete)
+	f.wallet(t, 0, "earn", quantity.Complete, f.holding("BTC", "1"))
+
+	f.walletAttempt(t, 1, 10, time.Second, "spot", quantity.Failed)
+	f.walletAttempt(t, 1, 10, time.Second, "earn", quantity.Complete, f.holding("BTC", "1"))
+	f.walletAttempt(t, 1, 11, 3*time.Second, "spot", quantity.Complete, f.holding("BTC", "1"))
+	f.walletAttempt(t, 1, 11, 3*time.Second, "earn", quantity.Failed)
+	f.quote(t, 1, "BTC", "100")
+
+	result := f.read(t, 1)
+	wantUSD(t, result.AvailableUSD, "100")
+	earn := result.Accounts[0].Wallets[1].Holdings[0]
+	if result.StrictUSD != nil || earn.QuantitySource.State != valuation.Unverified ||
+		!earn.QuantitySource.TargetAt.Equal(f.at) {
+		t.Fatalf("valuation lost the complete distribution: %+v", result)
+	}
+
+	f.wallet(t, 2, "spot", quantity.Complete, f.holding("BTC", "1"))
+	f.wallet(t, 2, "earn", quantity.Complete)
+	f.quote(t, 2, "BTC", "120")
+	wantUSD(t, f.read(t, 2).StrictUSD, "120")
 }

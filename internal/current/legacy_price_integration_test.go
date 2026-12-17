@@ -58,7 +58,7 @@ func TestLegacyRefreshAppliesBalanceCutoffToEachOKXPriceLeg(t *testing.T) {
 			service.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
 				return AccountMetadata{Provider: "okx", Scopes: []string{"funding"}}, nil
 			}
-			service.LoadPrices = func(ctx context.Context, _ bool) *collection.PriceBook {
+			service.LoadPrices = func(ctx context.Context, _ bool) (*collection.PriceBook, error) {
 				select {
 				case at := <-balanceAt:
 					bookAt, fxAt := at, at.Add(-time.Second)
@@ -70,9 +70,9 @@ func TestLegacyRefreshAppliesBalanceCutoffToEachOKXPriceLeg(t *testing.T) {
 					}
 					fx := collection.Quote{Price: decimal.NewFromInt(1), Source: "Binance.com Spot fixture", Path: "USDT/USD", PricedAt: fxAt, ReceivedAt: fxAt}
 					quote := collection.Quote{Price: decimal.NewFromInt(110), Source: "OKX Spot book midpoint", Path: asset + "/USDT", PricedAt: bookAt, ReceivedAt: bookAt}
-					return collection.FreezeStablePrices(nil, nil, &fx, nil).WithOKXUSDT(map[string]collection.Quote{asset: quote})
+					return collection.FreezeStablePrices(nil, nil, &fx, nil).WithOKXUSDT(map[string]collection.Quote{asset: quote}), nil
 				case <-ctx.Done():
-					return nil
+					return nil, nil
 				}
 			}
 			service.EnableIndependentSnapshots(nil)

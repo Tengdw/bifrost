@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
 
@@ -62,6 +63,7 @@ func quantitySource(state quantity.WalletState, target time.Time) Source {
 		// state code here and let latest-collection retain the raw evidence.
 		source.Reason = "quantity_attempt_" + string(state.Latest.State)
 		source.AttemptedAt = state.Latest.FinishedAt
+		source.FailureReason = holdingrequest.RecordedFailureCode(state.Latest.Reason)
 	}
 	if state.Confirmed != nil {
 		at := state.Confirmed.Observation
@@ -105,7 +107,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 			continue
 		}
 		h.QuantitySource = source
-		if !version.Quantity.IsZero() && d.latest.After(state.Confirmed.Observation.TargetAt) {
+		if !version.Quantity.IsZero() && d.latest.After(attemptTime(&state.Confirmed.Observation)) {
 			h.Quantity = nil
 			h.QuantitySource.State, h.QuantitySource.Reason = Unverified, distributionReason
 		}
@@ -121,7 +123,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 				continue
 			}
 			h.QuantitySource = Source{State: Unverified, Reason: distributionReason, SourceAt: at.ObservedAt,
-				TargetAt: &at.TargetAt, ObservationID: at.ID, AttemptedAt: source.AttemptedAt}
+				TargetAt: &at.TargetAt, ObservationID: at.ID, AttemptedAt: source.AttemptedAt, FailureReason: source.FailureReason}
 			if err := r.addHolding(ctx, &wallet, &totals, provider, h); err != nil {
 				return Wallet{}, err
 			}

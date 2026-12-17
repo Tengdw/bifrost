@@ -23,7 +23,8 @@ type SymbolValue struct {
 	Coverage          Coverage         `json:"coverage"`
 }
 
-func (i Item) displaySymbol() string {
+// DisplaySymbol returns the explicit symbol or the asset code used for display.
+func (i Item) DisplaySymbol() string {
 	if i.Symbol != nil && *i.Symbol != "" {
 		return *i.Symbol
 	}
@@ -44,7 +45,7 @@ func (i Item) InstrumentKey(provider string) string {
 	case i.AssetKind == "crypto" || (i.AssetKind == "" && i.Class == "other" && i.Market == ""):
 		return "crypto:" + i.Asset
 	case i.AssetKind == "" && i.Class == "us_equity" && i.Market == "":
-		return "legacy:us_equity:" + i.displaySymbol()
+		return "legacy:us_equity:" + i.DisplaySymbol()
 	default:
 		return "asset:" + url.QueryEscape(provider) + ":" + url.QueryEscape(i.Market) + ":" + url.QueryEscape(i.Asset)
 	}
@@ -68,7 +69,7 @@ func Symbols(snapshots []Snapshot, total, pricedSubtotal *decimal.Decimal, asOf 
 			if totals[identity] == nil {
 				totals[identity] = &symbolTotal{
 					value: decimal.Zero, missing: make(map[string][]string),
-					row: SymbolValue{Symbol: item.displaySymbol(), Class: item.Class, Identity: identity, Market: item.Market, InstrumentID: item.InstrumentID},
+					row: SymbolValue{Symbol: item.DisplaySymbol(), Class: item.Class, Identity: identity, Market: item.Market, InstrumentID: item.InstrumentID},
 				}
 			}
 			sum := totals[identity]

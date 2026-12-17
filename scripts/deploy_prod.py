@@ -214,6 +214,7 @@ def deploy(directory, release, expected):
     os.chdir(directory)
     os.umask(0o077)
     os.environ.pop("BIFROST_IMAGE", None)
+    os.environ.pop("BIFROST_SNAPSHOT_READ_MODE", None)
     if not shutil.which("curl"):
         raise ValueError("The deployment host needs curl to check public HTTPS")
     with Path(".deploy.lock").open("a") as lock:
@@ -222,6 +223,15 @@ def deploy(directory, release, expected):
         app = config["services"]["app"]
         if app["environment"].get("BIFROST_EXPECT_DATABASE") != "bifrost":
             raise ValueError("Compose is not configured for the bifrost production database")
+        mode_key = "BIFROST_SNAPSHOT_READ_MODE"
+        mode = app["environment"].get(mode_key)
+        if mode not in ("independent", "legacy"):
+            raise ValueError("Update the app environment in the installed Compose to map BIFROST_SNAPSHOT_READ_MODE before deploying")
+        other_mode = "legacy" if mode == "independent" else "independent"
+        probe_env = dict(os.environ, **{mode_key: other_mode})
+        probe = json.loads(output(*COMPOSE, "config", "--format", "json", env=probe_env))
+        if probe["services"]["app"]["environment"].get(mode_key) != other_mode:
+            raise ValueError("Installed Compose must pass through BIFROST_SNAPSHOT_READ_MODE")
         containers = output(*DOCKER, "container", "ls", "--all", "--quiet",
                             "--filter", f"label=com.docker.compose.project={config['name']}",
                             "--filter", "label=com.docker.compose.service=app",
