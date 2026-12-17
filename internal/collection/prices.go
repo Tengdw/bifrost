@@ -8,6 +8,19 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+type EquitySession string
+
+const (
+	EquityRegular    EquitySession = "regular"
+	EquityPreMarket  EquitySession = "pre_market"
+	EquityPostMarket EquitySession = "post_market"
+	EquityOvernight  EquitySession = "overnight"
+)
+
+func (s EquitySession) IsExtended() bool {
+	return s == EquityPreMarket || s == EquityPostMarket || s == EquityOvernight
+}
+
 type Quote struct {
 	BidPrice      *decimal.Decimal `json:"bidPrice,omitempty"`
 	AskPrice      *decimal.Decimal `json:"askPrice,omitempty"`
@@ -15,6 +28,7 @@ type Quote struct {
 	Source        string           `json:"source"`
 	Path          string           `json:"path"`
 	PricedAt      time.Time        `json:"pricedAt"`
+	SourceSession EquitySession    `json:"sourceSession,omitempty"`
 	TradingDay    string           `json:"tradingDay,omitempty"`
 	MarketOpen    bool             `json:"marketOpen,omitempty"`
 	VerifiedClose bool             `json:"verifiedClose,omitempty"`
@@ -114,6 +128,9 @@ func (q Quote) ApplicableEquityPrice(at time.Time) bool {
 	}
 	if !q.ValidBefore.IsZero() && !at.Before(q.ValidBefore) {
 		return false
+	}
+	if q.SourceSession.IsExtended() {
+		return q.TradingDay != "" && !q.ValidBefore.IsZero()
 	}
 	if q.VerifiedClose && q.TradingDay != "" {
 		if !q.ValidBefore.IsZero() {

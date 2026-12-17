@@ -94,6 +94,10 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		}
 		var equityQuotes *longbridge.Provider
 		if mode == "readonly" {
+			effectiveAt, err := equityExtendedTradesEffectiveAt()
+			if err != nil {
+				return nil, err
+			}
 			credentials, err := longbridgeCredentials()
 			if err != nil {
 				return nil, err
@@ -101,7 +105,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			if credentials.AppKey != "" {
 				quotes := longbridge.NewClient(credentials.AppKey, credentials.AppSecret, credentials.AccessToken)
 				context.AfterFunc(ctx, quotes.Close)
-				equityQuotes = longbridge.NewProvider(quotes)
+				equityQuotes = longbridge.NewProviderWithExtendedTrades(quotes, effectiveAt)
 			}
 		}
 		var liveEquities binance.EquityQuoteSource

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 )
 
 type quoteCredentials struct {
@@ -41,4 +42,16 @@ func longbridgeCredentials() (quoteCredentials, error) {
 		return quoteCredentials{}, errors.New("incomplete Longbridge credentials: configure appKey, appSecret and accessToken together")
 	}
 	return c, nil
+}
+
+func equityExtendedTradesEffectiveAt() (time.Time, error) {
+	value := strings.TrimSpace(os.Getenv("BIFROST_EQUITY_EXTENDED_TRADES_EFFECTIVE_AT"))
+	if value == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, value)
+	if err != nil || at.IsZero() {
+		return time.Time{}, errors.New("BIFROST_EQUITY_EXTENDED_TRADES_EFFECTIVE_AT must be an RFC3339 timestamp")
+	}
+	return at.UTC(), nil
 }

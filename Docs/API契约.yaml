@@ -1144,7 +1144,11 @@ components:
         fxMarketAt: {type: string, format: date-time, description: 汇率腿的市场时刻。市场和汇率两腿均受实际估值截止约束。}
         receivedAt: {type: string, format: date-time}
         attemptedAt: {type: string, format: date-time}
-        tradingDay: {type: string}
+        tradingDay: {type: string, description: 美股行情所属的纽约交易日，夜盘归入次一交易日。}
+        sourceSession:
+          type: string
+          enum: [regular, pre_market, post_market, overnight]
+          description: 美股行情所属时段。旧记录和无时段证据的来源省略此字段。
         verifiedClose: {type: boolean}
         quoteCurrency: {type: string}
         referencePrice: {$ref: '#/components/schemas/Decimal'}
@@ -1793,7 +1797,11 @@ components:
             source: {type: string}
             pricedAt: {type: string, format: date-time}
             path: {type: string}
-            tradingDay: {type: string, description: 核验休市收盘价对应的交易日}
+            tradingDay: {type: string, description: 美股行情所属的纽约交易日。}
+            sourceSession:
+              type: string
+              enum: [regular, pre_market, post_market, overnight]
+              description: 美股行情所属时段。旧记录和无时段证据的来源省略此字段。
             verifiedClose: {type: boolean}
             bidPrice: {"$ref": "#/components/schemas/NullableDecimal"}
             askPrice: {"$ref": "#/components/schemas/NullableDecimal"}

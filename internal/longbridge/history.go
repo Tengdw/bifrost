@@ -18,6 +18,9 @@ type historicalMarketData interface {
 // HistoricalQuote verifies the USD identity and regular session independently of
 // the current quote feed. An open session requires the exact completed 15m bar.
 func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool, error) {
+	if p == nil || at.IsZero() {
+		return collection.Quote{}, false, nil
+	}
 	client, ok := p.client.(historicalMarketData)
 	if !ok || p.newYork == nil || symbol == "" {
 		return collection.Quote{}, false, nil
@@ -29,6 +32,11 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 	})
 	if !ok {
 		return collection.Quote{}, false, err
+	}
+	extended := p.extendedTradesAt(at)
+	if extended && day.extendedWindow(at).session.IsExtended() {
+		// 日 K 不能作为开放扩展时段的历史成交证据。
+		return collection.Quote{}, false, nil
 	}
 	closedAt := day.previousClose
 	inSession := !day.open.IsZero() && !at.Before(day.open) && at.Before(day.close)
@@ -62,8 +70,13 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 	if inSession {
 		validBefore = day.close
 	}
+	var sourceSession collection.EquitySession
+	if extended {
+		sourceSession = collection.EquityRegular
+	}
 	return collection.Quote{
-		ValidBefore: validBefore, Price: price, Source: source, Path: symbol + "/USD", PricedAt: closedAt, ReceivedAt: time.Now().UTC(),
+		SourceSession: sourceSession,
+		ValidBefore:   validBefore, Price: price, Source: source, Path: symbol + "/USD", PricedAt: closedAt, ReceivedAt: time.Now().UTC(),
 		TradingDay: date.Format(time.DateOnly), MarketOpen: inSession, VerifiedClose: !inSession,
 	}, true, nil
 }

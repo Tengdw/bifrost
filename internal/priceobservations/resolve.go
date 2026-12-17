@@ -66,6 +66,10 @@ type EquitySource interface {
 	LiveQuote(context.Context, string, time.Time) (collection.Quote, bool, error)
 }
 
+type targetEquitySource interface {
+	LiveQuoteAt(ctx context.Context, symbol string, target, asOf time.Time) (collection.Quote, bool, error)
+}
+
 // ResolveLive emits a shared result and, only if requested and needed, an OKX-specific result.
 // All market data is obtained through the supplied book or equity source.
 func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquitySource, r Request) ([]Observation, error) {
@@ -81,7 +85,11 @@ func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquityS
 		q, ok := book.Resolve(r.Asset, r.Class, r.AsOf)
 		if equity != nil {
 			var err error
-			q, ok, err = equity.LiveQuote(ctx, r.Asset, r.AsOf)
+			if source, targetAware := equity.(targetEquitySource); targetAware {
+				q, ok, err = source.LiveQuoteAt(ctx, r.Asset, r.TargetAt, r.AsOf)
+			} else {
+				q, ok, err = equity.LiveQuote(ctx, r.Asset, r.AsOf)
+			}
 			if err != nil {
 				shared.Reason = SourceFailed
 				if holdingrequest.Classified(err).Code == holdingrequest.Timeout {

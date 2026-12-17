@@ -93,7 +93,7 @@ func (c *Client) quoteContext(ctx context.Context) (*quoteAPI, error) {
 	if err != nil {
 		return nil, errors.New("initialize longbridge HTTP client")
 	}
-	quotes, err := quote.New(quote.WithHttpClient(httpClient), quote.WithTransport(quote.TransportHTTP))
+	quotes, err := quote.New(quote.WithHttpClient(httpClient), quote.WithTransport(quote.TransportHTTP), quote.WithEnableOvernight(true))
 	if err != nil {
 		return nil, errors.New("initialize longbridge quote SDK")
 	}
