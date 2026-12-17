@@ -147,6 +147,19 @@ try {
   let pollingPhase = "";
   let historicalRetry = false;
   let delaySelection;
+  let priceProgressState = "waiting";
+  const olderPriceTarget = "2026-11-16T06:15:00Z";
+  const counters = (values = {}) => ({
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    running: 0,
+    waitingRetry: 0,
+    queued: 0,
+    interrupted: 0,
+    other: 0,
+    ...values,
+  });
   let readProblem;
   let diagnosticsPhase = "rate_limited";
   const diagnosis = {
@@ -195,6 +208,37 @@ try {
     switch (path) {
       case "/api/v1/capabilities":
         return route.fulfill({ json: { mode } });
+      case "/api/v1/sync/progress": {
+        const selected = url.searchParams.getAll("accountIds");
+        const late = Boolean(delaySelection && selected.includes(okxId));
+        if (late) await delaySelection;
+        const count = selected.includes(okxId) ? 3 : selected.length ? 4 : 11;
+        if (priceProgressState === "error") {
+          return route.fulfill({ status: 503, json: { code: "read_failed" } });
+        }
+        const empty = priceProgressState === "empty";
+        const shared = empty
+          ? counters()
+          : counters({ total: 2, succeeded: 1, waitingRetry: 1 });
+        return route.fulfill({
+          json: {
+            quantity: {
+              targetAt: observedAt,
+              ...counters({ total: count, succeeded: count }),
+            },
+            prices: {
+              targetAt: empty
+                ? null
+                : late
+                  ? "2026-11-16T06:00:00Z"
+                  : olderPriceTarget,
+              ...shared,
+              shared,
+              okxFallback: counters(),
+            },
+          },
+        });
+      }
       case "/api/v1/sync/diagnostics": {
         const recovered = diagnosticsPhase === "succeeded";
         return route.fulfill({
@@ -529,6 +573,24 @@ try {
   await page.goto(origin + "/latest");
   await replay.waitFor();
   await expectText(total, /^1,000\.00$/);
+  const roundProgress = page.getByRole("region", { name: "数量与价格进度" });
+  const priceRound = roundProgress.getByRole("group", {
+    name: "价格 · 整个工作区",
+  });
+  await roundProgress.getByText("成功 11", { exact: true }).waitFor();
+  await priceRound.getByText("等待重试 1", { exact: true }).waitFor();
+  assert.equal(
+    await priceRound.locator("time").getAttribute("datetime"),
+    olderPriceTarget,
+  );
+  assert.equal(
+    await roundProgress.locator("time").first().getAttribute("datetime"),
+    observedAt,
+  );
+  assert.equal(
+    await page.locator(".collection-diagnostics").evaluate((node) => node.open),
+    false,
+  );
   const progress = collection.getByRole("region", { name: "采集进度" });
   const progressSummary = collection.locator("summary").filter({
     hasText: "11 项采集成功",
@@ -749,6 +811,11 @@ try {
   assert.equal(await walletInput.isDisabled(), true);
   await clearAccount();
   await selectOption(accountInput, "合成主账号 · 币安");
+  await roundProgress.getByText("成功 4", { exact: true }).waitFor();
+  assert.equal(
+    await priceRound.locator("time").getAttribute("datetime"),
+    olderPriceTarget,
+  );
   assert.equal(await walletInput.isEnabled(), true);
   assert.equal(
     await collect.isDisabled(),
@@ -838,14 +905,30 @@ try {
       url.searchParams.getAll("accountIds").includes(okxId)
     );
   });
+  const delayedRound = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return (
+      url.pathname === "/api/v1/sync/progress" &&
+      url.searchParams.getAll("accountIds").includes(okxId)
+    );
+  });
   await selectOption(accountInput, "合成策略账号 · OKX");
-  await delayed;
+  await Promise.all([delayed, delayedRound]);
   await clearAccount();
   await selectOption(accountInput, "合成主账号 · 币安");
   await expectText(subtotal, /^800\.00$/);
   resumeSelection();
   delaySelection = undefined;
   await page.waitForLoadState("networkidle");
+  await roundProgress.getByText("成功 4", { exact: true }).waitFor();
+  assert.equal(
+    await roundProgress.getByText("成功 3", { exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await priceRound.locator("time").getAttribute("datetime"),
+    olderPriceTarget,
+  );
   assert.equal(
     await page.getByText("读取失败，请重试。", { exact: true }).count(),
     0,
@@ -854,6 +937,15 @@ try {
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(origin + "/latest");
+  await priceRound.getByText("等待重试 1", { exact: true }).waitFor();
+  priceProgressState = "error";
+  await read.click();
+  await priceRound.getByText("读取失败", { exact: true }).waitFor();
+  priceProgressState = "empty";
+  await read.click();
+  await priceRound.getByText("暂无采集任务", { exact: true }).waitFor();
+  priceProgressState = "waiting";
+  await read.click();
   const diagnosticPanel = page.locator(".collection-diagnostics");
   await page.getByText("任务运行诊断", { exact: true }).focus();
   await page.keyboard.press("Enter");
