@@ -124,7 +124,7 @@ func TestProviderIntradayHTTP(t *testing.T) {
 				}
 				return http.StatusOK, `{"code":0,"data":` + body + `}`
 			})
-			p := NewProvider(client)
+			p := NewProviderWithExtendedTrades(client, open)
 			snapshot := at.Add(tt.snapshotOffset)
 			q, ok := p.Quote(t.Context(), "MU", snapshot)
 			if ok != (tt.source != "") {
@@ -144,7 +144,7 @@ func TestProviderIntradayHTTP(t *testing.T) {
 				return
 			}
 			if q.Source != tt.source || q.Price.String() != tt.price || !q.PricedAt.Equal(at.Add(tt.offset)) ||
-				q.TradingDay != "2026-11-27" || q.Path != "MU/USD" || !q.MarketOpen || q.VerifiedClose ||
+				q.TradingDay != "2026-11-27" || q.SourceSession != "regular" || q.Path != "MU/USD" || !q.MarketOpen || q.VerifiedClose ||
 				q.BidPrice != nil || q.AskPrice != nil {
 				t.Fatalf("unexpected quote %+v", q)
 			}

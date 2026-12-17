@@ -2,6 +2,7 @@
 package valuation
 
 import (
+	"bifrost/internal/collection"
 	"time"
 
 	"bifrost/internal/holdings"
@@ -41,28 +42,29 @@ const (
 )
 
 type Source struct {
-	State          State            `json:"state"`
-	SourceAt       *time.Time       `json:"sourceAt"`
-	TargetAt       *time.Time       `json:"targetAt"`
-	ObservationID  string           `json:"observationId,omitempty"`
-	Reason         string           `json:"reason,omitempty"`
-	FailureReasons []string         `json:"failureReasons,omitempty"`
-	FailureReason  string           `json:"failureReason,omitempty"`
-	Origin         string           `json:"origin,omitempty"`
-	QuoteSource    string           `json:"quoteSource,omitempty"`
-	QuoteScope     string           `json:"quoteScope,omitempty"`
-	Path           string           `json:"path,omitempty"`
-	MarketAt       *time.Time       `json:"marketAt,omitempty"`
-	FXMarketAt     *time.Time       `json:"fxMarketAt,omitempty"`
-	ReceivedAt     *time.Time       `json:"receivedAt,omitempty"`
-	AttemptedAt    *time.Time       `json:"attemptedAt,omitempty"`
-	TradingDay     string           `json:"tradingDay,omitempty"`
-	VerifiedClose  bool             `json:"verifiedClose,omitempty"`
-	QuoteCurrency  string           `json:"quoteCurrency,omitempty"`
-	ReferencePrice *decimal.Decimal `json:"referencePrice,omitempty"`
-	FXCurrency     string           `json:"fxCurrency,omitempty"`
-	FXRate         *decimal.Decimal `json:"fxRate,omitempty"`
-	FXSource       string           `json:"fxSource,omitempty"`
+	State          State                    `json:"state"`
+	SourceAt       *time.Time               `json:"sourceAt"`
+	TargetAt       *time.Time               `json:"targetAt"`
+	ObservationID  string                   `json:"observationId,omitempty"`
+	Reason         string                   `json:"reason,omitempty"`
+	FailureReasons []string                 `json:"failureReasons,omitempty"`
+	FailureReason  string                   `json:"failureReason,omitempty"`
+	Origin         string                   `json:"origin,omitempty"`
+	QuoteSource    string                   `json:"quoteSource,omitempty"`
+	QuoteScope     string                   `json:"quoteScope,omitempty"`
+	Path           string                   `json:"path,omitempty"`
+	MarketAt       *time.Time               `json:"marketAt,omitempty"`
+	FXMarketAt     *time.Time               `json:"fxMarketAt,omitempty"`
+	ReceivedAt     *time.Time               `json:"receivedAt,omitempty"`
+	AttemptedAt    *time.Time               `json:"attemptedAt,omitempty"`
+	SourceSession  collection.EquitySession `json:"sourceSession,omitempty"`
+	TradingDay     string                   `json:"tradingDay,omitempty"`
+	VerifiedClose  bool                     `json:"verifiedClose,omitempty"`
+	QuoteCurrency  string                   `json:"quoteCurrency,omitempty"`
+	ReferencePrice *decimal.Decimal         `json:"referencePrice,omitempty"`
+	FXCurrency     string                   `json:"fxCurrency,omitempty"`
+	FXRate         *decimal.Decimal         `json:"fxRate,omitempty"`
+	FXSource       string                   `json:"fxSource,omitempty"`
 }
 
 // Totals applies the same coverage rules to wallets, accounts, and the portfolio.

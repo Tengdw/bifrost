@@ -306,7 +306,11 @@ func (s *Service) Handler() http.Handler {
 					row["components"] = c
 				}
 				if quote, ok := run.Result.Quotes[item.Key]; ok && item.Price != nil {
-					row["price"] = map[string]any{"priceUsd": item.Price, "source": quote.Source, "pricedAt": quote.PricedAt, "path": quote.Path, "verifiedClose": quote.VerifiedClose, "tradingDay": quote.TradingDay, "bidPrice": quote.BidPrice, "askPrice": quote.AskPrice}
+					price := map[string]any{"priceUsd": item.Price, "source": quote.Source, "pricedAt": quote.PricedAt, "path": quote.Path, "verifiedClose": quote.VerifiedClose, "tradingDay": quote.TradingDay, "bidPrice": quote.BidPrice, "askPrice": quote.AskPrice}
+					if quote.SourceSession != "" {
+						price["sourceSession"] = quote.SourceSession
+					}
+					row["price"] = price
 				}
 				rows = append(rows, row)
 			}

@@ -215,7 +215,7 @@ func priceSource(selected priceSelection, target time.Time) Source {
 		s.AttemptedAt = timePointer(o.AttemptedAt)
 	}
 	s.SourceAt, s.TargetAt, s.ReceivedAt = timePointer(q.PricedAt), &o.TargetAt, timePointer(q.ReceivedAt)
-	s.TradingDay, s.VerifiedClose = q.TradingDay, q.VerifiedClose
+	s.TradingDay, s.VerifiedClose, s.SourceSession = q.TradingDay, q.VerifiedClose, q.SourceSession
 	if q.Basis != nil {
 		s.MarketAt = timePointer(q.Basis.PricedAt)
 		s.QuoteCurrency, s.ReferencePrice = q.Basis.Currency, &q.Basis.Price

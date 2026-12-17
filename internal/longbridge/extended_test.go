@@ -1,0 +1,201 @@
+package longbridge
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"bifrost/internal/priceobservations"
+)
+
+func TestExtendedQuoteUsesTargetForActivationAndTradeCutoff(t *testing.T) {
+	effective := parseClientTime(t, "2026-07-08T08:00:00Z")
+	trade := effective.Add(-10 * time.Minute)
+	client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+		var body string
+		switch req.URL.Path {
+		case "/quote/markets/trading-days":
+			body = `{"trade_day":["20260707","20260708","20260709"]}`
+		case "/quote/static-info":
+			body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+		case "/quote/history-candlesticks":
+			day := parseClientTime(t, "2026-07-07T04:00:00Z")
+			body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"100"}]}`, day.Unix())
+		case "/quote/quotes":
+			body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"pre_market_quote":{"last_done":"103.123456789012345678","timestamp":"%d","volume":"7"},"over_night_quote":{"last_done":"102.123456789012345678","timestamp":"%d","volume":"5"}}]}`,
+				effective.Add(10*time.Minute).Unix(), trade.Unix())
+		default:
+			t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+		}
+		return http.StatusOK, `{"code":0,"data":` + body + `}`
+	})
+	for _, tt := range []struct {
+		name, price, source string
+		target              time.Time
+	}{
+		{"old target with late request", "100", "longbridge-daily-close", effective.Add(-15 * time.Minute)},
+		{"activate on target boundary", "", "", effective},
+		{"sparse pre-market trade", "103.123456789012345678", "longbridge-pre-market-quote", effective.Add(30 * time.Minute)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewProviderWithExtendedTrades(client, effective)
+			result, err := priceobservations.ResolveLive(t.Context(), nil, p, priceobservations.Request{
+				Asset: "MU", Instrument: "synthetic:MU", Provider: "binance", Class: "us_equity",
+				TargetAt: tt.target, AsOf: effective.Add(31 * time.Minute),
+			})
+			if err != nil || len(result) != 1 {
+				t.Fatalf("resolve = %+v, err = %v", result, err)
+			}
+			q := result[0].Quote
+			if tt.price == "" {
+				if q != nil || result[0].Reason != priceobservations.SourceFailed {
+					t.Fatalf("future trade must fail without falling back: %+v", result[0])
+				}
+				return
+			}
+			if q == nil || q.Price.String() != tt.price || q.Source != tt.source || q.ReceivedAt.IsZero() {
+				t.Fatalf("quote = %+v, want %s from %s", q, tt.price, tt.source)
+			}
+			if tt.source == "longbridge-pre-market-quote" &&
+				(q.TradingDay != "2026-07-08" || !q.PricedAt.Equal(effective.Add(10*time.Minute))) {
+				t.Fatalf("incorrect trade evidence: %+v", q)
+			}
+		})
+	}
+}
+
+func TestExtendedQuoteUsesNewYorkSessions(t *testing.T) {
+	for _, tt := range []struct {
+		name, target, trade, field, session, day, end string
+	}{
+		{"summer pre-market", "2026-07-07T08:15:00Z", "2026-07-07T08:01:00Z", "pre_market_quote", "pre_market", "2026-07-07", "2026-07-07T13:30:00Z"},
+		{"winter post-market", "2026-11-25T21:30:00Z", "2026-11-25T21:01:00Z", "post_market_quote", "post_market", "2026-11-25", "2026-11-26T01:00:00Z"},
+		{"half-day post-market", "2026-11-27T18:30:00Z", "2026-11-27T18:01:00Z", "post_market_quote", "post_market", "2026-11-27", "2026-11-27T22:00:00Z"},
+		{"Sunday night belongs to Monday", "2026-11-30T02:00:00Z", "2026-11-30T01:01:00Z", "over_night_quote", "overnight", "2026-11-30", "2026-11-30T09:00:00Z"},
+		{"overnight trade survives New York midnight", "2026-11-30T08:45:00Z", "2026-11-30T01:01:00Z", "over_night_quote", "overnight", "2026-11-30", "2026-11-30T09:00:00Z"},
+		{"holiday eve has no overnight session", "2026-11-26T02:00:00Z", "", "", "", "", ""},
+		{"Friday evening has no overnight session", "2026-11-28T02:00:00Z", "", "", "", "", ""},
+		{"half-day post-market ends at 17 Eastern", "2026-11-27T22:00:00Z", "", "", "", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			target := parseClientTime(t, tt.target)
+			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+				var body string
+				switch req.URL.Path {
+				case "/quote/markets/trading-days":
+					if target.Month() == time.July {
+						body = `{"trade_day":["20260706","20260707","20260708"]}`
+					} else {
+						body = `{"trade_day":["20261124","20261125","20261127","20261130"],"half_trade_day":["20261127"]}`
+					}
+				case "/quote/static-info":
+					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+				case "/quote/quotes":
+					if tt.field == "" {
+						t.Fatal("closed market queried an extended session")
+					}
+					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, tt.field, parseClientTime(t, tt.trade).Unix())
+				case "/quote/history-candlesticks":
+					if tt.field != "" {
+						t.Fatal("open extended session queried a daily close")
+					}
+					body = `{"symbol":"MU.US","candlesticks":[]}`
+				default:
+					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+				}
+				return http.StatusOK, `{"code":0,"data":` + body + `}`
+			})
+			p := NewProviderWithExtendedTrades(client, target)
+			q, ok, err := p.LiveQuote(t.Context(), "MU", target)
+			if err != nil || ok != (tt.field != "") {
+				t.Fatalf("quote = %+v, ok = %v, err = %v", q, ok, err)
+			}
+			if ok && (q.TradingDay != tt.day || string(q.SourceSession) != tt.session ||
+				!q.ValidBefore.Equal(parseClientTime(t, tt.end)) || !q.PricedAt.Equal(parseClientTime(t, tt.trade))) {
+				t.Fatalf("incorrect session evidence: %+v", q)
+			}
+		})
+	}
+}
+
+func TestExtendedQuoteRejectsUnverifiedTrades(t *testing.T) {
+	target := parseClientTime(t, "2026-11-30T06:00:00Z")
+	trade := parseClientTime(t, "2026-11-30T01:01:00Z")
+	for _, tt := range []struct {
+		name, symbol, currency, timestamp, price, volume string
+		status                                           int
+		missing                                          bool
+	}{
+		{name: "wrong symbol", symbol: "OTHER.US"},
+		{name: "wrong currency", currency: "HKD"},
+		{name: "prior session", timestamp: fmt.Sprint(trade.Add(-time.Hour).Unix())},
+		{name: "future trade", timestamp: fmt.Sprint(target.Add(time.Second).Unix())},
+		{name: "zero price", price: "0"},
+		{name: "no trade volume", volume: "0"},
+		{name: "permission denied", status: http.StatusForbidden},
+		{name: "overnight unverified", missing: true},
+		{name: "all-zero session does not establish eligibility", timestamp: "0", price: "0", volume: "0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			or := func(a, b string) string {
+				if a != "" {
+					return a
+				}
+				return b
+			}
+			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+				var body string
+				switch req.URL.Path {
+				case "/quote/markets/trading-days":
+					body = `{"trade_day":["20261127","20261130"],"half_trade_day":["20261127"]}`
+				case "/quote/static-info":
+					body = fmt.Sprintf(`{"secu_static_info":[{"symbol":"MU.US","currency":%q}]}`, or(tt.currency, "USD"))
+				case "/quote/quotes":
+					if tt.status != 0 {
+						return tt.status, `{"code":403,"message":"synthetic upstream detail"}`
+					}
+					point := fmt.Sprintf(`{"last_done":%q,"timestamp":%q,"volume":%q}`,
+						or(tt.price, "103"), or(tt.timestamp, fmt.Sprint(trade.Unix())), or(tt.volume, "7"))
+					if tt.missing {
+						point = "null"
+					}
+					body = fmt.Sprintf(`{"secu_quote":[{"symbol":%q,"trade_status":0,"over_night_quote":%s}]}`, or(tt.symbol, "MU.US"), point)
+				default:
+					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+				}
+				return http.StatusOK, `{"code":0,"data":` + body + `}`
+			})
+			p := NewProviderWithExtendedTrades(client, target)
+			q, ok, err := p.LiveQuote(t.Context(), "MU", target)
+			if ok || err == nil {
+				t.Fatalf("unverified quote = %+v, ok = %v, err = %v", q, ok, err)
+			}
+		})
+	}
+}
+
+func TestHistoricalQuoteKeepsPreActivationCloseOnly(t *testing.T) {
+	target := parseClientTime(t, "2026-11-27T18:45:00Z")
+	client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+		var body string
+		switch req.URL.Path {
+		case "/quote/markets/trading-days":
+			body = `{"trade_day":["20261125","20261127"],"half_trade_day":["20261127"]}`
+		case "/quote/static-info":
+			body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+		case "/quote/history-candlesticks":
+			body = `{"symbol":"MU.US","candlesticks":[{"timestamp":"1795755600","close":"100","volume":"7"}]}`
+		default:
+			t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+		}
+		return http.StatusOK, `{"code":0,"data":` + body + `}`
+	})
+	p := NewProviderWithExtendedTrades(client, target)
+	if q, ok, err := p.HistoricalQuote(t.Context(), "MU", target.Add(-15*time.Minute)); err != nil || !ok || !q.VerifiedClose {
+		t.Fatalf("legacy backfill = %+v, ok = %v, err = %v", q, ok, err)
+	}
+	if q, ok, err := p.HistoricalQuote(t.Context(), "MU", target); err != nil || ok {
+		t.Fatalf("historical extended target has no eligible trade: %+v, ok = %v, err = %v", q, ok, err)
+	}
+}

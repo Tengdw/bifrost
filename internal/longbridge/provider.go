@@ -27,12 +27,14 @@ type intradayMarketData interface {
 }
 
 type Provider struct {
-	client     MarketData
-	newYork    *time.Location
-	days       providerCache[string, sessions]
-	closes     providerCache[securityDay, collection.Quote]
-	currencies providerCache[securityDay, string]
-	intraday   providerCache[snapshotKey, collection.Quote]
+	client              MarketData
+	newYork             *time.Location
+	days                providerCache[string, sessions]
+	closes              providerCache[securityDay, collection.Quote]
+	currencies          providerCache[securityDay, string]
+	intraday            providerCache[snapshotKey, collection.Quote]
+	extended            providerCache[snapshotKey, collection.Quote]
+	extendedEffectiveAt time.Time
 }
 
 type sessions struct {
@@ -49,14 +51,21 @@ type snapshotKey struct {
 }
 
 func NewProvider(client MarketData) *Provider {
+	return NewProviderWithExtendedTrades(client, time.Time{})
+}
+
+// NewProviderWithExtendedTrades enables extended trading quotes at a fixed target time.
+func NewProviderWithExtendedTrades(client MarketData, effectiveAt time.Time) *Provider {
 	newYork, _ := newYorkLocation()
 	return &Provider{
-		client:     client,
-		newYork:    newYork,
-		days:       newProviderCache[string, sessions](32),
-		closes:     newProviderCache[securityDay, collection.Quote](1024),
-		currencies: newProviderCache[securityDay, string](1024),
-		intraday:   newProviderCache[snapshotKey, collection.Quote](1024),
+		client:              client,
+		newYork:             newYork,
+		days:                newProviderCache[string, sessions](32),
+		closes:              newProviderCache[securityDay, collection.Quote](1024),
+		currencies:          newProviderCache[securityDay, string](1024),
+		intraday:            newProviderCache[snapshotKey, collection.Quote](1024),
+		extended:            newProviderCache[snapshotKey, collection.Quote](1024),
+		extendedEffectiveAt: effectiveAt,
 	}
 }
 
@@ -69,16 +78,29 @@ func (p *Provider) Quote(ctx context.Context, symbol string, at time.Time) (coll
 
 // LiveQuote reports unsuccessful market-data requests separately from missing prices.
 func (p *Provider) LiveQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool, error) {
-	return p.quote(ctx, symbol, at, true)
+	return p.LiveQuoteAt(ctx, symbol, at, at)
+}
+
+// LiveQuoteAt selects the policy by the scheduled target. The legacy policy
+// continues to use the actual collection time for independent snapshots.
+func (p *Provider) LiveQuoteAt(ctx context.Context, symbol string, target, asOf time.Time) (collection.Quote, bool, error) {
+	if p.extendedTradesAt(target) {
+		return p.quote(ctx, symbol, target, asOf, true, true)
+	}
+	return p.quote(ctx, symbol, asOf, asOf, true, false)
+}
+
+func (p *Provider) extendedTradesAt(target time.Time) bool {
+	return p != nil && !p.extendedEffectiveAt.IsZero() && !target.Before(p.extendedEffectiveAt)
 }
 
 // CloseQuote 在常规时段以外返回截至 at 最近一个交易日的已核验收盘价。
 func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
-	q, ok, _ := p.quote(ctx, symbol, at, false)
+	q, ok, _ := p.quote(ctx, symbol, at, at, false, false)
 	return q, ok
 }
 
-func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allowIntraday bool) (collection.Quote, bool, error) {
+func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time, allowIntraday, extended bool) (collection.Quote, bool, error) {
 	if p == nil || p.client == nil || p.newYork == nil || symbol == "" || at.IsZero() {
 		return collection.Quote{}, false, nil
 	}
@@ -90,6 +112,15 @@ func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allow
 	if !ok {
 		return collection.Quote{}, false, err
 	}
+	if extended {
+		window := day.extendedWindow(at)
+		if window.session != "" {
+			key := snapshotKey{symbol: symbol, at: at.UTC()}
+			return p.extended.get(ctx, key, func() (collection.Quote, bool, error) {
+				return p.extendedQuote(ctx, symbol, window, at)
+			})
+		}
+	}
 	closedAt := day.previousClose
 	if !day.open.IsZero() && !at.Before(day.open) {
 		if at.Before(day.close) {
@@ -97,16 +128,27 @@ func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allow
 			if !allowIntraday || !ok {
 				return collection.Quote{}, false, nil
 			}
+			// 仅在目标和实际请求都处于同一常规盘时，继续按实际时刻执行五分钟规则。
+			if extended && !asOf.Before(at) && asOf.Before(day.close) {
+				at = asOf.In(p.newYork)
+			}
 			key := snapshotKey{symbol: symbol, at: at.UTC()}
-			return p.intraday.get(ctx, key, func() (collection.Quote, bool, error) {
+			q, ok, err := p.intraday.get(ctx, key, func() (collection.Quote, bool, error) {
 				return p.intradayQuote(ctx, client, symbol, day, at)
 			})
+			if ok && extended {
+				q.SourceSession = collection.EquityRegular
+			}
+			return q, ok, err
 		}
 		closedAt = day.close
 	}
 	q, ok, err := p.closeQuote(ctx, symbol, closedAt)
 	if ok {
 		q.ValidBefore = day.closeValidBefore(at)
+		if extended {
+			q.SourceSession = collection.EquityRegular
+		}
 	}
 	return q, ok, err
 }
