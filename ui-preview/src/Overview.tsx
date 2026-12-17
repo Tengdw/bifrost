@@ -9,7 +9,7 @@ import {
 import { OverviewReading } from "../../web/src/features/dashboard/OverviewReadings";
 import { OverviewTrend } from "../../web/src/features/dashboard/OverviewTrend";
 import { useDashboardAmounts } from "../../web/src/features/dashboard/format";
-import { valuationOverview } from "../../web/src/api/valuation";
+import { valuationOverview } from "../../web/src/features/dashboard/valuationOverview";
 import {
   accountOptions,
   matchesAccount,

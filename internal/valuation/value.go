@@ -109,7 +109,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 			h.Quantity = nil
 			h.QuantitySource.State, h.QuantitySource.Reason = Unverified, distributionReason
 		}
-		if err := r.addHolding(ctx, &wallet, &totals, provider, h, version.Present); err != nil {
+		if err := r.addHolding(ctx, &wallet, &totals, provider, h); err != nil {
 			return Wallet{}, err
 		}
 	}
@@ -122,7 +122,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 			}
 			h.QuantitySource = Source{State: Unverified, Reason: distributionReason, SourceAt: at.ObservedAt,
 				TargetAt: &at.TargetAt, ObservationID: at.ID, AttemptedAt: source.AttemptedAt}
-			if err := r.addHolding(ctx, &wallet, &totals, provider, h, version.Present); err != nil {
+			if err := r.addHolding(ctx, &wallet, &totals, provider, h); err != nil {
 				return Wallet{}, err
 			}
 		}
@@ -134,7 +134,7 @@ func (r reader) valueWallet(ctx context.Context, provider, name string, state qu
 	return wallet, nil
 }
 
-func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, provider string, h Holding, present bool) error {
+func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, provider string, h Holding) error {
 	switch {
 	case h.Quantity == nil:
 		h.PriceSource = Source{State: Unknown, Reason: distributionReason}
@@ -157,7 +157,7 @@ func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, p
 		}
 	}
 	// 清仓版本保留在明细中。它不会把其余持仓全部缺价的已知小计变成零。
-	if present || h.ValueUSD == nil {
+	if h.Present || h.ValueUSD == nil {
 		totals.add(h.ValueUSD, h.estimated())
 	}
 	wallet.Holdings = append(wallet.Holdings, h)

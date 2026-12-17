@@ -48,7 +48,14 @@ async function checkDetails(page, touch) {
     ["按类别", "50.00"],
     ["按标的", "30.00"],
   ]) {
-    await page.getByRole("radio", { name: label }).check();
+    await page
+      .getByRole("group", { name: "资产分布分组" })
+      .getByText(label, { exact: true })
+      .click();
+    assert.equal(
+      await page.getByRole("radio", { name: label }).isChecked(),
+      true,
+    );
     await page
       .getByRole("list", { name: "分组金额与占比" })
       .getByText(new RegExp(amount))
@@ -73,21 +80,25 @@ async function checkDetails(page, touch) {
     await dialog.getByRole("button", { name: /^MU单价来源/ }).count(),
     0,
   );
-  const source = () => dialog.getByText("钱包采集失败", { exact: true }).last();
+  const source = dialog.locator(
+    '[id="' + (await orange.getAttribute("aria-controls")) + '"]',
+  );
   if (touch) {
     await orange.tap();
-    await source().waitFor();
+    await source.waitFor();
   } else {
     await orange.hover();
-    await source().waitFor();
+    await source.waitFor();
     await page.mouse.move(0, 0);
-    await source().waitFor({ state: "hidden" });
-    await orange.focus();
-    await source().waitFor();
+    await source.waitFor({ state: "hidden" });
+    await red.focus();
+    await page.keyboard.press("Shift+Tab");
+    await source.waitFor();
     await page.keyboard.press("Escape");
-    await source().waitFor({ state: "hidden" });
+    await source.waitFor({ state: "hidden" });
     assert.equal(await dialog.isVisible(), true);
   }
+  assert.match(await source.textContent(), /钱包采集失败/);
   const pending = dialog
     .getByRole("button", { name: /资金.*数量来源 · 无可用来源/ })
     .first();
@@ -177,7 +188,7 @@ async function mockFormal(page, enabled) {
 }
 
 async function chooseFormal(page, name) {
-  await page.getByRole("combobox", { name: "账户范围" }).click();
+  await page.getByRole("combobox", { name: "账户范围" }).press("Enter");
   await page.getByText(name, { exact: true }).last().click();
 }
 
@@ -200,6 +211,7 @@ try {
       .locator(".worth")
       .getByText("—", { exact: true })
       .waitFor();
+    assert.equal(await page.locator(".bf-overview-ring").innerText(), "—");
     assert.deepEqual(requests.at(-1).selected, [ids[1]]);
     await openDetails(page);
     await assetDialog(page)

@@ -43,6 +43,7 @@ export function OverviewDistribution({
   const bySymbol = mode === "按标的";
   const independent = overview?.independent;
   const pricedOnly = symbols.pricedOnly && (bySymbol || !!independent);
+  const unknownValuation = independent && overview.pricedSubtotalUsd === null;
   const hasFallback = overview?.accounts.some(
     ({ collection }) => collection?.source === "fallback",
   );
@@ -68,18 +69,23 @@ export function OverviewDistribution({
   const slices = entries.flatMap((entry) =>
     entry.share === null ? [] : [{ ...entry, share: entry.share }],
   );
-  const hasNegative = entries.some(({ share, valueUsd }) =>
-    [share, valueUsd].some((value) => numberClass(value) === "negative"),
+  const hasNegative = entries.some(({ share, valueUsd, pricedSubtotalUsd }) =>
+    [
+      share,
+      valueUsd ?? (independent ? (pricedSubtotalUsd ?? null) : null),
+    ].some((value) => numberClass(value) === "negative"),
   );
   const drawable =
     !hasNegative &&
     (pricedOnly || slices.length === entries.length) &&
     slices.some(({ share }) => numberClass(share) === "positive");
-  const empty = hasNegative
-    ? "含负值，见分组明细"
-    : !pricedOnly && overview?.totalUsd === null
-      ? "占比待完整估值"
-      : "暂无可绘制占比";
+  const empty = unknownValuation
+    ? "—"
+    : hasNegative
+      ? "含负值，见分组明细"
+      : !pricedOnly && overview?.totalUsd === null
+        ? "占比待完整估值"
+        : "暂无可绘制占比";
   const donut: ChartOption = {
     tooltip: {
       trigger: "item",
@@ -137,8 +143,10 @@ export function OverviewDistribution({
       </div>
       {(pricedOnly || hasFallback || independent?.estimated) && (
         <p className="bf-overview-note">
-          {pricedOnly && "按已估值范围"}
-          {pricedOnly && independent && " · 部分资产未计入"}
+          {pricedOnly && !unknownValuation && "按已估值范围"}
+          {pricedOnly &&
+            independent &&
+            (unknownValuation ? "部分资产未计入" : " · 部分资产未计入")}
           {pricedOnly &&
             overview?.pricedSubtotalUsd != null &&
             ` · ${hasFallback || independent ? "小计" : "本批小计"} ${usd(overview.pricedSubtotalUsd)}`}

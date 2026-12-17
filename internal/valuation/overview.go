@@ -42,12 +42,13 @@ func (r Result) distribution() Distribution {
 	wallets := make(map[string]*allocationTotal)
 	classes := make(map[string]*allocationTotal)
 	symbols := make(map[string]*allocationTotal)
-	unknownWallet, negative := false, false
+	unknownWallet, carriedWallet, negative := false, false, false
 	for _, account := range r.Accounts {
 		allocationFor(accounts, account.AccountID).addGroup(account.Totals)
 		for _, wallet := range account.Wallets {
 			allocationFor(wallets, wallet.Wallet).addGroup(wallet.Totals)
 			unknownWallet = unknownWallet || wallet.QuantitySource.State == Unknown
+			carriedWallet = carriedWallet || wallet.QuantitySource.State == Carried
 			for _, holding := range wallet.Holdings {
 				if !holding.Present && holding.ValueUSD != nil {
 					continue
@@ -72,7 +73,7 @@ func (r Result) distribution() Distribution {
 	for _, class := range []string{"us_equity", "other"} {
 		group := allocationFor(classes, class)
 		if !group.known && !group.missing && !unknownWallet && len(r.Accounts) != 0 {
-			group.add(&decimal.Zero, false)
+			group.add(&decimal.Zero, carriedWallet)
 		}
 	}
 	denominator := r.SubtotalUSD

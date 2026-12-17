@@ -100,7 +100,11 @@ export function valuationExample(
     priceUsd: "25",
     valueUsd: "50",
     quantitySource: observed,
-    priceSource: { ...observed, sourceAt: "2026-11-13T21:00:00Z" },
+    priceSource: {
+      ...observed,
+      sourceAt: "2026-11-13T21:00:00Z",
+      verifiedClose: true,
+    },
   };
   const primary = {
     accountId: main,

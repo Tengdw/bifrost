@@ -242,10 +242,12 @@ export function ValuationDetails({
                           <div>
                             <dt>单价 · USD</dt>
                             <dd>
-                              {format.assetAmount(
-                                row.priceUsd,
-                                row.asset === "USD" ? "USD" : null,
-                              )}
+                              <span>
+                                {format.assetAmount(
+                                  row.priceUsd,
+                                  row.asset === "USD" ? "USD" : null,
+                                )}
+                              </span>
                               <SourceHint
                                 source={row.priceSource}
                                 at={at}
