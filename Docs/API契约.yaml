@@ -1327,6 +1327,9 @@ components:
       - allocation
       - assetClassAllocation
       properties:
+        independentSnapshots:
+          type: boolean
+          description: 历史日终使用独立快照时为 true。
         valuation:
           $ref: '#/components/schemas/HistoryValuation'
           description: 独立快照路径的历史日终估值。
@@ -1493,7 +1496,7 @@ components:
           description: 当日权益走势范围相较前一日变化时为 true；走势提示标明范围变化，相邻两日权益完整时仍然连线。
         newAccountIds:
           type: array
-          description: 因新绑定而等待可比权益的所选账号 ID。绑定日及此后尚无相邻两日同钱包范围完整估值的日期持续列出。已有可比权益的账号发生缺口时，继续按原范围完整性规则处理。
+          description: 独立快照路径列出仅期末纳入的账号，其他不可比原因见 comparison。旧路径列出因新绑定而等待可比权益的账号，直至具有相邻两日同钱包范围的完整估值。
           items:
             type: string
             format: uuid
@@ -1504,7 +1507,7 @@ components:
             type: string
             format: uuid
         observedAt:
-          description: 当日所选期末快照的实际观察时间；没有合格快照时为空。
+          description: 期末使用的最近实际来源时间，没有可用来源时为空。独立快照固定的估值目标见 closingValuation.targetAt。
           anyOf:
           - {type: string, format: date-time}
           - {type: 'null'}
