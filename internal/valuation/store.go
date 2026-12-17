@@ -83,6 +83,11 @@ func (s Store) At(ctx context.Context, request Request) (Result, error) {
 }
 
 func (r reader) accountScopes(ctx context.Context) ([]AccountScope, error) {
+	scopeAt := r.request.TargetAt
+	if r.request.CurrentScope {
+		// 同一刻钟内的新绑定账号也要显示，即使第一次采集失败。
+		scopeAt = r.request.AsOf
+	}
 	rows, err := r.tx.Query(ctx, `
 		SELECT a.id::text,a.provider,plan.scopes
 		FROM bifrost.accounts a
@@ -96,7 +101,7 @@ func (r reader) accountScopes(ctx context.Context) ([]AccountScope, error) {
 		) plan ON true
 		WHERE a.enabled_from <= $1 AND (a.disabled_at IS NULL OR a.disabled_at > $1)
 			AND (coalesce(cardinality($2::text[]),0)=0 OR a.id::text=ANY($2))
-		ORDER BY a.id`, r.request.TargetAt, r.request.AccountIDs)
+		ORDER BY a.id`, scopeAt, r.request.AccountIDs)
 	if err != nil {
 		return nil, err
 	}

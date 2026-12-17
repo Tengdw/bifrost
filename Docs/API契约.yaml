@@ -346,6 +346,10 @@ paths:
       summary: 按时点读取独立数量与行情估值
       description: 账号、钱包与持仓共享一次来源选择。缺价或首次失败时保留部分结果。
       parameters:
+      - name: basis
+        in: query
+        schema: {type: string, enum: [latest]}
+        description: 当前资产分析按 asOf 选择启用账号和钱包范围，仍按 targetAt 限定观察目标。历史查询省略此参数。
       - name: targetAt
         in: query
         required: true
@@ -363,7 +367,7 @@ paths:
           type: array
           uniqueItems: true
           items: {type: string, format: uuid}
-        description: 重复参数选择账号。省略为目标时点已启用且尚未停用的账号。
+        description: 重复参数选择账号。省略时为查询范围时点已启用且尚未停用的所有账号。
       responses:
         '200':
           description: 估值和独立来源。首次失败是正常的未知结果。

@@ -86,6 +86,7 @@ export async function latestValuation(
   const interval = 15 * 60 * 1000;
   const targetAt = new Date(Math.floor(asOf.getTime() / interval) * interval);
   const query = selection(ids);
+  query.set("basis", "latest");
   query.set("targetAt", targetAt.toISOString());
   query.set("asOf", asOf.toISOString());
   return valuationOverview(

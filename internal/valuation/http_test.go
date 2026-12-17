@@ -122,3 +122,39 @@ func TestValuationDistributionUsesOnePricedBasis(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestValuationRetainsAccountBoundDuringSlot(t *testing.T) {
+	f := setup(t, "spot")
+	enabledAt := f.at.Add(time.Second)
+	if _, err := f.pool.Exec(f.ctx, "UPDATE bifrost.accounts SET enabled_from=$2 WHERE id=$1", f.accounts[0].AccountID, enabledAt); err != nil {
+		t.Fatal(err)
+	}
+	f.wallet(t, 0, "spot", quantity.Failed)
+	api := current.NewService(f.ctx, f.pool, nil).Handler()
+	query := url.Values{"accountIds": {f.accounts[0].AccountID},
+		"targetAt": {f.at.Format(time.RFC3339)},
+		"asOf":     {f.at.Add(4 * time.Second).Format(time.RFC3339)}}
+	for _, basis := range []string{"", "latest"} {
+		if basis != "" {
+			query.Set("basis", basis)
+		}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/valuation?"+query.Encode(), nil))
+		var response struct {
+			PricedSubtotalUSD *string
+			Accounts          []struct {
+				AccountID string
+				Quality   string
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.PricedSubtotalUSD != nil {
+			t.Fatalf("basis %q: HTTP %d %s", basis, w.Code, w.Body)
+		}
+		if basis == "" && len(response.Accounts) != 0 {
+			t.Fatalf("historical query included an account before binding: %s", w.Body)
+		}
+		if basis == "latest" && (len(response.Accounts) != 1 || response.Accounts[0].AccountID != f.accounts[0].AccountID || response.Accounts[0].Quality != "unknown") {
+			t.Fatalf("current valuation did not retain the newly bound unknown account: %s", w.Body)
+		}
+	}
+}

@@ -153,6 +153,7 @@ async function mockFormal(page, enabled) {
           status: 404,
           json: { error: "snapshot_not_found" },
         });
+      assert.equal(searchParams.get("basis"), "latest");
       assert.equal(
         new Date(searchParams.get("targetAt")).toISOString(),
         new Date(exampleAt).toISOString(),

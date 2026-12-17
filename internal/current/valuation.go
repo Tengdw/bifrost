@@ -18,10 +18,15 @@ func (s *Service) ValuationAt(ctx context.Context, request valuation.Request) (v
 func (s *Service) serveValuation(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	for key, values := range q {
-		if key != "accountIds" && (key != "targetAt" && key != "asOf" || len(values) != 1) {
+		if key != "accountIds" && (key != "targetAt" && key != "asOf" && key != "basis" || len(values) != 1) {
 			fail(w, 400, "invalid_query")
 			return
 		}
+	}
+	currentScope := q.Get("basis") == "latest"
+	if q.Has("basis") && !currentScope {
+		fail(w, 400, "invalid_query")
+		return
 	}
 	selected := q["accountIds"]
 	seen := make(map[string]bool, len(selected))
@@ -45,7 +50,7 @@ func (s *Service) serveValuation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := s.ValuationAt(r.Context(), valuation.Request{TargetAt: target, AsOf: asOf, AccountIDs: selected})
+	result, err := s.ValuationAt(r.Context(), valuation.Request{TargetAt: target, AsOf: asOf, AccountIDs: selected, CurrentScope: currentScope})
 	switch {
 	case errors.Is(err, valuation.ErrInvalidRequest):
 		fail(w, 400, "invalid_time")
