@@ -1,0 +1,289 @@
+package valuation_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"bifrost/db/migrations"
+	"bifrost/internal/collection"
+	"bifrost/internal/priceobservations"
+	"bifrost/internal/quantity"
+	"bifrost/internal/valuation"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+)
+
+type fixture struct {
+	ctx        context.Context
+	pool       *pgxpool.Pool
+	accounts   []valuation.AccountScope
+	instrument string
+	at         time.Time
+	seq        int
+}
+
+func setup(t *testing.T, wallets ...string) *fixture {
+	t.Helper()
+	url := os.Getenv("BIFROST_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := pool.QueryRow(ctx, `INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
+		SELECT id,'binance',id::text,'synthetic valuation','2026-01-01 UTC' FROM (SELECT gen_random_uuid() id) AS a RETURNING id::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	// Namespace synthetic quote keys so reruns and independent tests do not share fixtures.
+	return &fixture{ctx: ctx, pool: pool, accounts: []valuation.AccountScope{{AccountID: id, Provider: "binance", Wallets: wallets}},
+		instrument: id, at: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func (f *fixture) holding(asset, value string) quantity.Holding {
+	return quantity.Holding{Identity: quantity.Identity{Key: asset, Asset: asset, InstrumentID: f.instrument + ":" + asset},
+		Quantity: decimal.RequireFromString(value), Class: "other"}
+}
+
+func (f *fixture) wallet(t *testing.T, step int, wallet string, state quantity.State, items ...quantity.Holding) {
+	t.Helper()
+	f.seq++
+	at := f.at.Add(time.Duration(step) * 15 * time.Minute)
+	observed := at.Add(3 * time.Second)
+	obs := quantity.Observation{Attempt: quantity.Attempt{ID: fmt.Sprintf("12345678-1234-4234-8234-%012d", f.seq),
+		TargetAt: at, FinishedAt: &observed, State: state}, Holdings: items}
+	if state == quantity.Complete {
+		obs.ObservedAt = &observed
+	} else {
+		obs.Reason = "synthetic collection failure"
+	}
+	err := quantity.NewStore(f.pool).Record(f.ctx, quantity.Scope{AccountID: f.accounts[0].AccountID, Provider: "binance", Wallet: wallet}, obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) quote(t *testing.T, step int, asset, value string) {
+	t.Helper()
+	at := f.at.Add(time.Duration(step) * 15 * time.Minute)
+	o := priceobservations.Observation{Key: priceobservations.Key{Instrument: "instrument:" + f.instrument + ":" + asset,
+		Scope: priceobservations.Shared}, TargetAt: at, AttemptedAt: at, Origin: priceobservations.Live}
+	if value == "" {
+		o.Reason = priceobservations.SourceFailed
+	} else {
+		q := collection.Quote{Price: decimal.RequireFromString(value), Source: "synthetic", Path: asset + "/USD", PricedAt: at, ReceivedAt: at}
+		q = q.WithUSDBasis("synthetic")
+		o.Quote = &q
+	}
+	if _, err := priceobservations.NewStore(f.pool).Write(f.ctx, o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) read(t *testing.T, step int) valuation.Result {
+	t.Helper()
+	target := f.at.Add(time.Duration(step) * 15 * time.Minute)
+	result, err := valuation.NewStore(f.pool).At(f.ctx, valuation.Request{TargetAt: target, AsOf: target.Add(4 * time.Second), Scopes: f.accounts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func wantUSD(t *testing.T, got *decimal.Decimal, want string) {
+	t.Helper()
+	if got == nil || got.String() != want {
+		t.Fatalf("USD = %v, want %s", got, want)
+	}
+}
+
+func TestIndependentQuantityAndPriceSources(t *testing.T) {
+	f := setup(t, "spot")
+	f.wallet(t, 0, "spot", quantity.Complete, f.holding("BTC", "2"))
+	f.quote(t, 0, "BTC", "90000")
+	f.wallet(t, 1, "spot", quantity.Failed)
+	f.quote(t, 1, "BTC", "91000")
+	f.wallet(t, 2, "spot", quantity.Complete, f.holding("BTC", "3"))
+	f.quote(t, 2, "BTC", "")
+	f.wallet(t, 3, "spot", quantity.Failed)
+	f.quote(t, 3, "BTC", "")
+	f.wallet(t, 4, "spot", quantity.Complete, f.holding("BTC", "4"))
+	f.quote(t, 4, "BTC", "92000")
+
+	for step, want := range []struct {
+		amount             string
+		qtyStep, priceStep int
+	}{
+		{"180000", 0, 0}, {"182000", 0, 1}, {"273000", 2, 1}, {"273000", 2, 1},
+	} {
+		result := f.read(t, step)
+		wantUSD(t, result.AvailableUSD, want.amount)
+		row := result.Accounts[0].Wallets[0].Holdings[0]
+		qtyAt := f.at.Add(time.Duration(want.qtyStep)*15*time.Minute + 3*time.Second)
+		priceAt := f.at.Add(time.Duration(want.priceStep) * 15 * time.Minute)
+		if !row.QuantitySource.SourceAt.Equal(qtyAt) || !row.PriceSource.SourceAt.Equal(priceAt) {
+			t.Fatalf("step %d: quantity %+v, price %+v", step, row.QuantitySource, row.PriceSource)
+		}
+		if step == 0 {
+			wantUSD(t, result.StrictUSD, want.amount)
+		} else if result.StrictUSD != nil || !result.Estimated {
+			t.Fatalf("step %d: %+v", step, result.Totals)
+		}
+	}
+}
+
+func TestCarryLastCompleteDistributionThroughConsecutiveFailures(t *testing.T) {
+	f := setup(t, "spot", "earn")
+	f.wallet(t, 0, "spot", quantity.Complete, f.holding("ETH", "2"))
+	f.wallet(t, 0, "earn", quantity.Complete, f.holding("BTC", "1"))
+	for step, eth := range []string{"3", "4"} {
+		f.wallet(t, step+1, "spot", quantity.Complete, f.holding("BTC", "1"), f.holding("ETH", eth))
+		f.wallet(t, step+1, "earn", quantity.Failed)
+	}
+	f.wallet(t, 3, "spot", quantity.Complete, f.holding("BTC", "1"), f.holding("ETH", "4"))
+	f.wallet(t, 3, "earn", quantity.Complete)
+	f.quote(t, 0, "BTC", "100")
+	f.quote(t, 1, "BTC", "110")
+	f.quote(t, 3, "BTC", "120")
+	f.quote(t, 0, "ETH", "10")
+	f.quote(t, 3, "ETH", "10")
+
+	for step, amount := range []string{"120", "140", "150", "160"} {
+		result := f.read(t, step)
+		wantUSD(t, result.AvailableUSD, amount)
+		if step == 1 || step == 2 {
+			earn := result.Accounts[0].Wallets[1].Holdings[0]
+			if earn.Asset != "BTC" || earn.QuantitySource.State != valuation.Unverified || !earn.QuantitySource.TargetAt.Equal(f.at) {
+				t.Fatalf("step %d used the wrong distribution: %+v", step, earn)
+			}
+		}
+	}
+	recovered := f.read(t, 3)
+	wantUSD(t, recovered.StrictUSD, "160")
+	state, err := quantity.NewStore(f.pool).At(f.ctx, quantity.Scope{AccountID: f.accounts[0].AccountID,
+		Provider: "binance", Wallet: "spot"}, f.at.Add(30*time.Minute))
+	if err != nil || state.Confirmed == nil || state.Confirmed.Versions[0].Asset != "BTC" {
+		t.Fatalf("successful spot observation lost: %+v, %v", state, err)
+	}
+}
+
+func TestUnknownAndZeroWithoutCompleteDistribution(t *testing.T) {
+	f := setup(t, "spot", "earn")
+	f.wallet(t, 0, "spot", quantity.Failed)
+	f.wallet(t, 0, "earn", quantity.Failed)
+	result := f.read(t, 0)
+	if result.Quality != "unknown" || result.SubtotalUSD != nil || len(result.Accounts) != 1 {
+		t.Fatalf("first failure hid the account or returned zero: %+v", result)
+	}
+
+	f.wallet(t, 1, "earn", quantity.Complete, f.holding("BTC", "1"))
+	f.wallet(t, 1, "spot", quantity.Failed)
+	f.quote(t, 1, "BTC", "110")
+	f.wallet(t, 2, "earn", quantity.Failed)
+	f.wallet(t, 2, "spot", quantity.Complete, f.holding("BTC", "1"), f.holding("ZERO", "0"))
+	result = f.read(t, 2)
+	wantUSD(t, result.SubtotalUSD, "110")
+	wallets := result.Accounts[0].Wallets
+	if result.AvailableUSD != nil || !result.Estimated || wallets[1].Holdings[0].Quantity != nil ||
+		wallets[1].Holdings[0].QuantitySource.State != valuation.Unverified {
+		t.Fatalf("ambiguous stale balance was treated as confirmed: %+v", result)
+	}
+	zero := wallets[0].Holdings[1]
+	wantUSD(t, zero.ValueUSD, "0")
+	if zero.PriceSource.State != valuation.NotNeeded || zero.UnitUSD != nil {
+		t.Fatalf("zero required a quote: %+v", zero)
+	}
+	f.wallet(t, 3, "earn", quantity.Complete)
+	f.wallet(t, 3, "spot", quantity.Complete, f.holding("BTC", "1"))
+	old := f.read(t, 3000)
+	wantUSD(t, old.AvailableUSD, "110")
+	if old.StrictUSD != nil || !old.Estimated {
+		t.Fatalf("old but traceable values must remain usable: %+v", old)
+	}
+}
+
+func TestObservationAndMarketMustExistByCutoff(t *testing.T) {
+	f := setup(t, "spot")
+	f.wallet(t, 0, "spot", quantity.Complete, f.holding("BTC", "2"))
+	f.quote(t, 0, "BTC", "10")
+	f.wallet(t, 1, "spot", quantity.Complete, f.holding("BTC", "3"))
+	target := f.at.Add(15 * time.Minute)
+	q := collection.Quote{Price: decimal.NewFromInt(11), Source: "synthetic", Path: "BTC/USD",
+		PricedAt: target.Add(2 * time.Second), ReceivedAt: target.Add(2 * time.Second)}
+	q = q.WithUSDBasis("synthetic")
+	o := priceobservations.Observation{Key: priceobservations.Key{Instrument: "instrument:" + f.instrument + ":BTC",
+		Scope: priceobservations.Shared}, TargetAt: target, AttemptedAt: q.ReceivedAt, Origin: priceobservations.Live, Quote: &q}
+	if _, err := priceobservations.NewStore(f.pool).Write(f.ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	store := valuation.NewStore(f.pool)
+	before, err := store.At(f.ctx, valuation.Request{TargetAt: target, Scopes: f.accounts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUSD(t, before.AvailableUSD, "20")
+	wantUSD(t, f.read(t, 1).StrictUSD, "33")
+}
+
+func TestCarriedContractEquityUsesOnlyOriginalEquityAndFX(t *testing.T) {
+	f := setup(t, "usdm")
+	record := func(step int, value quantity.Holding) {
+		t.Helper()
+		at := f.at.Add(time.Duration(step) * 15 * time.Minute)
+		obs := quantity.Observation{Attempt: quantity.Attempt{ID: fmt.Sprintf("12345678-1234-4234-8234-%012d", step+100),
+			TargetAt: at, ObservedAt: &at, State: quantity.Complete}, Holdings: []quantity.Holding{value},
+			Facts: quantity.WalletFacts{Positions: []collection.Position{{Symbol: "BTCUSDT", Quantity: "5",
+				MarkPrice: "90000", Unrealized: "20", Notional: "450000"}}}}
+		if err := quantity.NewStore(f.pool).Record(f.ctx, quantity.Scope{AccountID: f.accounts[0].AccountID,
+			Provider: "binance", Wallet: "usdm"}, obs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(0, f.holding("USDT", "100"))
+	f.quote(t, 0, "USDT", "0.99")
+	f.wallet(t, 1, "usdm", quantity.Failed)
+	f.quote(t, 1, "USDT", "1.02")
+	record(2, f.holding("USD", "105"))
+	f.wallet(t, 3, "usdm", quantity.Failed)
+	for step, want := range []string{"99", "102", "105", "105"} {
+		result := f.read(t, step)
+		wantUSD(t, result.AvailableUSD, want)
+	}
+}
+
+func TestHistoryUsesEligibleBackfillAndKeepsQuantityCarry(t *testing.T) {
+	f := setup(t, "spot")
+	f.wallet(t, 0, "spot", quantity.Complete, f.holding("BTC", "2"))
+	f.quote(t, 0, "BTC", "90")
+	f.wallet(t, 1, "spot", quantity.Failed)
+	f.quote(t, 1, "BTC", "")
+	target := f.at.Add(15 * time.Minute)
+	received := target.Add(48 * time.Hour)
+	q := collection.Quote{Price: decimal.NewFromInt(95), Source: "synthetic day close", Path: "BTC/USD",
+		PricedAt: target, ReceivedAt: received}
+	q = q.WithUSDBasis("synthetic")
+	o := priceobservations.Observation{Key: priceobservations.Key{Instrument: "instrument:" + f.instrument + ":BTC",
+		Scope: priceobservations.Shared}, TargetAt: target, AttemptedAt: received, Origin: priceobservations.Backfill, Quote: &q}
+	if _, err := priceobservations.NewStore(f.pool).Write(f.ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	result := f.read(t, 1)
+	wantUSD(t, result.AvailableUSD, "190")
+	row := result.Accounts[0].Wallets[0].Holdings[0]
+	if row.QuantitySource.State != valuation.Carried || row.PriceSource.State != valuation.Backfilled ||
+		row.PriceSource.Reason != "" || !row.PriceSource.ReceivedAt.Equal(received) {
+		t.Fatalf("backfill erased quantity diagnostics or lost its receipt time: %+v", row)
+	}
+}

@@ -16,7 +16,7 @@ func (s *Store) At(ctx context.Context, scope Scope, target time.Time) (WalletSt
 	var result WalletState
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		result, err = readWallet(ctx, tx, scope, target)
+		result, err = readWallet(ctx, tx, scope, target, time.Time{})
 		return err
 	})
 	if err != nil {
@@ -25,14 +25,26 @@ func (s *Store) At(ctx context.Context, scope Scope, target time.Time) (WalletSt
 	return result, nil
 }
 
-func readWallet(ctx context.Context, tx pgx.Tx, scope Scope, target time.Time) (WalletState, error) {
+// ReadAt reads inside a caller-owned snapshot, with separate schedule and actual-time cutoffs.
+func ReadAt(ctx context.Context, tx pgx.Tx, scope Scope, target, asOf time.Time) (WalletState, error) {
+	return readWallet(ctx, tx, scope, target, asOf)
+}
+
+func readWallet(ctx context.Context, tx pgx.Tx, scope Scope, target, asOf time.Time) (WalletState, error) {
 	const attempts = `SELECT id,observation_id::text,target_at,started_at,observed_at,finished_at,state,reason,facts
-		FROM bifrost.quantity_observations WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND target_at<=$4`
+		FROM bifrost.quantity_observations WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND target_at<=$4
+		    AND ($5::timestamptz IS NULL OR
+		      CASE WHEN state='complete' THEN observed_at
+		           ELSE coalesce(finished_at, observed_at, started_at, target_at) END <= $5)`
+	var cutoff *time.Time
+	if !asOf.IsZero() {
+		cutoff = &asOf
+	}
 	selectAttempt := func(suffix string) (int64, Attempt, *confirmationFacts, error) {
 		var seq int64
 		var attempt Attempt
 		var facts *confirmationFacts
-		err := tx.QueryRow(ctx, attempts+suffix, scope.AccountID, scope.Provider, scope.Wallet, target).
+		err := tx.QueryRow(ctx, attempts+suffix, scope.AccountID, scope.Provider, scope.Wallet, target, cutoff).
 			Scan(&seq, &attempt.ID, &attempt.TargetAt, &attempt.StartedAt, &attempt.ObservedAt,
 				&attempt.FinishedAt, &attempt.State, &attempt.Reason, &facts)
 		return seq, attempt, facts, err
