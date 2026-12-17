@@ -258,6 +258,11 @@ class DeployReadModeTest(unittest.TestCase):
             events, _, _ = self.exercise(error="cannot create report")
         self.assertEqual(events, ["ledger"])
 
+    def test_output_file_failure_before_stop(self):
+        with patch.object(deploy.tempfile, "TemporaryFile", side_effect=OSError(28, "disk full")):
+            events, _, _ = self.exercise(pending=False, error="Cannot reserve history output files")
+        self.assertEqual(events, ["ledger"])
+
     def test_report_directory_requires_mode_0700(self):
         events, report, _ = self.exercise(report_mode=0o755, pending=False, error="mode 0700")
         self.assertEqual(events, ["ledger"])

@@ -291,11 +291,11 @@ def open_history_report(path):
     return report
 
 
-def run_history_gate(report, release_env):
+def run_history_gate(report, release_env, outputs):
     for step, action in (("migrate", "migrate"), ("rerun", "migrate"), ("verify", "verify")):
         result = {"step": step}
         try:
-            with tempfile.TemporaryFile() as raw:
+            with outputs[step] as raw:
                 process = subprocess.run((*COMPOSE, *COMPOSE_RUN, "--entrypoint", "/app/bifrost-history",
                                           "app", action, "-all", "-summary-only"), env=release_env, stdout=raw,
                                          stderr=subprocess.DEVNULL, check=False)
@@ -429,6 +429,14 @@ def deploy(directory, release, release_id, version, manifest, expected):
         attempt = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(6)
         report_path = history_report_path(attempt) if mode == "independent" else None
         report = resources.enter_context(open_history_report(report_path)) if report_path else None
+        # Reserve every output descriptor before interrupting the old service.
+        outputs = {}
+        if report is not None:
+            try:
+                for step in ("migrate", "rerun", "verify"):
+                    outputs[step] = resources.enter_context(tempfile.TemporaryFile())
+            except OSError as exc:
+                raise ValueError("Cannot reserve history output files") from exc
         migration_started = False
         history_started = False
         configured = False
@@ -445,7 +453,7 @@ def deploy(directory, release, release_id, version, manifest, expected):
             if report is not None:
                 # A failing or interrupted migrator may already have committed some history.
                 history_started = True
-                run_history_gate(report, release_env)
+                run_history_gate(report, release_env, outputs)
             if image_id(release) != release_id:
                 raise ValueError("Candidate image tag changed during deployment")
             save_env(new_env)

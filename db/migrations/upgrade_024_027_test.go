@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/json"
@@ -256,5 +257,22 @@ func getUpgradeJSON(t *testing.T, handler http.Handler, path string, dst any) {
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), dst); err != nil {
 		t.Fatalf("GET %s: decode response: %v", path, err)
+	}
+}
+
+func TestApplyRejectsConcurrentMigration(t *testing.T) {
+	pool := upgradeTestPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(1578283631)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(ctx, pool); err == nil || !strings.Contains(err.Error(), "holds the migration lock") {
+		t.Fatalf("expected immediate contention error, got %v", err)
 	}
 }

@@ -17,8 +17,15 @@ var files embed.FS
 // Callers must explicitly select the database; serving HTTP never runs migrations.
 func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(1578283631)"); err != nil {
+		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
 			return err
+		}
+		var locked bool
+		if err := tx.QueryRow(ctx, "select pg_try_advisory_xact_lock(1578283631)").Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return fmt.Errorf("another schema migration holds the migration lock")
 		}
 		var initial bool
 		if err := tx.QueryRow(ctx, "select to_regclass('bifrost.batches') is not null").Scan(&initial); err != nil {
