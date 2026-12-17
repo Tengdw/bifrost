@@ -208,6 +208,12 @@ func TestMigrationReconcilesSharedPricesFailuresAndOriginalHistory(t *testing.T)
 	if got := oldCalendar(); got != baseline {
 		t.Fatalf("old calendar changed after conversion: %s", got)
 	}
+	w := httptest.NewRecorder()
+	current.NewService(ctx, pool, nil).Handler().ServeHTTP(w,
+		httptest.NewRequest("GET", "/api/v1/valuation?accountIds="+a+"&targetAt="+at.Format(time.RFC3339), nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"availableTotalUsd":"20"`) {
+		t.Fatalf("valuation reads migrated quantity and price: %d %s", w.Code, w.Body)
+	}
 	key := priceobservations.Key{Instrument: "crypto:" + asset, Scope: priceobservations.Shared}
 	prices := priceobservations.NewStore(pool)
 	q, err := prices.QuoteAtTarget(ctx, key, at)
