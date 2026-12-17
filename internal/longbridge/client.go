@@ -160,33 +160,27 @@ func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (
 		return decimal.Zero, errors.New("longbridge daily close requires a date and a .US symbol")
 	}
 	day = midnight(day.In(loc))
-	quotes, err := c.quoteContext(ctx)
+	bars, err := c.historyCandles(ctx, symbol, day, "DAY")
 	if err != nil {
-		return decimal.Zero, err
-	}
-
-	bars, err := marketRequest(ctx, "/quote/history-candlesticks", func(ctx context.Context) ([]*quote.Candlestick, error) {
-		return quotes.HistoryCandlesticksByDate(ctx, symbol, quote.PeriodDay, quote.AdjustTypeNo, &day, &day,
-			quote.CandlestickRequestTradeSession(quote.CandlestickTradeSessionNormal))
-	})
-	if err != nil {
-		return decimal.Zero, fmt.Errorf("longbridge daily close: %w", safeQuoteError(err))
+		return decimal.Zero, fmt.Errorf("longbridge daily close: %w", err)
 	}
 	if len(bars) == 0 {
 		return decimal.Zero, nil
 	}
-	if len(bars) != 1 || bars[0] == nil {
+	if len(bars) != 1 {
 		return decimal.Zero, fmt.Errorf("longbridge daily close: expected one candle for %s", day.Format(time.DateOnly))
 	}
 	bar := bars[0]
 	// 官方美股日 K 的 Unix 秒时间戳对应纽约当日零点，随夏令时变化。
-	if !time.Unix(bar.Timestamp, 0).Equal(day) {
+	unix, err := bar.Timestamp.Int64()
+	if err != nil || unix != day.Unix() {
 		return decimal.Zero, fmt.Errorf("longbridge daily close: unexpected candle timestamp for %s", day.Format(time.DateOnly))
 	}
-	if bar.Close == nil || !bar.Close.IsPositive() {
+	price, err := decimal.NewFromString(bar.Close.String())
+	if err != nil || !price.IsPositive() {
 		return decimal.Zero, errors.New("longbridge daily close: missing or non-positive close")
 	}
-	return *bar.Close, nil
+	return price, nil
 }
 
 func safeQuoteError(err error) error {

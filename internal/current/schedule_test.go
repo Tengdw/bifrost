@@ -2,6 +2,7 @@ package current
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -90,6 +91,13 @@ func TestSchedulerReacquiresLockAfterDatabaseDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close(context.Background())
+	shared, fallback := "crypto:ORPHAN-SHARED-"+uuid(), "crypto:ORPHAN-OKX-"+uuid()
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.collection_price_tasks
+		(target_at,instrument,started_at,state,claim_id,okx_fallback_state,okx_claim_id,okx_started_at)
+		VALUES (date_trunc('minute',now()),$1,now(),'running',gen_random_uuid(),NULL,NULL,NULL),
+		       (date_trunc('minute',now()),$2,now(),'failed',gen_random_uuid(),'running',gen_random_uuid(),now())`, shared, fallback); err != nil {
+		t.Fatal(err)
+	}
 	collected := make(chan struct{}, 1)
 	svc.AllAccounts = func(context.Context) ([]string, error) {
 		collected <- struct{}{}
@@ -115,6 +123,24 @@ func TestSchedulerReacquiresLockAfterDatabaseDisconnect(t *testing.T) {
 	case <-collected:
 	case <-ctx.Done():
 		t.Fatal("scheduler did not resume after lock release")
+	}
+	response := historyRequest(t, svc, "/api/v1/sync/diagnostics")
+	var diagnostics collectionDiagnosis
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &diagnostics) != nil {
+		t.Fatalf("diagnostics HTTP %d", response.Code)
+	}
+	want := map[string]string{shared: "shared", fallback: "okx_usdt_fallback"}
+	for _, price := range diagnostics.Prices {
+		if want[price.Instrument] != price.Scope {
+			continue
+		}
+		if price.State != "interrupted" || price.Reason != "scheduler_reconnected" || price.DurationMS == nil {
+			t.Errorf("orphaned price retained an active state after reconnect: %+v", price)
+		}
+		delete(want, price.Instrument)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing orphaned price diagnostics: %v", want)
 	}
 	if duplicate, err := svc.acquireSchedulerLock(ctx); err == nil {
 		duplicate.Close(ctx)

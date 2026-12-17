@@ -52,6 +52,17 @@ func (p *HistoricalPrices) ClosingPrices(ctx context.Context, r priceobservation
 		Key:      priceobservations.Key{Instrument: r.Instrument, Scope: priceobservations.Shared},
 		TargetAt: at, Origin: priceobservations.Backfill,
 	}
+	if r.OKXFallbackOnly {
+		if r.Provider != "okx" || r.Class == "us_equity" || r.Asset == "USD" || r.Asset == "USDT" {
+			return nil, errors.New("invalid historical OKX fallback request")
+		}
+		fx := p.cachedFX("USDT", at)
+		if fx == nil {
+			return nil, nil
+		}
+		fallback, err := p.closingOKX(ctx, r, shared, fx, nil)
+		return []priceobservations.Observation{fallback}, err
+	}
 	if r.Class == "us_equity" {
 		shared.Reason = priceobservations.MissingEquity
 		if p.equity == nil {
@@ -135,11 +146,17 @@ func (p *HistoricalPrices) closingSpot(ctx context.Context, r priceobservations.
 		}
 		return []priceobservations.Observation{shared}, marketErr
 	}
-	fallback := shared
+	fallback, fallbackErr := p.closingOKX(ctx, r, shared, usdtUSD, usdtFXErr)
+	return []priceobservations.Observation{shared, fallback}, closingErrors(marketErr, fallbackErr)
+}
+
+func (p *HistoricalPrices) closingOKX(ctx context.Context, r priceobservations.Request,
+	fallback priceobservations.Observation, usdtUSD *collection.Quote, fxErr error) (priceobservations.Observation, error) {
 	fallback.Scope, fallback.Reason = priceobservations.OKXFallback, priceobservations.MissingFX
 	if usdtUSD == nil {
-		return []priceobservations.Observation{shared, fallback}, closingErrors(marketErr, usdtFXErr)
+		return fallback, fxErr
 	}
+	at := fallback.TargetAt
 	q, err := okx.HistoricalUSDTClose(ctx, p.client, r.Asset, at)
 	fallback.Reason = priceobservations.MissingQuote
 	if q != nil {
@@ -148,7 +165,7 @@ func (p *HistoricalPrices) closingSpot(ctx context.Context, r priceobservations.
 			fallback.Quote, fallback.Reason = &converted, ""
 		}
 	}
-	return []priceobservations.Observation{shared, fallback}, closingErrors(marketErr, err)
+	return fallback, err
 }
 
 func closingErrors(shared, fallback error) error {
@@ -158,15 +175,19 @@ func closingErrors(shared, fallback error) error {
 	return &priceobservations.ClosingErrors{Shared: shared, OKXFallback: fallback}
 }
 
-func (p *HistoricalPrices) binanceFX(ctx context.Context, currency string, at time.Time) (*collection.Quote, error) {
+func (p *HistoricalPrices) cachedFX(currency string, at time.Time) *collection.Quote {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if at.Equal(p.fxAt) {
-		if quote, ok := p.fx[currency]; ok {
-			p.mu.Unlock()
-			return quote, nil
-		}
+		return p.fx[currency]
 	}
-	p.mu.Unlock()
+	return nil
+}
+
+func (p *HistoricalPrices) binanceFX(ctx context.Context, currency string, at time.Time) (*collection.Quote, error) {
+	if quote := p.cachedFX(currency, at); quote != nil {
+		return quote, nil
+	}
 	q, err := p.binanceClose(ctx, currency, "USD", at)
 	if err == nil && q != nil {
 		p.mu.Lock()

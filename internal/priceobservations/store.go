@@ -123,8 +123,7 @@ func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf ti
 	filter := `AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
 		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
 		AND (valid_before IS NULL OR $5 < valid_before)
-		AND (NOT market_open OR verified_close OR market_at >= $7)
-		AND (NOT verified_close OR valid_before IS NOT NULL OR market_at >= $8)
+		AND (NOT verified_close OR valid_before IS NOT NULL OR market_at >= $7)
 		AND NOT (origin='legacy' AND fx_market_at IS NULL AND
 			(scope='okx_usdt_fallback' OR coalesce(path,'') LIKE '% × %' OR coalesce(path,'') LIKE '% ÷ %'))
 		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
@@ -135,7 +134,7 @@ func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf ti
 		filter = `AND scope=$2 AND target_at=$3 ORDER BY (origin <> 'backfill') DESC LIMIT 1`
 	} else {
 		// 仅收窄候选范围。无截止字段的收盘价至多跨周末，实际资格由 Go 判断。
-		args = append(args, includeOKX, asOf, bounded, asOf.Add(-5*time.Minute), asOf.AddDate(0, 0, -4))
+		args = append(args, includeOKX, asOf, bounded, asOf.AddDate(0, 0, -4))
 		if class != "" && class != "us_equity" {
 			filter += " LIMIT 1"
 		}

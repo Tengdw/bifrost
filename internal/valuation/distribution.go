@@ -76,7 +76,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 		}
 		netChanges := make(map[assetKey]decimal.Decimal)
 		for i, state := range states {
-			for asset, change := range distributionChange(scope.Provider, baseline[i], state.Confirmed) {
+			for asset, change := range distributionChange(scope.Provider, scope.Wallets[i], baseline[i], state.Confirmed) {
 				if staleAssets[asset] && !change.IsZero() {
 					disputed[asset] = dispute{useBaseline: true}
 				}
@@ -106,13 +106,20 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 	return disputed
 }
 
-func distributionChange(provider string, before, after *quantity.Snapshot) map[assetKey]decimal.Decimal {
+func distributionChange(provider, wallet string, before, after *quantity.Snapshot) map[assetKey]decimal.Decimal {
+	// 币安直接美股只出现在资金钱包，股数减少无法转入其他已接入钱包。
 	changes := make(map[assetKey]decimal.Decimal)
 	for _, v := range before.Versions {
+		if provider == "binance" && wallet == "funding" && v.Class == "us_equity" {
+			continue
+		}
 		key := holdingFrom(v, provider).assetKey()
 		changes[key] = changes[key].Sub(v.Quantity)
 	}
 	for _, v := range after.Versions {
+		if provider == "binance" && wallet == "funding" && v.Class == "us_equity" {
+			continue
+		}
 		key := holdingFrom(v, provider).assetKey()
 		changes[key] = changes[key].Add(v.Quantity)
 	}

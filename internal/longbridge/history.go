@@ -68,10 +68,15 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 	}, true, nil
 }
 
-func (c *Client) historicalClose(ctx context.Context, symbol string, date, start time.Time, period string) (decimal.Decimal, error) {
+type historicalCandle struct {
+	Timestamp, Close, Volume json.Number
+}
+
+// The SDK discards the response symbol when it returns history candles.
+func (c *Client) historyCandles(ctx context.Context, symbol string, date time.Time, period string) ([]historicalCandle, error) {
 	api, err := c.quoteContext(ctx)
 	if err != nil {
-		return decimal.Zero, err
+		return nil, err
 	}
 	const path = "/quote/history-candlesticks"
 	request := map[string]any{
@@ -80,20 +85,28 @@ func (c *Client) historicalClose(ctx context.Context, symbol string, date, start
 	}
 	var result struct {
 		Symbol       string
-		Candlesticks []struct{ Timestamp, Close, Volume json.Number }
+		Candlesticks []historicalCandle
 	}
 	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, api.http.Post(ctx, path, request, &result)
 	})
 	if err != nil {
-		return decimal.Zero, safeQuoteError(err)
+		return nil, safeQuoteError(err)
 	}
 	if result.Symbol != symbol {
-		return decimal.Zero, errors.New("longbridge historical candle: response symbol mismatch")
+		return nil, errors.New("longbridge historical candle: response symbol mismatch")
+	}
+	return result.Candlesticks, nil
+}
+
+func (c *Client) historicalClose(ctx context.Context, symbol string, date, start time.Time, period string) (decimal.Decimal, error) {
+	candles, err := c.historyCandles(ctx, symbol, date, period)
+	if err != nil {
+		return decimal.Zero, err
 	}
 	var price decimal.Decimal
 	matched := false
-	for _, candle := range result.Candlesticks {
+	for _, candle := range candles {
 		unix, err := candle.Timestamp.Int64()
 		if err != nil || unix != start.Unix() {
 			continue

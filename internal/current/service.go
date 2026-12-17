@@ -366,7 +366,7 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 	for i, t := range tasks {
 		workers.Go(func() {
 			if round != nil && s.PrefetchLegacyPrices && s.LoadPrices != nil {
-				s.loadLegacyMarketBeforeWallet(ctx, round, t.provider)
+				s.loadLegacyMarketBeforeWallet(ctx, round, t)
 			}
 			states[i] = s.run(ctx, t, started, deadline, prices, round)
 		})
@@ -872,24 +872,32 @@ func observed(r collection.Result) bool {
 
 // Recover 将上个进程尚未完成的刷新标为中断；仅在单实例启动时调用。
 func (s *Service) Recover(ctx context.Context) error {
-	return s.recoverAttempts(ctx, []string{}, true)
+	return s.recoverAttempts(ctx, []string{}, []string{}, true)
 }
 
 // After reconnect, manual and previously admitted work can still be executing.
-func (s *Service) recoverOrphanedWallets(ctx context.Context) error {
+func (s *Service) recoverOrphanedAttempts(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	active := make([]string, 0, len(s.running))
 	for wallet, batch := range s.running {
 		active = append(active, batch+":"+wallet)
 	}
-	return s.recoverAttempts(ctx, active, false)
+	claims := []string{}
+	if s.independent != nil {
+		for id := range s.independent.claims {
+			claims = append(claims, id)
+		}
+	}
+	return s.recoverAttempts(ctx, active, claims, false)
 }
 
-func (s *Service) recoverAttempts(ctx context.Context, active []string, restart bool) error {
+func (s *Service) recoverAttempts(ctx context.Context, active, claims []string, restart bool) error {
 	reason := "调度连接恢复，原钱包任务未完成"
+	priceReason := "scheduler_reconnected"
 	if restart {
 		reason = "服务重启，原批次未完成"
+		priceReason = "service_restarted"
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `WITH interrupted AS (
@@ -901,16 +909,17 @@ func (s *Service) recoverAttempts(ctx context.Context, active []string, restart 
 		SELECT r.batch_id,r.account_id,a.provider,r.wallet,b.target_at,r.quantity_started_at,clock_timestamp(),'interrupted',r.reason
 		FROM interrupted r JOIN bifrost.current_batches b ON b.id=r.batch_id JOIN bifrost.accounts a ON a.id=r.account_id
 		WHERE b.target_at IS NOT NULL AND a.provider=b.expected_scopes->(r.account_id::text)->>'provider'
-		ON CONFLICT(account_id,provider,wallet,observation_id) DO NOTHING`, active, reason); err != nil || !restart {
+		ON CONFLICT(account_id,provider,wallet,observation_id) DO NOTHING`, active, reason); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET state='interrupted',reason='service_restarted',
-			finished_at=clock_timestamp() WHERE state='running'`)
+		_, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET state='interrupted',reason=$2,
+			finished_at=clock_timestamp() WHERE state='running' AND COALESCE(claim_id::text,'') <> ALL($1::text[])`, claims, priceReason)
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET okx_fallback_state='interrupted',
-			okx_fallback_reason='service_restarted',okx_finished_at=clock_timestamp() WHERE okx_fallback_state='running'`)
+			okx_fallback_reason=$2,okx_finished_at=clock_timestamp()
+			WHERE okx_fallback_state='running' AND COALESCE(okx_claim_id::text,'') <> ALL($1::text[])`, claims, priceReason)
 		return err
 	})
 	if err != nil {

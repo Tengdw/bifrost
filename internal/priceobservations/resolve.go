@@ -58,6 +58,8 @@ type Request struct {
 	Provider   string
 	TargetAt   time.Time
 	AsOf       time.Time // Latest market time accepted for this acquisition.
+	// OKXFallbackOnly is for closing backfill. It may use cached FX during shared cooldown.
+	OKXFallbackOnly bool
 }
 
 type EquitySource interface {

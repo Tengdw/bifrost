@@ -343,7 +343,7 @@ paths:
     get:
       operationId: getTimePointValuation
       summary: 按时点读取独立数量与行情估值
-      description: 账号、钱包与持仓共享一次来源选择。常规盘中美股报价距实际估值时点最多 5 分钟，且必须属于适用交易时段。缺价或首次失败时保留部分结果。正式只读工作区显式回退到旧读时返回 404。
+      description: 账号、钱包与持仓共享一次来源选择。常规盘中美股报价距实际估值时点最多 5 分钟，且必须属于适用交易时段。资金钱包确认的币安直接美股清仓在其他钱包失败时仍生效。缺价或首次失败时保留部分结果。正式只读工作区显式回退到旧读时返回 404。
       parameters:
       - name: basis
         in: query
@@ -2003,7 +2003,7 @@ components:
                 requestPhase: {enum: [queued, requesting, waiting, null]}
         prices:
           type: array
-          description: 每个标的及报价口径的最近一次实采任务。只有需要回退的 OKX 持仓才启动 OKX 任务。行情写库失败记为 price_write_failed（状态更新可用时）。日终回补保留实采失败状态。
+          description: 每个标的及报价口径的最近一次实采任务。只有需要回退的 OKX 持仓才启动 OKX 任务。行情写库失败记为 price_write_failed（状态更新可用时）。调度连接恢复后，无执行者的共享或 OKX 行情任务标为 interrupted，原因是 scheduler_reconnected。日终回补保留实采失败状态。
           items:
             allOf:
             - $ref: '#/components/schemas/DiagnosticRun'

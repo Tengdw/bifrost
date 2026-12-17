@@ -446,3 +446,76 @@ func TestClosingBackfillKeepsOKXCooldownAndRecoveryScoped(t *testing.T) {
 	}
 	t.Fatal("original OKX failure missing")
 }
+
+func TestClosingBackfillUsesCachedFXWhileSharedScopeCoolsDown(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	day := time.Date(1999, 7, 9, 0, 0, 0, 0, beijing)
+	target := closingTarget(day)
+	instrument := seedClosingCoverage(t, pool, day)
+	store := priceobservations.NewStore(pool)
+	shared := priceobservations.Key{Instrument: instrument, Scope: priceobservations.Shared}
+	fallback := priceobservations.Key{Instrument: instrument, Scope: priceobservations.OKXFallback}
+	var binanceCalls, okxCalls int
+	client := &http.Client{Transport: backfillTransport(func(r *http.Request) (*http.Response, error) {
+		status, body := 200, "[]"
+		var header http.Header
+		switch r.URL.Host {
+		case "openapi.okx.com":
+			okxCalls++
+			if okxCalls == 1 {
+				status, header = 429, http.Header{"Retry-After": {"1800"}}
+			} else {
+				body = fmt.Sprintf(`{"code":"0","msg":"","data":[["%d","5","5","5","5","1","1","1","1"]]}`,
+					target.Add(-15*time.Minute).UnixMilli())
+			}
+		case "api.binance.com":
+			binanceCalls++
+			if r.URL.Query().Get("symbol") == "USDTUSD" {
+				body = fmt.Sprintf(`[[%d,"1","1","1","0.99","1",%d,"1",1,"1","1","0"]]`,
+					target.Add(-15*time.Minute).UnixMilli(), target.UnixMilli()-1)
+			}
+		default:
+			t.Fatalf("unexpected historical endpoint: %s", r.URL.Host)
+		}
+		return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	source := exchange.NewHistoricalPrices(client, nil)
+	svc.EnableClosingPriceBackfill(source)
+	now := day.AddDate(0, 0, 1)
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := store.BackfillRetryAt(t.Context(), shared, target)
+	if err != nil || !retry.After(time.Now()) || okxCalls != 1 {
+		t.Fatalf("first scan did not establish independent cooldowns: %v %v, OKX calls %d", retry, err, okxCalls)
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE bifrost.price_observation_failures SET next_backfill_at=now()-interval '1 second'
+		WHERE instrument=$1 AND scope='okx_usdt_fallback' AND target_at=$2 AND origin='backfill'`, instrument, target); err != nil {
+		t.Fatal(err)
+	}
+	before := binanceCalls
+	cold := NewService(t.Context(), pool, nil)
+	cold.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(client, nil))
+	if err := cold.CheckClosingPrices(t.Context(), now, false); err != nil || binanceCalls != before || okxCalls != 1 {
+		t.Fatalf("fallback must wait without cached FX: Binance %d new calls, OKX %d total calls, error %v",
+			binanceCalls-before, okxCalls, err)
+	}
+	// The fixture has advanced the stored OKX deadline. Use a fresh request gate
+	// with the same market-data cache to model the expired in-memory deadline.
+	svc.SetRequestGate(nil)
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	quote, err := store.QuoteAtTarget(t.Context(), fallback, target)
+	if err != nil || quote == nil || quote.Quote.Price.String() != "4.95" {
+		t.Fatalf("OKX could not use the cached 0.99 USDT/USD close: %+v %v", quote, err)
+	}
+	next, err := store.BackfillRetryAt(t.Context(), shared, target)
+	if err != nil || !next.Equal(retry) || binanceCalls != before || okxCalls != 2 {
+		t.Fatalf("scope cooldown changed: shared retry %v (was %v), Binance %d new calls, OKX %d total calls, error %v",
+			next, retry, binanceCalls-before, okxCalls, err)
+	}
+	if status := svc.ClosingPriceBackfillStatus(); status.Filled != 1 || status.Pending != 1 {
+		t.Fatalf("shared holding should remain pending: %+v", status)
+	}
+}

@@ -375,3 +375,36 @@ func TestValidClosingQuoteRemainsNormalOverWeekend(t *testing.T) {
 		t.Fatalf("weekend valuation from the prior target counted as strict: %v", result.StrictUSD)
 	}
 }
+
+func TestConfirmedBinanceEquitySaleSurvivesFailureInAnotherWallet(t *testing.T) {
+	f := setup(t, "funding", "earn")
+	f.at = time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC)
+	stock := f.holding("EQ_AAPL", "2")
+	stock.Class = "us_equity"
+	f.wallet(t, 0, "funding", quantity.Complete, stock)
+	f.wallet(t, 0, "earn", quantity.Complete)
+	closeAt := time.Date(2026, 3, 6, 21, 0, 0, 0, time.UTC)
+	quote := (collection.Quote{Price: decimal.NewFromInt(100), Source: "synthetic close", Path: "AAPL/USD",
+		PricedAt: closeAt, ReceivedAt: closeAt, VerifiedClose: true, TradingDay: "2026-03-06"}).WithUSDBasis("us_equity")
+	if _, err := priceobservations.NewStore(f.pool).Write(f.ctx, priceobservations.Observation{
+		Key:      priceobservations.Key{Instrument: "instrument:" + stock.InstrumentID, Scope: priceobservations.Shared},
+		TargetAt: closeAt, AttemptedAt: closeAt, Origin: priceobservations.Live, Quote: &quote,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantUSD(t, f.read(t, 0).AvailableUSD, "200")
+
+	f.wallet(t, 1, "funding", quantity.Complete, f.holding("USD", "200"))
+	f.wallet(t, 1, "earn", quantity.Failed)
+	result := f.read(t, 1)
+	wantUSD(t, result.AvailableUSD, "200")
+	funding := result.Accounts[0].Wallets[0]
+	wantUSD(t, funding.AvailableUSD, "200")
+	for _, holding := range funding.Holdings {
+		if holding.Asset == stock.Asset && holding.Quantity != nil && holding.Quantity.IsZero() &&
+			holding.QuantitySource.State == valuation.Observed {
+			return
+		}
+	}
+	t.Fatal("confirmed equity liquidation is missing from funding")
+}

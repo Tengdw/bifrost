@@ -61,17 +61,18 @@ func TestClientTradingDays(t *testing.T) {
 func TestClientDailyClose(t *testing.T) {
 	const closePrice = "219.1234567890123456789"
 	for _, tt := range []struct {
-		name, requestTime, tradeDate, bars string
-		wantPrice                          bool
+		name, requestTime, tradeDate, bars, responseSymbol string
+		wantPrice                                          bool
 	}{
-		{"EST", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"` + closePrice + `"}]`, true},
-		{"EDT", "2026-07-03T01:00:00Z", "20260702", `[{"timestamp":"1782964800","close":"` + closePrice + `"}]`, true},
-		{"different day", "2026-11-29T01:00:00Z", "20261128", `[{"timestamp":"1795755600","close":"220"}]`, false},
-		{"wrong unit", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600000","close":"220"}]`, false},
-		{"missing close", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600"}]`, false},
-		{"zero close", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"0"}]`, false},
-		{"no candles", "2026-11-28T01:00:00Z", "20261127", `[]`, false},
-		{"duplicate", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"220"},{"timestamp":"1795755600","close":"221"}]`, false},
+		{"EST", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"` + closePrice + `"}]`, "MU.US", true},
+		{"EDT", "2026-07-03T01:00:00Z", "20260702", `[{"timestamp":"1782964800","close":"` + closePrice + `"}]`, "MU.US", true},
+		{"different day", "2026-11-29T01:00:00Z", "20261128", `[{"timestamp":"1795755600","close":"220"}]`, "MU.US", false},
+		{"wrong unit", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600000","close":"220"}]`, "MU.US", false},
+		{"missing close", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600"}]`, "MU.US", false},
+		{"zero close", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"0"}]`, "MU.US", false},
+		{"wrong symbol", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"220"}]`, "NVDA.US", false},
+		{"no candles", "2026-11-28T01:00:00Z", "20261127", `[]`, "MU.US", false},
+		{"duplicate", "2026-11-28T01:00:00Z", "20261127", `[{"timestamp":"1795755600","close":"220"},{"timestamp":"1795755600","close":"221"}]`, "MU.US", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
@@ -97,7 +98,7 @@ func TestClientDailyClose(t *testing.T) {
 					query.DateRequest.Start != tt.tradeDate || query.DateRequest.End != tt.tradeDate {
 					t.Fatalf("unexpected daily candle request %+v", query)
 				}
-				return http.StatusOK, `{"code":0,"data":{"symbol":"MU.US","candlesticks":` + tt.bars + `}}`
+				return http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"symbol":%q,"candlesticks":%s}}`, tt.responseSymbol, tt.bars)
 			})
 			price, err := client.DailyClose(context.Background(), "MU.US", parseClientTime(t, tt.requestTime))
 			if tt.wantPrice {

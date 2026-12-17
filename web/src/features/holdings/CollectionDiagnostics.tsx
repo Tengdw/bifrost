@@ -42,6 +42,7 @@ const reasons = new Map([
   ["price_source_timeout", "行情请求超时"],
   ["price_write_failed", "行情保存失败"],
   ["service_restarted", "服务重启"],
+  ["scheduler_reconnected", "调度连接恢复，原行情任务未完成"],
   ["closing_prices_unavailable", "仍有日终行情待补"],
 ]);
 

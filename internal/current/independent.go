@@ -24,12 +24,16 @@ type independentSnapshots struct {
 	quantities *quantity.Store
 	equity     priceobservations.EquitySource
 	rounds     map[time.Time]*priceSlot
+	claims     map[string]struct{} // protected by Service.mu
 }
 
 // EnableIndependentSnapshots must be called before starting the scheduler or
 // serving refresh requests. The legacy read model continues to be populated.
 func (s *Service) EnableIndependentSnapshots(equity priceobservations.EquitySource) {
-	s.independent = &independentSnapshots{quantity.NewStore(s.pool), equity, make(map[time.Time]*priceSlot)}
+	s.independent = &independentSnapshots{
+		quantities: quantity.NewStore(s.pool), equity: equity,
+		rounds: make(map[time.Time]*priceSlot), claims: make(map[string]struct{}),
+	}
 }
 
 type quantityOnlyKey struct{}
@@ -309,6 +313,15 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 		claimSQL, finishSQL = claimFallbackPrice, finishFallbackPrice
 	}
 	claimID := uuid()
+	// 先登记执行者，重连核对期间不能插入一个未登记的领取。
+	s.mu.Lock()
+	s.independent.claims[claimID] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.independent.claims, claimID)
+		s.mu.Unlock()
+	}()
 	var claimed bool
 	err := s.execution.WithDatabase(ctx, priority, func(ctx context.Context) error {
 		tag, err := s.pool.Exec(ctx, claimSQL, round.target, key.instrument, time.Now().UTC(), claimID)
@@ -319,12 +332,14 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 		return err
 	}
 	if !claimed {
-		obs, err := priceobservations.NewStore(s.pool).QuoteAtTarget(ctx,
-			priceobservations.Key{Instrument: key.instrument, Scope: key.scope}, round.target)
-		if err == nil && obs != nil && obs.Origin != priceobservations.Backfill {
-			job.quote = obs.Quote
-		}
-		return err
+		return s.execution.WithDatabase(ctx, priority, func(ctx context.Context) error {
+			obs, err := priceobservations.NewStore(s.pool).QuoteAtTarget(ctx,
+				priceobservations.Key{Instrument: key.instrument, Scope: key.scope}, round.target)
+			if err == nil && obs != nil && obs.Origin != priceobservations.Backfill {
+				job.quote = obs.Quote
+			}
+			return err
+		})
 	}
 	progressKey := priceProgressKey{claimID, key.scope}
 	defer s.requestProgress.Delete(progressKey)
@@ -378,8 +393,11 @@ func (s *Service) runPrice(ctx context.Context, round *priceRound, job *priceJob
 	}
 	persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	_, markErr := s.pool.Exec(persist, finishSQL, round.target, key.instrument, claimID,
-		"failed", "price_write_failed", retryCount, retryReason)
+	markErr := s.execution.WithDatabase(persist, priority, func(ctx context.Context) error {
+		_, err := s.pool.Exec(ctx, finishSQL, round.target, key.instrument, claimID,
+			"failed", "price_write_failed", retryCount, retryReason)
+		return err
+	})
 	if markErr != nil {
 		slog.ErrorContext(ctx, "record independent price failure state failed", "scope", key.scope, "target_at", round.target, "instrument", instrumentDiagnostic(key.instrument), "reason", applog.FailureReason(markErr))
 	}
@@ -464,13 +482,34 @@ func (s *Service) okxFallbackMarket(ctx context.Context, round *priceRound, prio
 	}, observe)
 }
 
-func (s *Service) loadLegacyMarketBeforeWallet(ctx context.Context, round *priceRound, provider string) {
+func (s *Service) loadLegacyMarketBeforeWallet(ctx context.Context, round *priceRound, t Task) {
 	ctx, stop := context.WithTimeout(ctx, s.execution.Timeouts.Price)
 	defer stop()
 	untracked := func(*marketLoad) {}
 	market := s.sharedMarket(ctx, round, holdingrequest.Normal, untracked)
-	if market.err == nil && provider == "okx" && s.LoadOKXPrices != nil {
-		s.okxFallbackMarket(ctx, round, holdingrequest.Normal, market.book, untracked)
+	if market.err != nil || t.provider != "okx" || s.LoadOKXPrices == nil {
+		return
+	}
+	scope := valuation.AccountScope{AccountID: t.Account, Provider: t.provider, Wallets: []string{t.Wallet}}
+	var candidates map[string][]holdings.Item
+	if err := s.execution.WithDatabase(ctx, holdingrequest.Normal, func(ctx context.Context) error {
+		var err error
+		candidates, err = valuation.NewStore(s.pool).PriceCandidates(ctx, scope, round.target, time.Now().UTC())
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "read holdings for legacy price prefetch failed", "reason", applog.FailureReason(err))
+		}
+		return
+	}
+	for _, item := range candidates[t.Wallet] {
+		if item.Class == "us_equity" || item.Asset == "USD" {
+			continue
+		}
+		if _, ok := market.book.Resolve(item.Asset, item.Class, market.at); !ok {
+			s.okxFallbackMarket(ctx, round, holdingrequest.Normal, market.book, untracked)
+			return
+		}
 	}
 }
 

@@ -125,6 +125,7 @@ func (s *Service) CheckClosingPrices(ctx context.Context, now time.Time, include
 		}
 		if status.State == "complete" {
 			status.ConsecutiveFailures = 0
+			status.NextRetryAt = nil
 		} else {
 			status.ConsecutiveFailures++
 		}
@@ -270,7 +271,10 @@ func (s *Service) backfillPrice(ctx context.Context, gap closingPriceGap, priori
 	}
 	if retryAt.After(now) {
 		b.noteRetry(retryAt)
-		return nil
+		if request.Provider != "okx" || request.Asset == "USDT" {
+			return nil
+		}
+		request.OKXFallbackOnly = true
 	}
 	priceCtx, cancel := context.WithTimeout(ctx, s.execution.Timeouts.Price)
 	var results []priceobservations.Observation
@@ -304,14 +308,21 @@ func (s *Service) backfillPrice(ctx context.Context, gap closingPriceGap, priori
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return s.saveClosingPrice(ctx, gap, request.Provider, priority, results, priceErr)
+	return s.saveClosingPrice(ctx, gap, request, priority, results, priceErr)
 }
 
-func (s *Service) saveClosingPrice(ctx context.Context, gap closingPriceGap, provider string, priority holdingrequest.Priority, results []priceobservations.Observation, priceErr error) error {
-	request := gap.request
+func (s *Service) saveClosingPrice(ctx context.Context, gap closingPriceGap, request priceobservations.Request,
+	priority holdingrequest.Priority, results []priceobservations.Observation, priceErr error) error {
 	now := time.Now().UTC()
 	if len(results) == 0 {
-		results = []priceobservations.Observation{{Key: priceobservations.Key{Instrument: request.Instrument, Scope: priceobservations.Shared},
+		scope := priceobservations.Shared
+		if request.OKXFallbackOnly {
+			if priceErr == nil {
+				return nil // No cached FX for this day. Keep the existing shared retry deadline.
+			}
+			scope = priceobservations.OKXFallback
+		}
+		results = []priceobservations.Observation{{Key: priceobservations.Key{Instrument: request.Instrument, Scope: scope},
 			TargetAt: request.TargetAt, Origin: priceobservations.Backfill, Reason: priceobservations.MissingQuote}}
 	}
 	var scoped *priceobservations.ClosingErrors
@@ -322,8 +333,10 @@ func (s *Service) saveClosingPrice(ctx context.Context, gap closingPriceGap, pro
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			store := priceobservations.NewStore(tx)
 			for _, result := range results {
+				allowedScope := (result.Scope == priceobservations.Shared && !request.OKXFallbackOnly) ||
+					(result.Scope == priceobservations.OKXFallback && request.Provider == "okx")
 				if result.Instrument != request.Instrument || !result.TargetAt.Equal(request.TargetAt) ||
-					result.Origin != priceobservations.Backfill || (result.Scope != priceobservations.Shared && provider != "okx") {
+					result.Origin != priceobservations.Backfill || !allowedScope {
 					return errors.New("historical price result does not match request")
 				}
 				result.AttemptedAt = now

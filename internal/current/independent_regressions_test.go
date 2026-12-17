@@ -569,3 +569,38 @@ func TestBinanceOnlyMissingPriceSkipsOKX(t *testing.T) {
 	}
 
 }
+
+func TestLegacyOKXWalletDoesNotWaitForFallbackWhenSharedPriceIsAvailable(t *testing.T) {
+	ctx, pool, account := independentRegressionAccount(t)
+	if _, err := pool.Exec(ctx, "UPDATE bifrost.accounts SET provider='okx' WHERE id=$1", account); err != nil {
+		t.Fatal(err)
+	}
+	asset := "LEGACY-SHARED-" + account
+	svc := NewService(ctx, pool, func(context.Context, string, string, *collection.PriceBook) (collection.Result, error) {
+		return collection.Result{Complete: true, ObservedAt: time.Now().UTC(), Items: []holdings.Item{
+			{Wallet: "spot", Key: asset, Asset: asset, Class: "other", Quantity: decimal.NewFromInt(2)},
+		}}, nil
+	})
+	singleSpotAccount(svc, account)
+	svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
+		return AccountMetadata{Provider: "okx", Scopes: []string{"spot"}}, nil
+	}
+	svc.EnableIndependentSnapshots(nil)
+	svc.PrefetchLegacyPrices = true
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
+		return syntheticSpotBook(asset, time.Now().UTC(), 10), nil
+	}
+	var fallbackCalls atomic.Int32
+	svc.LoadOKXPrices = func(context.Context) (map[string]collection.Quote, error) {
+		fallbackCalls.Add(1)
+		return nil, nil
+	}
+	task := refreshSpot(t, ctx, svc, account)
+	eventually(t, ctx, "legacy wallet did not receive its shared price", func() bool {
+		batch, err := svc.Load(ctx, task.Batch, []string{account})
+		return err == nil && len(batch.Runs) == 1 && batch.Runs[0].State == "succeeded"
+	})
+	if calls := fallbackCalls.Load(); calls != 0 {
+		t.Fatalf("eligible shared quote still triggered %d OKX fallback requests", calls)
+	}
+}

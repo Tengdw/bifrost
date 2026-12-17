@@ -83,7 +83,7 @@ func (s *Service) acquireSchedulerLock(ctx context.Context) (*pgx.Conn, error) {
 	return conn, nil
 }
 
-// 锁恢复后只清理已经没有执行者的钱包，保留在途的手动和绑定刷新。
+// 锁恢复后清理已经没有执行者的钱包和行情任务，保留在途工作。
 func (s *Service) runScheduler(conn *pgx.Conn) {
 	delay := time.Second
 	for {
@@ -104,7 +104,7 @@ func (s *Service) runScheduler(conn *pgx.Conn) {
 		var err error
 		conn, err = s.acquireSchedulerLock(ctx)
 		if err == nil {
-			if err = s.recoverOrphanedWallets(ctx); err != nil {
+			if err = s.recoverOrphanedAttempts(ctx); err != nil {
 				_ = conn.Close(ctx)
 				conn = nil
 			}
