@@ -42,6 +42,9 @@ type Service struct {
 	execution        *holdingrequest.Executor
 	requestGate      *holdingrequest.Gate
 	requestProgress  sync.Map
+
+	// IndependentSnapshots selects the history read path for the workspace.
+	IndependentSnapshots bool
 }
 
 // AccountMetadata describes the scopes expected from a bound account.

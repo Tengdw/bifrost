@@ -14,11 +14,13 @@ import type {
   Coverage,
   Daily,
   DashboardSelection,
+  HistoryComparison,
+  HistoryValuation,
   Overview,
   Performance,
 } from "../../web/src/features/dashboard/model";
 
-export type PreviewScenario = "complete" | "missing-price" | "missing-flows";
+export type PreviewScenario = "complete" | "missing-price" | "missing-flows" | "independent-history";
 
 const firstDate = "2026-08-19";
 export const latestDate = "2026-11-16";
@@ -294,6 +296,131 @@ function historyFor(indices: number[], scenario: PreviewScenario) {
   });
 }
 
+function independentPoint(indices: number[], day: number) {
+  const date = histories[0][day]?.date ?? shiftDate(firstDate, -1);
+  const targetAt = date === latestDate ? observedAt : date + "T23:45:00+08:00";
+  const gap = missingPriceDates.includes(date);
+  const estimated = indices.includes(0) && date === shiftDate(latestDate, -1);
+  const totals = new Map(indices.map((index) => [
+    fixtures[index].id,
+    gap && index === 0
+      ? null
+      : histories[index][day]?.closing ?? histories[index][0].opening,
+  ]));
+  const available = completeSum([...totals.values()]);
+  const subtotal = sum(indices.map((index) => {
+    const value = totals.get(fixtures[index].id);
+    return value ?? histories[index][day].closing - stockValueCents;
+  }));
+  const valuation: HistoryValuation = {
+    targetAt,
+    asOf: targetAt,
+    strictTotalUsd: estimated ? null : amount(available),
+    availableTotalUsd: amount(available),
+    pricedSubtotalUsd: amount(subtotal),
+    estimated,
+    quantityStaleness: estimated ? "1h_to_24h" : undefined,
+  };
+  return { valuation, totals };
+}
+
+function independentComparison(
+  open: ReturnType<typeof independentPoint>,
+  close: ReturnType<typeof independentPoint>,
+) {
+  const comparableAccountIds: string[] = [];
+  const excludedAccounts: HistoryComparison["excludedAccounts"] = [];
+  let start = 0;
+  let end = 0;
+  for (const [id, initial] of open.totals) {
+    const final = close.totals.get(id) ?? null;
+    if (initial !== null && final !== null) {
+      comparableAccountIds.push(id);
+      start += initial;
+      end += final;
+    } else {
+      excludedAccounts.push({
+        accountId: id,
+        reason: initial === null
+          ? final === null ? "equity_unavailable_at_both" : "opening_equity_unavailable"
+          : "closing_equity_unavailable",
+      });
+    }
+  }
+  const comparison: HistoryComparison = {
+    openingAt: open.valuation.targetAt,
+    closingAt: close.valuation.targetAt,
+    comparableAccountIds,
+    excludedAccounts,
+    estimated: comparableAccountIds.includes("0") && (open.valuation.estimated || close.valuation.estimated),
+  };
+  const pnl = comparableAccountIds.length ? end - start : null;
+  const rate = pnl !== null && start > 0 ? pnl / start : null;
+  return { comparison, pnl, rate };
+}
+
+function independentExample(indices: number[], month: string, range: number) {
+  const points = Array.from({ length: histories[0].length + 1 }, (_, day) =>
+    independentPoint(indices, day - 1),
+  );
+  const days = histories[0].map(({ date }, day): Daily => {
+    const open = points[day];
+    const close = points[day + 1];
+    const { comparison, pnl, rate } = independentComparison(open, close);
+    return {
+      independentSnapshots: true,
+      date,
+      observedAt: close.valuation.targetAt,
+      openingValuation: open.valuation,
+      closingValuation: close.valuation,
+      comparison,
+      openingUsd: open.valuation.availableTotalUsd,
+      closingUsd: close.valuation.availableTotalUsd,
+      pnlUsd: amount(pnl),
+      assetChangeUsd: amount(pnl),
+      returnRate: rate === null ? null : String(rate),
+      netFlowUsd: null,
+      coverage: coverage([]),
+      returnMissingReason: pnl === null ? "所选账号尚无可比的日初和期末权益" : null,
+    };
+  });
+  const windowDays = days.slice(-range);
+  const monthly = days.filter(({ date }) => date.startsWith(month));
+  const period = (periodDays: Daily[]) => {
+    const first = days.indexOf(periodDays[0]);
+    const last = days.indexOf(periodDays.at(-1)!);
+    const result = first >= 0 ? independentComparison(points[first], points[last + 1]) : null;
+    return {
+      independentSnapshots: true,
+      comparison: result?.comparison,
+      pnlUsd: amount(result?.pnl ?? null),
+      returnRate: result?.rate == null ? null : String(result.rate),
+      netFlowUsd: null,
+      coverage: coverage([]),
+    };
+  };
+  return {
+    // 共享示例的旧统计卡与 07 的主卡样本各沿用已有入口。
+    overview: overviewFor(indices, "missing-price"),
+    today: days.at(-1)!,
+    performance: {
+      ...period(windowDays),
+      from: windowDays[0].date,
+      to: latestDate,
+      days: windowDays,
+    },
+    calendar: {
+      ...period(monthly),
+      month,
+      days: monthly,
+      recordedPnlSumUsd: null,
+      recordedChangeSumUsd: null,
+      pnlDays: monthly.filter(({ pnlUsd }) => pnlUsd !== null).length,
+      changeDays: monthly.filter(({ assetChangeUsd }) => assetChangeUsd !== null).length,
+    },
+  };
+}
+
 type History = ReturnType<typeof historyFor>;
 
 function periodCoverage(rows: History) {
@@ -341,6 +468,7 @@ export function previewData(
   const indices = accounts.flatMap((option, index) =>
     matchesAccount(account, option) ? [index] : [],
   );
+  if (scenario === "independent-history") return independentExample(indices, month, range);
   const rows = historyFor(indices, scenario);
   return {
     overview: overviewFor(indices, scenario),

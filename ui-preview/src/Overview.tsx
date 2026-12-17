@@ -7,6 +7,7 @@ import {
   OverviewSummary,
 } from "../../web/src/features/dashboard/OverviewSummary";
 import { OverviewReading } from "../../web/src/features/dashboard/OverviewReadings";
+import { HistoryComparisonDetails } from "../../web/src/features/dashboard/HistoryDisclosure";
 import { OverviewTrend } from "../../web/src/features/dashboard/OverviewTrend";
 import { useDashboardAmounts } from "../../web/src/features/dashboard/format";
 import { accountOptions } from "../../web/src/features/dashboard/model";
@@ -57,6 +58,9 @@ export function Overview({
     { account, range, month },
     scenario,
   );
+  const estimateNote = today.independentSnapshots
+    ? "盈亏和收益率按权益快照估算，尚未扣除期间充提。"
+    : undefined;
   const todayReason =
     today.returnMissingReason &&
     (hidden
@@ -103,7 +107,7 @@ export function Overview({
               showObservedAt={false}
               note={
                 <p className="bf-overview-note">
-                  今日进行中 · {todayReason ?? "示例外部资金流按日初计入。"}
+                  今日进行中 · {todayReason ?? estimateNote ?? "示例外部资金流按日初计入。"}
                 </p>
               }
             >
@@ -124,9 +128,16 @@ export function Overview({
                   text={signedAmount(today.pnlUsd)}
                 />
               </dl>
+              <HistoryComparisonDetails
+                comparison={today.comparison}
+                accounts={accounts}
+                label="今日收益范围"
+              />
             </OverviewSummary>
             <OverviewTrend
               performance={performance}
+              accounts={accounts}
+              estimateNote={estimateNote}
               range={range}
               latestDate={latestDate}
               onRange={setRange}
@@ -143,13 +154,14 @@ export function Overview({
       </div>
       <OverviewCalendar
         calendar={calendar}
+        accounts={accounts}
         month={month}
         minMonth={minMonth}
         latestDate={latestDate}
         selectedDay={openDay}
         onMonth={setMonth}
         onDay={setOpenDay}
-        dayNote="金额均以美元计价，示例外部资金流按日初计入。"
+        dayNote={estimateNote ?? "金额均以美元计价，示例外部资金流按日初计入。"}
         dayDiagnostics={(day) => day.coverage.reasons}
       />
     </div>

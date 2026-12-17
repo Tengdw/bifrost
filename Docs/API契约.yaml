@@ -425,6 +425,7 @@ paths:
         资金钱包 valueUsd=null、pricedSubtotalUsd="800"；其他钱包 valueUsd="0"。
         按类别看，other 的 valueUsd="800"，us_equity 的 valueUsd=null，持仓明细仍保留 2 股。
         此时组合 totalUsd=null、pricedSubtotalUsd="800"，两种分组均不显示占比。
+        独立快照开启时，day_close 使用北京时间 23:45，扩展字段 valuation 区分严格金额、可用权益和已知小计。
         basis=latest 的 symbols 另提供同批已估值范围份额。此例中 USD 的 pricedSubtotalUsd="800"、pricedShare="1"，缺价美股两项均为 null。
   "/performance":
     get:
@@ -433,6 +434,8 @@ paths:
       parameters:
       - "$ref": "#/components/parameters/HistoryBasis"
       - "$ref": "#/components/parameters/HistoryBatch"
+      - $ref: '#/components/parameters/HistoryTarget'
+      - $ref: '#/components/parameters/HistoryCutoff'
       - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
@@ -450,7 +453,7 @@ paths:
       - name: days
         in: query
         required: false
-        description: basis=latest 时最后一天为北京时间今天，并使用固定 batchId；此前日期按 day_close 规则选值。默认截至最近已结束日。
+        description: basis=latest 时最后一天为北京时间今天。旧路径使用 batchId，独立快照使用固定 targetAt 和 asOf。默认截至最近已结束日。
         schema:
           type: integer
           enum:
@@ -478,6 +481,8 @@ paths:
       parameters:
       - "$ref": "#/components/parameters/HistoryBasis"
       - "$ref": "#/components/parameters/HistoryBatch"
+      - $ref: '#/components/parameters/HistoryTarget'
+      - $ref: '#/components/parameters/HistoryCutoff'
       - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
@@ -519,6 +524,8 @@ paths:
       parameters:
       - "$ref": "#/components/parameters/HistoryBasis"
       - "$ref": "#/components/parameters/HistoryBatch"
+      - $ref: '#/components/parameters/HistoryTarget'
+      - $ref: '#/components/parameters/HistoryCutoff'
       - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: date
         in: path
@@ -896,13 +903,24 @@ components:
       in: query
       description: |-
         day_close 按请求从持久化的原始快照计算：日期 D 取北京时间 [D 00:00, D+1 00:00) 内覆盖所选范围且权益完整的最后一个同批快照；较晚批次不完整时回退到当天较早的完整同批快照，不跨批拼接。零点属于当天，D 日期初等于 D-1 日按同一规则选出的日末。无合格快照时对应权益为空。
-        latest 对今天使用调用方传入的 batchId，省略时按请求选取最新批次。同屏的 performance、calendar 和日期明细应复用 overview 返回的 batchId。该批次不完整时保留缺口。此前日期仍按 day_close 规则选值。采集标记继续保留，日历结果不持久化。
+        独立快照开关开启时，已结束日取北京时间 23:45，沿用前一日的期末作为次日期初。latest 的今日值复用同一 targetAt 和 asOf。
+        旧路径下，latest 对今天使用调用方传入的 batchId，省略时按请求选取最新批次。同屏的 performance、calendar 和日期明细应复用 overview 返回的 batchId。该批次不完整时保留缺口。此前日期仍按 day_close 规则选值。采集标记继续保留，日历结果不持久化。
       schema: {type: string, enum: [day_close, latest], default: day_close}
     HistoryBatch:
       name: batchId
       in: query
       description: 搭配 basis=latest 使用。走势、日历及日期明细复用 overview 返回的批次计算今天，确保同屏一致。省略时按请求选取最新批次。历史日期仍按各日完整同批快照规则选值。
       schema: {type: string, format: uuid}
+    HistoryTarget:
+      name: targetAt
+      in: query
+      description: 独立快照开启且 basis=latest 时可用。复制同屏 /valuation 返回的 targetAt；与 batchId 互斥。已结束日仍采用标准日终。
+      schema: {type: string, format: date-time}
+    HistoryCutoff:
+      name: asOf
+      in: query
+      description: 独立快照开启且指定 targetAt 时可用。复制同屏 /valuation 返回的 asOf，限定本轮实际观察截止；默认等于 targetAt。不得早于 targetAt 或晚于服务端当前时间。
+      schema: {type: string, format: date-time}
   requestBodies:
     WebAuthnResponse:
       description: 浏览器 PublicKeyCredential.toJSON() 的结果。待验证的挑战由同源 Cookie 关联，仅能使用一次。
@@ -1289,6 +1307,9 @@ components:
       - allocation
       - assetClassAllocation
       properties:
+        valuation:
+          $ref: '#/components/schemas/HistoryValuation'
+          description: 独立快照路径的历史日终估值。
         date:
           type: string
           format: date
@@ -1369,6 +1390,55 @@ components:
           type: array
           items:
             "$ref": "#/components/schemas/WalletValue"
+    HistoryValuation:
+      allOf:
+      - $ref: '#/components/schemas/ValuationTotals'
+      - type: object
+        required: [targetAt, asOf]
+        properties:
+          targetAt: {type: string, format: date-time}
+          asOf: {type: string, format: date-time}
+          quantityStaleness:
+            $ref: '#/components/schemas/HistoryStaleness'
+          priceStaleness:
+            $ref: '#/components/schemas/HistoryStaleness'
+          manualEstimateAccountIds:
+            type: array
+            items: {type: string, format: uuid}
+            description: 使用符合原适用条件的人工估算的账号。
+    HistoryStaleness:
+      type: string
+      enum: [under_1h, 1h_to_24h, over_24h]
+      description: 针对有来源时间的沿用值，按估值目标与来源时间之差返回最长时长的级别。完全未知通过金额与覆盖字段披露。
+    HistoryComparison:
+      type: object
+      required: [openingAt, closingAt, comparableAccountIds, excludedAccounts, estimated]
+      properties:
+        openingAt: {type: [string, 'null'], format: date-time}
+        closingAt: {type: [string, 'null'], format: date-time}
+        comparableAccountIds:
+          type: array
+          items: {type: string, format: uuid}
+          description: 两端均有可用权益且服务机构和钱包范围一致的账号 ID。本区间盈亏和收益率仅使用这些账号。
+        excludedAccounts:
+          type: array
+          items:
+            type: object
+            required: [accountId, reason]
+            properties:
+              accountId: {type: string, format: uuid}
+              reason:
+                type: string
+                enum: [outside_opening_scope, outside_closing_scope, wallet_scope_changed, opening_equity_unavailable, closing_equity_unavailable, equity_unavailable_at_both]
+              openingWallets:
+                type: array
+                items: {type: string}
+              closingWallets:
+                type: array
+                items: {type: string}
+        estimated:
+          type: boolean
+          description: 参与计算的账号在任一端使用了沿用估值或历史回补。所有盈亏与收益率仍为未扣充提的快照估算。
     Daily:
       type: object
       required:
@@ -1385,6 +1455,15 @@ components:
       - comparableAccountIds
       - newAccountIds
       properties:
+        independentSnapshots:
+          type: boolean
+          description: 开启独立快照读取时为 true，旧读取省略。
+        comparison:
+          $ref: '#/components/schemas/HistoryComparison'
+        openingValuation:
+          $ref: '#/components/schemas/HistoryValuation'
+        closingValuation:
+          $ref: '#/components/schemas/HistoryValuation'
         date:
           type: string
           format: date
@@ -1422,16 +1501,16 @@ components:
           description: 前一日按同一规则选出的所选范围期末权益。无完整估值时为空。
         closingUsd:
           "$ref": "#/components/schemas/NullableDecimal"
-          description: 所选范围的期末权益。历史日取当天最后一个完整同批快照。无完整估值时为空。
+          description: 所选范围的期末权益。独立快照路径使用 23:45 的可用完整估值并可包含沿用；旧路径取当天最后一个完整同批快照。无完整估值时为空。
         assetChangeUsd:
           "$ref": "#/components/schemas/NullableDecimal"
-          description: 仅对 comparableAccountIds 中的账号求期末完整权益减期初完整权益。存在等待纳入的新账号时，两端取值范围可与 closingUsd 和 openingUsd 不同。可比范围缺少完整估值或两端账号、钱包范围不一致时为空。
+          description: 仅对可比账号计算期末减期初。独立快照路径按两个端点分别求交集，排除原因见 comparison；旧路径继续检查组内账号与钱包范围完整性。
         netFlowUsd:
           "$ref": "#/components/schemas/NullableDecimal"
           description: 当前真实看板尚未接入完整真实流水，保持 null；不得从权益变化推断外部流入或流出。未来接入流水后按现金流覆盖规则计算。
         pnlUsd:
           "$ref": "#/components/schemas/NullableDecimal"
-          description: 当前真实看板按权益快照估算，等于 assetChangeUsd，不扣除期间充提；需要可比权益，缺少时为空。区间汇总另要求整个区间的所选权益范围稳定。
+          description: 当前真实看板按权益快照估算，等于 assetChangeUsd，不扣除期间充提；需要可比权益，缺少时为空。旧路径的区间汇总另要求整个区间的所选权益范围稳定。
         returnRate:
           "$ref": "#/components/schemas/NullableDecimal"
           description: 当前真实看板按权益快照估算，等于 pnlUsd 除以同一 comparableAccountIds 账号组的期初权益；期初权益非正或可比权益缺失时为空。区间汇总另要求整个区间所选权益范围稳定。估算值未扣除期间充提。
@@ -1453,6 +1532,11 @@ components:
       - returnRate
       - coverage
       properties:
+        independentSnapshots:
+          type: boolean
+          description: 开启独立快照读取时为 true，旧读取省略。
+        comparison:
+          $ref: '#/components/schemas/HistoryComparison'
         from:
           type: string
           format: date
@@ -1465,13 +1549,13 @@ components:
             "$ref": "#/components/schemas/Daily"
         pnlUsd:
           "$ref": "#/components/schemas/NullableDecimal"
-          description: 区间快照估算盈亏；要求区间起止权益完整且区间已记录的账号及钱包范围稳定。端点之间的日期可以缺少可比权益，缺失日仍在 days 中保留空点。任一日 equityScopeChanged 为 true 时为空。估算值等于同一稳定账号组的期末权益减期初权益，不扣除期间充提。
+          description: 独立快照路径按区间两端同组可比权益估算。旧路径要求区间起止权益完整且区间已记录的账号及钱包范围稳定。端点之间的日期可以缺少可比权益，缺失日仍在 days 中保留空点。任一日 equityScopeChanged 为 true 时为空。估算值等于同一稳定账号组的期末权益减期初权益，不扣除期间充提。
         netFlowUsd:
           "$ref": "#/components/schemas/NullableDecimal"
           description: 当前真实看板尚未接入完整真实流水，保持 null。
         returnRate:
           "$ref": "#/components/schemas/NullableDecimal"
-          description: 区间快照估算收益率，以同一稳定账号组的区间期初权益为分母；要求区间起止权益完整且区间已记录的账号及钱包范围稳定。期初权益非正或任一日 equityScopeChanged 为 true 时为空；端点之间缺少可比权益的日期不使区间值为空，仍在 days 中保留空点。估算值未扣除期间充提。
+          description: 独立快照路径以区间两端可比组的期初权益为分母，非正时为空。旧路径要求区间起止权益完整且区间已记录的账号及钱包范围稳定。期初权益非正或任一日 equityScopeChanged 为 true 时为空；端点之间缺少可比权益的日期不使区间值为空，仍在 days 中保留空点。估算值未扣除期间充提。
         coverage:
           "$ref": "#/components/schemas/Coverage"
     Calendar:
@@ -1485,6 +1569,20 @@ components:
       - changeDays
       - coverage
       properties:
+        independentSnapshots:
+          type: boolean
+          description: 开启独立快照读取时为 true，旧读取省略。
+        comparison:
+          $ref: '#/components/schemas/HistoryComparison'
+        pnlUsd:
+          $ref: '#/components/schemas/NullableDecimal'
+          description: 独立快照开启时提供。月初以前一日 23:45 为基准，期末取月末或固定的今日时点；仅比较两端可比账号。
+        returnRate:
+          $ref: '#/components/schemas/NullableDecimal'
+          description: 独立快照开启时提供。使用同组期初权益为分母，期初权益非正时为空。
+        netFlowUsd:
+          $ref: '#/components/schemas/NullableDecimal'
+          description: 独立快照开启时提供，值为空。
         month:
           type: string
         days:

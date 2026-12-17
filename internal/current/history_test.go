@@ -128,6 +128,15 @@ func TestHistoryUsesLastCompleteBatchWithinBeijingDay(t *testing.T) {
 	})
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection), `"closingEstimatedAt":`, `"closingUsd":"135"`)
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-13"+selection), `"openingEstimatedAt":`, `"openingUsd":"135"`, `"assetChangeUsd":"5"`)
+	svc.IndependentSnapshots = true
+	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection), `"manualEstimateAccountIds":["`+account+`"]`,
+		`"closingUsd":"135"`, `"strictTotalUsd":null`, `"estimated":true`)
+	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-13"+selection), `"openingUsd":"135"`)
+	missingAccount := historyAccount(t, pool, start)
+	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection+"&accountIds="+missingAccount),
+		`"manualEstimateAccountIds":["`+account+`"]`, `"pricedSubtotalUsd":"135"`, `"closingUsd":null`)
+	assertHistoryJSON(t, get("/api/v1/overview"+selection), `"independentSnapshots":true`, `"totalUsd":null`)
+	svc.IndependentSnapshots = false
 	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.current_items(batch_id,account_id,wallet,item_key,asset,asset_class,quantity,price_usd) VALUES($1,$2,'spot','extra','USD','other',2,1)`, origin, account); err != nil {
 		t.Fatal(err)
 	}

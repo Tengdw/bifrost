@@ -7,7 +7,49 @@ export interface Coverage {
   reasons: string[];
 }
 
+export interface HistoryAnchor {
+  targetAt: string;
+  asOf: string;
+}
+
+export type HistoryStaleness = "under_1h" | "1h_to_24h" | "over_24h";
+
+export interface HistoryValuation extends HistoryAnchor {
+  strictTotalUsd: Amount;
+  availableTotalUsd: Amount;
+  pricedSubtotalUsd: Amount;
+  estimated: boolean;
+  quantityStaleness?: HistoryStaleness;
+  priceStaleness?: HistoryStaleness;
+  manualEstimateAccountIds?: string[];
+}
+
+export type HistoryExclusionReason =
+  | "outside_opening_scope"
+  | "outside_closing_scope"
+  | "wallet_scope_changed"
+  | "equity_unavailable_at_both"
+  | "opening_equity_unavailable"
+  | "closing_equity_unavailable";
+
+export interface HistoryComparison {
+  openingAt: string | null;
+  closingAt: string | null;
+  comparableAccountIds: string[];
+  excludedAccounts: {
+    accountId: string;
+    reason: HistoryExclusionReason;
+    openingWallets?: string[];
+    closingWallets?: string[];
+  }[];
+  estimated: boolean;
+}
+
 export interface Daily {
+  independentSnapshots?: boolean;
+  openingValuation?: HistoryValuation;
+  closingValuation?: HistoryValuation;
+  comparison?: HistoryComparison;
   date: string;
   observedAt: string | null;
   openingEstimatedAt?: string | null;
@@ -25,6 +67,8 @@ export interface Daily {
 }
 
 export interface Performance {
+  independentSnapshots?: boolean;
+  comparison?: HistoryComparison;
   from: string;
   to: string;
   days: Daily[];
@@ -35,6 +79,11 @@ export interface Performance {
 }
 
 export interface Calendar {
+  independentSnapshots?: boolean;
+  comparison?: HistoryComparison;
+  pnlUsd?: Amount;
+  netFlowUsd?: Amount;
+  returnRate?: Amount;
   month: string;
   days: Daily[];
   recordedPnlSumUsd: Amount;

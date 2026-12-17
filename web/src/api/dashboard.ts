@@ -9,7 +9,11 @@ import {
   selection,
   wallet,
 } from "./snapshots";
-import type { AllocationGroup, Overview } from "../features/dashboard/model";
+import type {
+  AllocationGroup,
+  HistoryAnchor,
+  Overview,
+} from "../features/dashboard/model";
 import { symbolGroups } from "../features/dashboard/model";
 import { orderedScopes, scopeLabel } from "../shared/accountScopes";
 
@@ -49,6 +53,10 @@ const displayAccountRow = accountRow.extend({
   source: z.enum(["current", "fallback", "unavailable"]),
   sourceObservedAt: observedAt,
 });
+const historyAnchor = z.object({
+  targetAt: z.iso.datetime({ offset: true }),
+  asOf: z.iso.datetime({ offset: true }),
+});
 const overviewSchema = allocationOverview.extend({
   batchId: z.uuid(),
   observedAt,
@@ -61,7 +69,44 @@ const overviewSchema = allocationOverview.extend({
     })
     .optional(),
 });
+const staleness = z.enum(["under_1h", "1h_to_24h", "over_24h"]).optional();
+const valuationPoint = historyAnchor.extend({
+  strictTotalUsd: amount,
+  availableTotalUsd: amount,
+  pricedSubtotalUsd: amount,
+  estimated: z.boolean(),
+  quantityStaleness: staleness,
+  priceStaleness: staleness,
+  manualEstimateAccountIds: z.array(z.uuid()).optional(),
+});
+const historyComparison = z
+  .object({
+    openingAt: observedAt,
+    closingAt: observedAt,
+    comparableAccountIds: z.array(z.uuid()),
+    excludedAccounts: z.array(
+      z.object({
+        accountId: z.uuid(),
+        reason: z.enum([
+          "outside_opening_scope",
+          "outside_closing_scope",
+          "wallet_scope_changed",
+          "equity_unavailable_at_both",
+          "opening_equity_unavailable",
+          "closing_equity_unavailable",
+        ]),
+        openingWallets: z.array(wallet).optional(),
+        closingWallets: z.array(wallet).optional(),
+      }),
+    ),
+    estimated: z.boolean(),
+  })
+  .optional();
 const daily = z.object({
+  independentSnapshots: z.boolean().optional(),
+  comparison: historyComparison,
+  openingValuation: valuationPoint.optional(),
+  closingValuation: valuationPoint.optional(),
   date: z.iso.date(),
   observedAt: observedAt.default(null),
   openingEstimatedAt: observedAt.optional(),
@@ -78,6 +123,8 @@ const daily = z.object({
   returnMissingReason: z.string().nullable(),
 });
 const window = z.object({
+  independentSnapshots: z.boolean().optional(),
+  comparison: historyComparison,
   from: z.iso.date(),
   to: z.iso.date(),
   days: z.array(daily),
@@ -87,6 +134,11 @@ const window = z.object({
   coverage,
 });
 const calendar = z.object({
+  independentSnapshots: z.boolean().optional(),
+  comparison: historyComparison,
+  pnlUsd: amount.optional(),
+  returnRate: amount.optional(),
+  netFlowUsd: amount.optional(),
   month: z.string(),
   days: z.array(daily),
   recordedPnlSumUsd: amount,
@@ -117,7 +169,9 @@ export async function latestOverview(
   signal: AbortSignal,
   ids: string[],
   names: Map<string, string>,
-): Promise<(Overview & { batchId: string }) | null> {
+): Promise<
+  (Overview & { batchId: string; historyAnchor?: HistoryAnchor }) | null
+> {
   const query = latestQuery(ids);
   query.set("accountFallback", "true");
   const data = await get("overview?" + query, signal, overviewSchema).catch(
@@ -157,7 +211,14 @@ function latestQuery(ids: string[], batchId?: string) {
   return query;
 }
 
-function historyQuery(ids: string[], batchId?: string) {
+function historyQuery(ids: string[], batchId?: string, anchor?: HistoryAnchor) {
+  if (anchor) {
+    const query = selection(ids);
+    query.set("basis", "latest");
+    query.set("targetAt", anchor.targetAt);
+    query.set("asOf", anchor.asOf);
+    return query;
+  }
   if (batchId) return latestQuery(ids, batchId);
   // 无法固定批次时，只有今日明细自动选批；区间和月历只读取已结束日。
   const query = selection(ids);
@@ -170,8 +231,9 @@ export function historyWindow(
   ids: string[],
   range: number,
   batchId?: string,
+  anchor?: HistoryAnchor,
 ) {
-  const query = historyQuery(ids, batchId);
+  const query = historyQuery(ids, batchId, anchor);
   query.set("days", String(range));
   return get("performance?" + query, signal, window);
 }
@@ -181,8 +243,9 @@ export function historyCalendar(
   ids: string[],
   month: string,
   batchId?: string,
+  anchor?: HistoryAnchor,
 ) {
-  const query = historyQuery(ids, batchId);
+  const query = historyQuery(ids, batchId, anchor);
   query.set("month", month);
   return get("calendar?" + query, signal, calendar);
 }
@@ -192,9 +255,13 @@ export function historyDay(
   ids: string[],
   date: string,
   batchId?: string,
+  anchor?: HistoryAnchor,
 ) {
   return get(
-    "calendar/" + date + "?" + latestQuery(ids, batchId),
+    "calendar/" +
+      date +
+      "?" +
+      (anchor ? historyQuery(ids, batchId, anchor) : latestQuery(ids, batchId)),
     signal,
     daily,
   );

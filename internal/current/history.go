@@ -26,6 +26,9 @@ type historyCoverage struct {
 }
 
 type dayOverview struct {
+	Independent bool            `json:"independentSnapshots,omitempty"`
+	Valuation   *valuationPoint `json:"valuation,omitempty"`
+	manualItems map[string][]holdings.Item
 	EstimatedAt *time.Time `json:"estimatedAt,omitempty"`
 	holdings.Overview
 	CloseDate      string          `json:"date"`
@@ -39,21 +42,25 @@ type dayOverview struct {
 }
 
 type dailySummary struct {
-	OpeningEstimatedAt   *time.Time       `json:"openingEstimatedAt,omitempty"`
-	ClosingEstimatedAt   *time.Time       `json:"closingEstimatedAt,omitempty"`
-	Date                 string           `json:"date"`
-	ObservedAt           *time.Time       `json:"observedAt"`
-	OpeningUSD           *decimal.Decimal `json:"openingUsd"`
-	ClosingUSD           *decimal.Decimal `json:"closingUsd"`
-	AssetChange          *decimal.Decimal `json:"assetChangeUsd"`
-	NetFlow              *decimal.Decimal `json:"netFlowUsd"`
-	PNL                  *decimal.Decimal `json:"pnlUsd"`
-	ReturnRate           *decimal.Decimal `json:"returnRate"`
-	Coverage             historyCoverage  `json:"coverage"`
-	ReturnMissing        *string          `json:"returnMissingReason"`
-	EquityScopeChanged   bool             `json:"equityScopeChanged"`
-	ComparableAccountIDs []string         `json:"comparableAccountIds"`
-	NewAccountIDs        []string         `json:"newAccountIds"`
+	Independent          bool               `json:"independentSnapshots,omitempty"`
+	OpeningValuation     *valuationPoint    `json:"openingValuation,omitempty"`
+	ClosingValuation     *valuationPoint    `json:"closingValuation,omitempty"`
+	Comparison           *historyComparison `json:"comparison,omitempty"`
+	OpeningEstimatedAt   *time.Time         `json:"openingEstimatedAt,omitempty"`
+	ClosingEstimatedAt   *time.Time         `json:"closingEstimatedAt,omitempty"`
+	Date                 string             `json:"date"`
+	ObservedAt           *time.Time         `json:"observedAt"`
+	OpeningUSD           *decimal.Decimal   `json:"openingUsd"`
+	ClosingUSD           *decimal.Decimal   `json:"closingUsd"`
+	AssetChange          *decimal.Decimal   `json:"assetChangeUsd"`
+	NetFlow              *decimal.Decimal   `json:"netFlowUsd"`
+	PNL                  *decimal.Decimal   `json:"pnlUsd"`
+	ReturnRate           *decimal.Decimal   `json:"returnRate"`
+	Coverage             historyCoverage    `json:"coverage"`
+	ReturnMissing        *string            `json:"returnMissingReason"`
+	EquityScopeChanged   bool               `json:"equityScopeChanged"`
+	ComparableAccountIDs []string           `json:"comparableAccountIds"`
+	NewAccountIDs        []string           `json:"newAccountIds"`
 	opening, closing     comparableEquity
 }
 
@@ -391,7 +398,11 @@ func (h history) overview(date time.Time) dayOverview {
 		}
 		overview.TotalUSD = nil
 	}
-	return dayOverview{EstimatedAt: estimatedAt, Overview: overview, CloseDate: date.Format(dateLayout), CloseBatch: overview.Batch, ObservedAt: coverage.ObservedAt, Quality: coverage, expected: expected, selected: accounts, equityAccounts: equityAccounts}
+	var manualItems map[string][]holdings.Item
+	if estimatedAt != nil {
+		manualItems = b.items
+	}
+	return dayOverview{EstimatedAt: estimatedAt, manualItems: manualItems, Overview: overview, CloseDate: date.Format(dateLayout), CloseBatch: overview.Batch, ObservedAt: coverage.ObservedAt, Quality: coverage, expected: expected, selected: accounts, equityAccounts: equityAccounts}
 }
 
 func (h history) closingOverview(date time.Time) dayOverview {

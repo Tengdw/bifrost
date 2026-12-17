@@ -1,6 +1,6 @@
 # 08 走势、月历、盈亏及收益率重构
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: [06 沿用估值与跨钱包重复计算防护](./06-valuation.md)
 

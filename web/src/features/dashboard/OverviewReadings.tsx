@@ -54,6 +54,7 @@ export function TodayStatus({ observedAt }: { observedAt: string | null }) {
 
 export function missingEquity(daily: Daily, inProgress: boolean) {
   if (daily.assetChangeUsd !== null) return null;
+  if (daily.independentSnapshots) return daily.returnMissingReason;
   if (daily.newAccountIds?.length && daily.returnMissingReason)
     return daily.returnMissingReason;
   if (daily.closingUsd === null)

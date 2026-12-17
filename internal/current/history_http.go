@@ -1,6 +1,9 @@
 package current
 
 import (
+	"errors"
+
+	"github.com/jackc/pgx/v5"
 	"log"
 	"net/http"
 	"strconv"
@@ -11,16 +14,27 @@ import (
 )
 
 type historyWindow struct {
-	From     string           `json:"from"`
-	To       string           `json:"to"`
-	Days     []dailySummary   `json:"days"`
-	PNL      *decimal.Decimal `json:"pnlUsd"`
-	NetFlow  *decimal.Decimal `json:"netFlowUsd"`
-	Return   *decimal.Decimal `json:"returnRate"`
-	Coverage historyCoverage  `json:"coverage"`
+	Independent bool               `json:"independentSnapshots,omitempty"`
+	Comparison  *historyComparison `json:"comparison,omitempty"`
+	From        string             `json:"from"`
+	To          string             `json:"to"`
+	Days        []dailySummary     `json:"days"`
+	PNL         *decimal.Decimal   `json:"pnlUsd"`
+	NetFlow     *decimal.Decimal   `json:"netFlowUsd"`
+	Return      *decimal.Decimal   `json:"returnRate"`
+	Coverage    historyCoverage    `json:"coverage"`
+}
+
+type historyPeriodValues struct {
+	PNL     *decimal.Decimal `json:"pnlUsd"`
+	Return  *decimal.Decimal `json:"returnRate"`
+	NetFlow *decimal.Decimal `json:"netFlowUsd"`
 }
 
 type historyCalendar struct {
+	Independent bool               `json:"independentSnapshots,omitempty"`
+	Comparison  *historyComparison `json:"comparison,omitempty"`
+	*historyPeriodValues
 	Month       string           `json:"month"`
 	Days        []dailySummary   `json:"days"`
 	RecordedPNL *decimal.Decimal `json:"recordedPnlSumUsd"`
@@ -43,6 +57,9 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 	excludeUnhealthy := q.Get("excludeUnhealthy")
 	if basis == "latest" {
 		allowed["batchId"] = true
+		if s.IndependentSnapshots {
+			allowed["targetAt"], allowed["asOf"] = true, true
+		}
 		allowed["excludeUnhealthy"] = true
 		if q.Has("excludeUnhealthy") && excludeUnhealthy != "true" && excludeUnhealthy != "false" {
 			fail(w, 400, "invalid_query")
@@ -102,6 +119,10 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 			return
 		}
 	}
+	if s.IndependentSnapshots {
+		s.serveIndependentHistory(w, r, from, to, now, selected, batchID)
+		return
+	}
 	h, err := s.loadHistory(r.Context(), from.AddDate(0, 0, -1), to, now, selected)
 	if err != nil {
 		log.Print("read history observations failed")
@@ -126,6 +147,63 @@ func (s *Service) serveHistory(w http.ResponseWriter, r *http.Request, selected 
 	switch path {
 	case "/api/v1/overview":
 		reply(w, 200, h.overview(last))
+	case "/api/v1/performance":
+		reply(w, 200, h.performance(from, to))
+	case "/api/v1/calendar":
+		reply(w, 200, h.calendar(from, to))
+	default:
+		reply(w, 200, h.day(from))
+	}
+}
+
+func (s *Service) serveIndependentHistory(w http.ResponseWriter, r *http.Request, from, to, now time.Time, selected []string, batchID string) {
+	today := dayStart(now)
+	q := r.URL.Query()
+	var anchor *historyAnchor
+	if q.Has("targetAt") || q.Has("asOf") {
+		target, targetErr := time.Parse(time.RFC3339Nano, q.Get("targetAt"))
+		asOf := target
+		var cutoffErr error
+		if q.Has("asOf") {
+			asOf, cutoffErr = time.Parse(time.RFC3339Nano, q.Get("asOf"))
+		}
+		if targetErr != nil || cutoffErr != nil || asOf.Before(target) || asOf.After(now) || batchID != "" {
+			fail(w, 400, "invalid_time")
+			return
+		}
+		// 前一日打开的页面只能查询该日的标准日终，不能把旧锚点当作今日。
+		if !target.Before(today) {
+			anchor = &historyAnchor{target, asOf}
+		}
+	} else if q.Get("basis") == "latest" {
+		target := now.Truncate(15 * time.Minute)
+		if batchID != "" && s.pool != nil {
+			err := s.pool.QueryRow(r.Context(), `SELECT requested_at FROM bifrost.current_batches WHERE id=$1`, batchID).Scan(&target)
+			if errors.Is(err, pgx.ErrNoRows) {
+				target = time.Time{}
+			} else if err != nil {
+				log.Print("read history reference batch failed")
+				fail(w, 503, "read_failed")
+				return
+			}
+		}
+		if !target.Before(today) && !target.After(now) {
+			cutoff := target.Add(observationWindow)
+			if now.Before(cutoff) {
+				cutoff = now
+			}
+			anchor = &historyAnchor{target, cutoff}
+		}
+	}
+	h, err := s.loadIndependentHistory(r.Context(), from.AddDate(0, 0, -1), to, today, anchor, selected, r.URL.Path == "/api/v1/overview")
+	if err != nil {
+		log.Print("read independent history valuations failed")
+		fail(w, 503, "read_failed")
+		return
+	}
+	switch r.URL.Path {
+	case "/api/v1/overview":
+		reply(w, 200, h.overview(to))
 	case "/api/v1/performance":
 		reply(w, 200, h.performance(from, to))
 	case "/api/v1/calendar":

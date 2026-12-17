@@ -343,3 +343,32 @@
     font-size: clamp(9px, 2.3vw, 12px);
   }
 }
+
+.overview-history-disclosure {
+  margin-block: 8px;
+  color: var(--bf-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.overview-history-disclosure summary {
+  padding-block: 5px;
+  cursor: pointer;
+}
+
+.overview-history-disclosure p,
+.overview-history-disclosure ul {
+  margin-block: 4px;
+}
+
+.overview-history-point [data-staleness="under_1h"] {
+  color: #795800;
+}
+
+.overview-history-point [data-staleness="1h_to_24h"] {
+  color: #954405;
+}
+
+.overview-history-point [data-staleness="over_24h"] {
+  color: var(--bf-negative);
+}

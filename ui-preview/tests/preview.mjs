@@ -110,6 +110,27 @@ try {
   await button("缺价").click();
   await page.getByRole("heading", { name: "已估值小计" }).waitFor();
   await screenshot("missing-price-mobile");
+  await page.getByLabel("账户范围").selectOption("all");
+  await button("独立快照收益").click();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 960 });
+    const trend = page.getByRole("region", { name: "资产走势" });
+    const scope = trend.getByText("区间收益范围 · 1 个纳入，1 个排除");
+    await scope.focus();
+    await scope.press("Enter");
+    await trend.getByText(/主账号.*期末权益不可用/).waitFor();
+    const month = page.getByRole("article", { name: "每日盈亏日历" });
+    await month.getByText("月度估算盈亏").waitFor();
+    await month.locator('[data-date="2026-11-15"]').click();
+    const detail = page.getByRole("dialog", { name: "2026-11-15 · 每日明细" });
+    await detail.getByText(/期末估值时点.*23:45.*估算.*数量沿用 1 至 24 小时/).waitFor();
+    await detail.getByText(/尚未扣除期间充提/).waitFor();
+    await detail.getByText("收益计算范围 · 2 个纳入").click();
+    await detail.getByText(/可比账号 主账号.*策略账号/).waitFor();
+    await screenshot("independent-history-" + width);
+    await page.keyboard.press("Escape");
+    await scope.click();
+  }
   await button("缺流水").click();
   await page.getByRole("heading", { name: "最新权益" }).waitFor();
   await button("空数据").click();

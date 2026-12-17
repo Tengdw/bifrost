@@ -11,6 +11,7 @@ import {
   missingEquity,
   OverviewReading,
 } from "./OverviewReadings";
+import { HistoryComparisonDetails } from "./HistoryDisclosure";
 import { OverviewTrend } from "./OverviewTrend";
 import { OverviewDistribution } from "./OverviewDistribution";
 import { OverviewHeading, OverviewSummary } from "./OverviewSummary";
@@ -28,7 +29,7 @@ import "./dashboard.css";
 export { bifrostTheme };
 
 function newAccountNote(daily: Daily | null, accounts: AccountOption[]) {
-  if (!daily?.newAccountIds?.length) return null;
+  if (!daily?.newAccountIds?.length || daily.independentSnapshots) return null;
   const names = daily.newAccountIds.map(
     (id) => accounts.find((account) => account.id === id)?.name,
   );
@@ -112,6 +113,7 @@ export function Dashboard({
             >
               <p className="today-status">
                 今日 · 进行中{today?.openingEstimatedAt && " · 期初为回补估算"}
+                {today?.comparison?.estimated && " · 含估算权益"}
               </p>
               <dl className="bf-overview-today">
                 <OverviewReading
@@ -143,6 +145,11 @@ export function Dashboard({
                   }
                 />
               </dl>
+              <HistoryComparisonDetails
+                comparison={today?.comparison}
+                accounts={accounts}
+                label="今日收益范围"
+              />
               {todayNotice}
               {todayAccountNote && (
                 <p className="hero-reason">{todayAccountNote}</p>
@@ -150,6 +157,7 @@ export function Dashboard({
             </OverviewSummary>
             <OverviewTrend
               performance={performance}
+              accounts={accounts}
               historicalSummary={historicalSummaries}
               today={today}
               range={range}
@@ -168,6 +176,7 @@ export function Dashboard({
         </div>
         <OverviewCalendar
           calendar={calendar}
+          accounts={accounts}
           historicalSummary={historicalSummaries}
           today={today}
           todayDetailDisabled={todayDetailDisabled}

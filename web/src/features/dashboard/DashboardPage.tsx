@@ -116,7 +116,20 @@ export function DashboardPage({
   const accountList = data(currentAccounts);
   const readyOverview = data(currentOverview);
   const batchId = readyOverview?.batchId;
-  const historyKey = JSON.stringify([dayKey, batchId]);
+  const valuation =
+    readyOverview && "independent" in readyOverview
+      ? readyOverview.independent
+      : undefined;
+  const historyAnchor =
+    valuation &&
+    typeof valuation === "object" &&
+    "targetAt" in valuation &&
+    typeof valuation.targetAt === "string" &&
+    "asOf" in valuation &&
+    typeof valuation.asOf === "string"
+      ? (valuation as { targetAt: string; asOf: string })
+      : undefined;
+  const historyKey = JSON.stringify([dayKey, batchId, historyAnchor]);
   const todayKey = [historyKey, todayRevision].join("/");
   const performanceKey = [historyKey, range, performanceRevision].join("/");
   const calendarKey = [historyKey, month, calendarRevision].join("/");
@@ -227,37 +240,37 @@ export function DashboardPage({
     if (!overviewSettled || !ids) return;
     const controller = new AbortController();
     observe(
-      historyDay(controller.signal, ids, latestDate, batchId),
+      historyDay(controller.signal, ids, latestDate, batchId, historyAnchor),
       controller.signal,
       todayKey,
       setToday,
     );
     return () => controller.abort();
-  }, [ids, batchId, todayKey, latestDate, overviewSettled]);
+  }, [ids, batchId, historyAnchor, todayKey, latestDate, overviewSettled]);
 
   useEffect(() => {
     if (!overviewSettled || !ids) return;
     const controller = new AbortController();
     observe(
-      historyWindow(controller.signal, ids, range, batchId),
+      historyWindow(controller.signal, ids, range, batchId, historyAnchor),
       controller.signal,
       performanceKey,
       setPerformance,
     );
     return () => controller.abort();
-  }, [ids, batchId, range, performanceKey, overviewSettled]);
+  }, [ids, batchId, historyAnchor, range, performanceKey, overviewSettled]);
 
   useEffect(() => {
     if (!overviewSettled || !ids) return;
     const controller = new AbortController();
     observe(
-      historyCalendar(controller.signal, ids, month, batchId),
+      historyCalendar(controller.signal, ids, month, batchId, historyAnchor),
       controller.signal,
       calendarKey,
       setCalendar,
     );
     return () => controller.abort();
-  }, [ids, batchId, month, calendarKey, overviewSettled]);
+  }, [ids, batchId, historyAnchor, month, calendarKey, overviewSettled]);
 
   const results = [
     currentAccounts,
@@ -327,7 +340,7 @@ export function DashboardPage({
       }
       overviewMissing={currentOverview?.state === "ready" && !readyOverview}
       excludedAccountNames={excludedAccountIds.map(accountName)}
-      historicalSummaries={overviewSettled && !batchId}
+      historicalSummaries={overviewSettled && !batchId && !historyAnchor}
       today={data(currentToday)}
       todayDetailDisabled={!historyAvailable}
       performance={data(currentPerformance)}

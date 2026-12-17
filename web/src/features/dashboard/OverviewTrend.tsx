@@ -9,13 +9,18 @@ import { Chart } from "./Chart";
 import type { ChartOption } from "./Chart";
 import { percent, useDashboardAmounts } from "./format";
 import { shiftDate } from "./model";
-import type { Daily, Performance } from "./model";
+import type { AccountOption, Daily, Performance } from "./model";
 import {
   missingDailyReturn,
   missingEquity,
   OverviewReading,
   TodayStatus,
 } from "./OverviewReadings";
+import {
+  comparisonLabel,
+  HistoryComparisonDetails,
+  valuationLabel,
+} from "./HistoryDisclosure";
 import { OverviewSegments } from "./OverviewSegments";
 import "./performance.css";
 
@@ -24,6 +29,7 @@ const scopeChangeReason = "日初和期末的采集范围不同";
 
 interface Props {
   performance: Performance | null;
+  accounts?: AccountOption[];
   historicalSummary?: boolean;
   today?: Daily | null;
   range: number;
@@ -36,6 +42,7 @@ interface Props {
 
 export function OverviewTrend({
   performance,
+  accounts = [],
   historicalSummary = false,
   today: dailyToday,
   range,
@@ -113,13 +120,26 @@ export function OverviewTrend({
       metric.label,
       hidden ? maskDiagnostic(detail) : detail,
       inProgress && "进行中",
-      day.closingEstimatedAt
-        ? `期末回补估算 ${displayTime(day.closingEstimatedAt)}`
-        : day.observedAt && displayTime(day.observedAt),
+      day.closingValuation ? displayTime(day.closingValuation.targetAt) : null,
+      day.closingValuation ? valuationLabel(day.closingValuation) : null,
       metric.field !== "closingUsd" &&
+        day.openingValuation &&
+        valuationLabel(day.openingValuation) &&
+        "期初含估算",
+      metric.field !== "closingUsd" &&
+        day.comparison &&
+        comparisonLabel(day.comparison, accounts),
+      !day.independentSnapshots && day.closingEstimatedAt
+        ? `期末回补估算 ${displayTime(day.closingEstimatedAt)}`
+        : !day.independentSnapshots &&
+          day.observedAt &&
+          displayTime(day.observedAt),
+      !day.independentSnapshots &&
+        metric.field !== "closingUsd" &&
         day.openingEstimatedAt &&
         "期初含回补估算",
-      metric.field === "closingUsd" &&
+      !day.independentSnapshots &&
+        metric.field === "closingUsd" &&
         (day.equityScopeChanged ??
           day.returnMissingReason === scopeChangeReason) &&
         scopeChangeReason,
@@ -257,13 +277,24 @@ export function OverviewTrend({
           </dl>
           {estimateNote && (
             <div className="overview-trend-foot bf-overview-between">
-              {today && <TodayStatus observedAt={today.observedAt} />}
+              {today && (
+                <TodayStatus
+                  observedAt={
+                    today.closingValuation?.targetAt ?? today.observedAt
+                  }
+                />
+              )}
               <span>
                 {historicalSummary && !appendedToday && "区间摘要 "}
                 {from} — {to}
               </span>
             </div>
           )}
+          <HistoryComparisonDetails
+            comparison={summary?.comparison}
+            accounts={accounts}
+            label="区间收益范围"
+          />
           {appendedToday ? (
             <p className="overview-note">
               总览批次不可用，暂无含今日的区间汇总。

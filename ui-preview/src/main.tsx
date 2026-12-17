@@ -40,6 +40,7 @@ const scenarios = {
   complete: "完整",
   "missing-price": "缺价",
   "missing-flows": "缺流水",
+  "independent-history": "独立快照收益",
   empty: "空数据",
   error: "采集失败",
 };

@@ -9,7 +9,11 @@ import { displayTime } from "../../shared/displayTime";
 import { Button, Panel } from "../../shared/ui/components";
 import { numberClass, percent, useDashboardAmounts } from "./format";
 import { shiftDate, shiftMonth } from "./model";
-import type { Calendar, Daily } from "./model";
+import type { AccountOption, Calendar, Daily } from "./model";
+import {
+  HistoryComparisonDetails,
+  HistoryPointNote,
+} from "./HistoryDisclosure";
 import { OverviewDialog } from "./OverviewDialog";
 import { TodayStatus } from "./OverviewReadings";
 import { OverviewSegments } from "./OverviewSegments";
@@ -25,6 +29,7 @@ const calendarSteps: Record<string, number> = {
 
 interface Props {
   calendar: Calendar | null;
+  accounts?: AccountOption[];
   today?: Daily | null;
   todayDetailDisabled?: boolean;
   historicalSummary?: boolean;
@@ -42,6 +47,7 @@ interface Props {
 
 export function OverviewCalendar({
   calendar,
+  accounts = [],
   today,
   todayDetailDisabled = false,
   historicalSummary = false,
@@ -87,7 +93,9 @@ export function OverviewCalendar({
   ) {
     daysByDate.set(latestDate, today);
   }
-  const latestObservation = daysByDate.get(latestDate)?.observedAt;
+  const latestDay = daysByDate.get(latestDate);
+  const latestObservation =
+    latestDay?.closingValuation?.targetAt ?? latestDay?.observedAt;
   const detailDates = new Set(daysByDate.keys());
   if (todayDetailDisabled) detailDates.delete(latestDate);
   else if (todayNotice && month === latestMonth) detailDates.add(latestDate);
@@ -111,7 +119,10 @@ export function OverviewCalendar({
     next <= latestDate &&
     !(next === latestDate && todayDetailDisabled);
   const showAmount = !hidden && mode === "金额";
-  const monthly = calendar?.recordedPnlSumUsd ?? null;
+  const independent = calendar?.independentSnapshots;
+  const monthly =
+    (independent ? calendar?.pnlUsd : calendar?.recordedPnlSumUsd) ?? null;
+  const monthlyRate = calendar?.returnRate ?? null;
 
   function moveDay(event: KeyboardEvent<HTMLButtonElement>, date: string) {
     const step = calendarSteps[event.key];
@@ -221,6 +232,7 @@ export function OverviewCalendar({
           const inProgress = date === latestDate;
           const reading =
             value === null ? "无数据" : showAmount ? signedUsd(value) : text;
+          const estimated = day?.comparison?.estimated && value !== null;
           return (
             <button
               type="button"
@@ -236,9 +248,12 @@ export function OverviewCalendar({
                 setFocusedDay(date);
                 onDay(date);
               }}
-              aria-label={`${date} ${showAmount ? "每日盈亏" : "当日收益率"} ${reading}${inProgress ? " 进行中" : ""}`}
+              aria-label={`${date} ${showAmount ? "每日盈亏" : "当日收益率"} ${reading}${estimated ? " 含估算" : ""}${inProgress ? " 进行中" : ""}`}
             >
-              <span>{date.slice(5)}</span>
+              <span>
+                {date.slice(5)}
+                {estimated && <small> 估</small>}
+              </span>
               <strong
                 className={
                   value === null ? "overview-muted" : numberClass(value)
@@ -252,7 +267,8 @@ export function OverviewCalendar({
       </div>
       <div className="overview-calendar-foot bf-overview-between">
         <span id={noteId}>
-          按北京时间结算。使用方向键选择日期，按回车查看明细。
+          {independent ? "历史日按北京时间 23:45 估值。" : "按北京时间结算。"}
+          使用方向键选择日期，按回车查看明细。
         </span>
         {latestObservation && (
           <span>
@@ -260,17 +276,32 @@ export function OverviewCalendar({
             <TodayStatus observedAt={latestObservation} />
           </span>
         )}
+        {independent && !showAmount && (
+          <span>
+            月度估算收益率{" "}
+            <strong className={numberClass(monthlyRate)}>
+              {percent(monthlyRate)}
+            </strong>
+          </span>
+        )}
         {showAmount && (
           <span>
-            {historicalSummary && month === latestMonth
-              ? "已结束日合计"
-              : "已记录日合计"}{" "}
+            {independent
+              ? "月度估算盈亏"
+              : historicalSummary && month === latestMonth
+                ? "已结束日合计"
+                : "已记录日合计"}{" "}
             <strong className={numberClass(monthly)}>
               {signedUsd(monthly)}
             </strong>
           </span>
         )}
       </div>
+      <HistoryComparisonDetails
+        comparison={calendar?.comparison}
+        accounts={accounts}
+        label="月度收益范围"
+      />
       {selectedDay && (
         <OverviewDialog
           title={<span aria-live="polite">{selectedDay} · 每日明细</span>}
@@ -298,6 +329,7 @@ export function OverviewCalendar({
           {activeDay ? (
             <OverviewDayReadings
               daily={activeDay}
+              accounts={accounts}
               inProgress={selectedToday}
               note={dayNote}
               diagnostics={dayDiagnostics(activeDay, selectedToday)}
@@ -314,11 +346,13 @@ export function OverviewCalendar({
 
 function OverviewDayReadings({
   daily,
+  accounts,
   inProgress,
   note,
   diagnostics,
 }: {
   daily: Daily;
+  accounts: AccountOption[];
   inProgress: boolean;
   note: string;
   diagnostics: string[];
@@ -331,22 +365,29 @@ function OverviewDayReadings({
     ["资产变化", signedAmount(daily.assetChangeUsd)],
     ["当日盈亏", signedAmount(daily.pnlUsd), numberClass(daily.pnlUsd)],
     ["当日收益率", percent(daily.returnRate), numberClass(daily.returnRate)],
-    [inProgress ? "截至采集时资产" : "期末资产", usd(daily.closingUsd)],
+    [
+      inProgress && !daily.independentSnapshots ? "截至采集时资产" : "期末资产",
+      usd(daily.closingUsd),
+    ],
   ];
   return (
     <>
       {inProgress && (
         <p className="overview-note">
-          <TodayStatus observedAt={daily.observedAt} />
+          <TodayStatus
+            observedAt={daily.closingValuation?.targetAt ?? daily.observedAt}
+          />
         </p>
       )}
       <p className="overview-note">{note}</p>
-      {daily.openingEstimatedAt && (
+      <HistoryPointNote label="期初" point={daily.openingValuation} />
+      <HistoryPointNote label="期末" point={daily.closingValuation} />
+      {!daily.independentSnapshots && daily.openingEstimatedAt && (
         <p className="overview-note">
           期初采用 {displayTime(daily.openingEstimatedAt)} 的回补估算。
         </p>
       )}
-      {daily.closingEstimatedAt && (
+      {!daily.independentSnapshots && daily.closingEstimatedAt && (
         <p className="overview-note">
           期末按 {displayTime(daily.closingEstimatedAt)}{" "}
           的历史行情和停采前持仓估算，合约已计入成交和资金费。
@@ -364,6 +405,10 @@ function OverviewDayReadings({
           </div>
         ))}
       </dl>
+      <HistoryComparisonDetails
+        comparison={daily.comparison}
+        accounts={accounts}
+      />
       {diagnostics.map((diagnostic) => (
         <p key={diagnostic} className="overview-note">
           {hidden ? maskDiagnostic(diagnostic) : diagnostic}
