@@ -98,7 +98,7 @@ type priceRound struct {
 	target time.Time
 	mu     sync.Mutex
 	jobs   map[string]*priceJob
-	book   func() marketBook
+	book   func(holdingrequest.Priority) marketBook
 }
 
 type marketBook struct {
@@ -122,24 +122,29 @@ func (s *Service) priceRound(target time.Time) *priceRound {
 		return round
 	}
 	round := &priceRound{target: target, jobs: make(map[string]*priceJob)}
-	round.book = sync.OnceValue(func() marketBook {
-		ctx, cancel := context.WithTimeout(context.WithValue(s.ctx, batchTimeKey{}, target), s.execution.Timeouts.Price)
-		defer cancel()
-		var book *collection.PriceBook
-		load := func(ctx context.Context) error {
-			if s.LoadPrices == nil {
-				return errors.New("price source unavailable")
-			}
-			// The same public book serves bindings that arrive later in this slot.
-			book = s.LoadPrices(ctx, true)
-			if book == nil {
-				return errors.New("price source unavailable")
-			}
-			return nil
-		}
-		err := s.runPriceRequest(ctx, holdingrequest.Normal, load)
-		return marketBook{book, time.Now().UTC(), err}
-	})
+	var loadOnce sync.Once
+	var market marketBook
+	round.book = func(priority holdingrequest.Priority) marketBook {
+		loadOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.WithValue(s.ctx, batchTimeKey{}, target), s.execution.Timeouts.Price)
+			defer cancel()
+			var book *collection.PriceBook
+			err := s.runPriceRequest(ctx, priority, func(ctx context.Context) error {
+				if s.LoadPrices == nil {
+					return errors.New("price source unavailable")
+				}
+				// The same public book serves bindings that arrive later in this slot.
+				book = s.LoadPrices(ctx, true)
+				if book == nil {
+					return errors.New("price source unavailable")
+				}
+				return nil
+			})
+			market = marketBook{book, time.Now().UTC(), err}
+		})
+		return market
+	}
+
 	s.independent.rounds[target] = round
 	return round
 }
@@ -283,7 +288,7 @@ func (s *Service) resolvePrice(ctx context.Context, round *priceRound, item hold
 	case item.Asset == "USD" && item.Class != "us_equity":
 		err = resolve(ctx)
 	default:
-		market := round.book()
+		market := round.book(priority)
 		book, asOf, err = market.book, market.at, market.err
 		if err == nil {
 			err = resolve(ctx)
@@ -406,6 +411,9 @@ func (s *Service) scheduledWalletRecorded(ctx context.Context, target time.Time,
 			AND q.wallet=a.wallet AND q.observation_id=a.batch_id
 		WHERE a.target_at=$1 AND a.account_id=$2 AND a.provider=$3 AND a.wallet=$4
 			AND (r.state<>'interrupted' OR q.state<>'interrupted')
+	) OR EXISTS(
+		SELECT 1 FROM bifrost.quantity_observations q
+		WHERE q.target_at=$1 AND q.account_id=$2 AND q.provider=$3 AND q.wallet=$4 AND q.state='complete'
 	) OR EXISTS(
 		SELECT 1 FROM bifrost.current_runs r JOIN bifrost.current_batches b ON b.id=r.batch_id
 		WHERE b.target_at IS NULL AND b.requested_at >= $1 AND b.requested_at < $1 + interval '15 minutes'

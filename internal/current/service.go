@@ -841,16 +841,36 @@ func observed(r collection.Result) bool {
 
 // Recover 将上个进程尚未完成的刷新标为中断；仅在单实例启动时调用。
 func (s *Service) Recover(ctx context.Context) error {
+	return s.recoverAttempts(ctx, []string{}, true)
+}
+
+// After reconnect, manual and previously admitted work can still be executing.
+func (s *Service) recoverOrphanedWallets(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active := make([]string, 0, len(s.running))
+	for wallet, batch := range s.running {
+		active = append(active, batch+":"+wallet)
+	}
+	return s.recoverAttempts(ctx, active, false)
+}
+
+func (s *Service) recoverAttempts(ctx context.Context, active []string, restart bool) error {
+	reason := "调度连接恢复，原钱包任务未完成"
+	if restart {
+		reason = "服务重启，原批次未完成"
+	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `WITH interrupted AS (
-			UPDATE bifrost.current_runs SET state='interrupted',reason='服务重启，原批次未完成'
-			WHERE state='running' RETURNING batch_id,account_id,wallet,quantity_started_at,reason
+			UPDATE bifrost.current_runs SET state='interrupted',reason=$2
+			WHERE state='running' AND NOT ((batch_id::text || ':' || account_id::text || '/' || wallet)=ANY($1::text[]))
+			RETURNING batch_id,account_id,wallet,quantity_started_at,reason
 		)
 		INSERT INTO bifrost.quantity_observations (observation_id,account_id,provider,wallet,target_at,started_at,finished_at,state,reason)
 		SELECT r.batch_id,r.account_id,a.provider,r.wallet,b.target_at,r.quantity_started_at,clock_timestamp(),'interrupted',r.reason
 		FROM interrupted r JOIN bifrost.current_batches b ON b.id=r.batch_id JOIN bifrost.accounts a ON a.id=r.account_id
 		WHERE b.target_at IS NOT NULL AND a.provider=b.expected_scopes->(r.account_id::text)->>'provider'
-		ON CONFLICT(account_id,provider,wallet,observation_id) DO NOTHING`); err != nil {
+		ON CONFLICT(account_id,provider,wallet,observation_id) DO NOTHING`, active, reason); err != nil || !restart {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET state='interrupted',reason='service_restarted',

@@ -68,7 +68,7 @@ func (s *Service) acquireSchedulerLock(ctx context.Context) (*pgx.Conn, error) {
 	return conn, nil
 }
 
-// 仅重新建立锁会话。启动时的 Recover 会中断同一进程中仍在执行的刷新。
+// 锁恢复后只清理已经没有执行者的钱包，保留在途的手动和绑定刷新。
 func (s *Service) runScheduler(conn *pgx.Conn) {
 	delay := time.Second
 	for {
@@ -88,6 +88,12 @@ func (s *Service) runScheduler(conn *pgx.Conn) {
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 		var err error
 		conn, err = s.acquireSchedulerLock(ctx)
+		if err == nil {
+			if err = s.recoverOrphanedWallets(ctx); err != nil {
+				_ = conn.Close(ctx)
+				conn = nil
+			}
+		}
 		cancel()
 		if err != nil {
 			delay = min(delay*2, time.Minute)

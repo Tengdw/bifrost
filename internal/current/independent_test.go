@@ -244,6 +244,31 @@ func TestIndependentSchedulerSharesSlotAndReusesWallets(t *testing.T) {
 	if len(running.ExpectedScopes) != 2 || len(running.ExpectedScopes[changingAccount].Scopes) != 2 || !running.TargetAt.Equal(slot) {
 		t.Fatalf("wrong scheduled scope or target: %+v", running)
 	}
+	var lockPID int32
+	if err := pool.QueryRow(ctx, `SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=$1::oid
+		AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND granted`, scheduleLockID).Scan(&lockPID); err != nil {
+		t.Fatal(err)
+	}
+	var terminated bool
+	if err := pool.QueryRow(ctx, "SELECT pg_terminate_backend($1, 2000)", lockPID).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("disconnect scheduler: %v %v", terminated, err)
+	}
+	holder, err := svc.acquireSchedulerLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, ctx, "scheduler did not reacquire the lock", func() bool {
+		var acquired bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks
+			WHERE locktype='advisory' AND objid=$1::oid AND pid<>$2 AND granted
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`, scheduleLockID, lockPID).Scan(&acquired); err != nil {
+			t.Fatal(err)
+		}
+		return acquired
+	})
 	close(release)
 
 	for _, target := range []time.Time{slot, slot.Add(collectionInterval)} {
