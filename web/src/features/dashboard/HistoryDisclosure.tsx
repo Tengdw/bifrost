@@ -83,6 +83,7 @@ export function valuationLabel(point: HistoryValuation) {
   return [
     point.estimated && "估算",
     point.manualEstimateAccountIds?.length && "含人工回补",
+    point.backfilledPriceSources?.length && "行情已回补",
     point.quantityStaleness && `数量${staleLabels[point.quantityStaleness]}`,
     point.priceStaleness && `价格${staleLabels[point.priceStaleness]}`,
   ]
@@ -124,6 +125,8 @@ export function HistoryPointNote({
       {label}估值时点 {displayTime(point.targetAt)}
       {point.estimated && " · 估算"}
       {Boolean(point.manualEstimateAccountIds?.length) && " · 含人工回补"}
+      {Boolean(point.backfilledPriceSources?.length) &&
+        ` · 行情已回补（${point.backfilledPriceSources?.join("、")}）`}
       <StalenessNote label="数量" state={point.quantityStaleness} />
       <StalenessNote label="价格" state={point.priceStaleness} />
       {point.availableTotalUsd === null &&

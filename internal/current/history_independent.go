@@ -20,9 +20,10 @@ type historyAnchor struct {
 type valuationPoint struct {
 	historyAnchor
 	valuation.Totals
-	QuantityStaleness string   `json:"quantityStaleness,omitempty"`
-	PriceStaleness    string   `json:"priceStaleness,omitempty"`
-	ManualAccountIDs  []string `json:"manualEstimateAccountIds,omitempty"`
+	QuantityStaleness      string   `json:"quantityStaleness,omitempty"`
+	PriceStaleness         string   `json:"priceStaleness,omitempty"`
+	BackfilledPriceSources []string `json:"backfilledPriceSources,omitempty"`
+	ManualAccountIDs       []string `json:"manualEstimateAccountIds,omitempty"`
 }
 
 type historyAccountPoint struct {
@@ -78,7 +79,7 @@ func (s *Service) loadIndependentHistory(ctx context.Context, from, to, today ti
 		return h, err
 	}
 	for date := from; !date.After(last); date = date.AddDate(0, 0, 1) {
-		target := date.Add(23*time.Hour + 45*time.Minute)
+		target := closingTarget(date)
 		key := date.Format(dateLayout)
 		request := valuation.Request{TargetAt: target, AsOf: target, AccountIDs: selected}
 		point, err := s.readIndependentPoint(ctx, request, manual[key], overview && date.Equal(to))
@@ -162,11 +163,7 @@ func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Re
 		accounts: make(map[string]historyAccountPoint, len(result.Accounts))}
 	var snapshots []holdings.Snapshot
 	for _, account := range result.Accounts {
-		scope := AccountMetadata{Provider: account.Provider, Scopes: make([]string, 0, len(account.Wallets))}
-		for _, wallet := range account.Wallets {
-			scope.Scopes = append(scope.Scopes, wallet.Wallet)
-		}
-		slices.Sort(scope.Scopes)
+		scope := valuationAccountScope(account)
 		entry := historyAccountPoint{scope: scope, Totals: account.Totals}
 		if sample, found := manual[account.AccountID]; found && sameAccountScopes(scope, sample.scope) {
 			entry.Totals = valuation.Totals{AvailableUSD: sample.total, SubtotalUSD: sample.total, Estimated: true, Quality: "estimated"}
@@ -181,6 +178,10 @@ func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Re
 				for _, holding := range wallet.Holdings {
 					point.observeSource(&point.QuantityStaleness, holding.QuantitySource, stalenessAt)
 					point.observeSource(&point.PriceStaleness, holding.PriceSource, stalenessAt)
+					if holding.PriceSource.State == valuation.Backfilled &&
+						!slices.Contains(point.BackfilledPriceSources, holding.PriceSource.QuoteSource) {
+						point.BackfilledPriceSources = append(point.BackfilledPriceSources, holding.PriceSource.QuoteSource)
+					}
 				}
 			}
 			if withOverview {
@@ -189,6 +190,7 @@ func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Re
 		}
 		point.accounts[account.AccountID] = entry
 	}
+	slices.Sort(point.BackfilledPriceSources)
 	if len(point.ManualAccountIDs) > 0 {
 		point.Totals = historyPointTotals(point.accounts)
 	}
@@ -208,6 +210,15 @@ func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Re
 		}
 	}
 	return point, nil
+}
+
+func valuationAccountScope(account valuation.Account) AccountMetadata {
+	scope := AccountMetadata{Provider: account.Provider, Scopes: make([]string, 0, len(account.Wallets))}
+	for _, wallet := range account.Wallets {
+		scope.Scopes = append(scope.Scopes, wallet.Wallet)
+	}
+	slices.Sort(scope.Scopes)
+	return scope
 }
 
 func clearHistoryShares(groups []holdings.Group) {

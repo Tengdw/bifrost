@@ -1,0 +1,255 @@
+package current
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"bifrost/internal/collection"
+	"bifrost/internal/exchange"
+	"bifrost/internal/holdingrequest"
+	"bifrost/internal/priceobservations"
+	"bifrost/internal/quantity"
+
+	"github.com/shopspring/decimal"
+)
+
+type backfillTransport func(*http.Request) (*http.Response, error)
+
+func (f backfillTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestClosingBackfillRepairsTwoDaysFromConfirmedHoldings(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	start := time.Date(2010, 5, 10, 12, 0, 0, 0, beijing)
+	first := dayStart(start).Add(23*time.Hour + 45*time.Minute)
+	second := first.AddDate(0, 0, 1)
+	now := dayStart(second).AddDate(0, 0, 1)
+	svc.now = func() time.Time { return now }
+	baseline := first.AddDate(0, 0, -6)
+	id := historyAccount(t, pool, baseline)
+	historyScope(t, pool, id, baseline, "spot")
+	historyWallet(t, pool, id, baseline, quantity.Holding{Identity: quantity.Identity{
+		Key: "BTC", Asset: "BTC", InstrumentID: id,
+	}, Class: "other", Quantity: decimal.NewFromInt(2)})
+	for at := baseline; at.Before(first); at = at.AddDate(0, 0, 1) {
+		historyQuote(t, pool, id, at, "80")
+	}
+	historyQuote(t, pool, id, start, "80")
+	historyCash(t, pool, id, now, "999")
+	lateAt := first.Add(time.Second)
+	late := collection.Quote{Price: decimal.NewFromInt(999), PricedAt: lateAt, ReceivedAt: lateAt, Source: "synthetic late quote", Path: "BTC/USD"}.WithUSDBasis("synthetic")
+	priceStore := priceobservations.NewStore(pool)
+	key := priceobservations.Key{Instrument: "instrument:" + id, Scope: priceobservations.Shared}
+	if _, err := priceStore.Write(t.Context(), priceobservations.Observation{
+		Key: key, TargetAt: first, AttemptedAt: lateAt, Origin: priceobservations.Live, Quote: &late,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := priceStore.Write(t.Context(), priceobservations.Observation{
+		Key: key, TargetAt: second, AttemptedAt: second, Origin: priceobservations.Live, Reason: priceobservations.MissingQuote,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	liveAccount := historyAccount(t, pool, dayStart(second))
+	historyScope(t, pool, liveAccount, dayStart(second), "spot")
+	historyWallet(t, pool, liveAccount, dayStart(second), quantity.Holding{
+		Identity: quantity.Identity{Key: "LIVE09", Asset: "LIVE09", InstrumentID: liveAccount},
+		Quantity: decimal.NewFromInt(1), Class: "other",
+	})
+	historyQuote(t, pool, liveAccount, second, "77")
+
+	var requests atomic.Int32
+	client := &http.Client{Transport: backfillTransport(func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		q := r.URL.Query()
+		end, err := strconv.ParseInt(q.Get("endTime"), 10, 64)
+		if err != nil || r.URL.Host != "api.binance.com" || r.URL.Path != "/api/v3/klines" ||
+			end != first.UnixMilli()-1 && end != second.UnixMilli()-1 {
+			t.Errorf("unexpected history request %s", r.URL)
+			return nil, fmt.Errorf("unexpected history request")
+		}
+		price := "100"
+		if end == second.UnixMilli()-1 {
+			price = "125"
+		}
+		if q.Get("symbol") == "USDTUSD" {
+			price = "0.98"
+		} else if q.Get("symbol") != "BTCUSDT" {
+			t.Errorf("unexpected market %q", q.Get("symbol"))
+		}
+		body := fmt.Sprintf("[[%s,\"1\",\"1\",\"1\",%q,\"1\",%d,\"1\",1,\"1\",\"1\",\"0\"]]", q.Get("startTime"), price, end)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	svc.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(client, nil))
+
+	secondPath := "/api/v1/calendar/2010-05-11?accountIds=" + id
+	assertHistoryJSON(t, historyRequest(t, svc, secondPath), `"closingUsd":"1998"`, `"priceStaleness":"1h_to_24h"`)
+	for i := 0; i < 2; i++ {
+		if err := svc.CheckClosingPrices(t.Context(), now, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := requests.Load(); got != 4 {
+		t.Fatalf("historical requests = %d, want two candle/FX pairs", got)
+	}
+	assertHistoryJSON(t, historyRequest(t, svc, secondPath),
+		`"openingUsd":"196"`, `"closingUsd":"245"`, `"pnlUsd":"49"`, `"returnRate":"0.25"`, `"quantityStaleness":"over_24h"`,
+		`"backfilledPriceSources":["Binance.com Spot 15m close × Binance.com Spot 15m close"]`)
+	assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/calendar?month=2010-05&accountIds="+id),
+		`"closingUsd":"245"`, `"pnlUsd":"49"`)
+	assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/performance?days=7&accountIds="+id),
+		`"closingUsd":"245"`, `"pnlUsd":"85","netFlowUsd":null,"returnRate":"0.53125"`)
+	assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/calendar/2010-05-03?accountIds="+id), `"closingUsd":null`)
+	intraday := first.Add(-time.Minute)
+	assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/valuation?accountIds="+id+"&targetAt="+intraday.UTC().Format(time.RFC3339)),
+		`"availableTotalUsd":"160"`)
+	original, err := priceStore.QuoteAtTarget(t.Context(), key, first)
+	if err != nil || original == nil || original.Quote.Price.String() != "999" {
+		t.Fatalf("original quote = %+v, %v", original, err)
+	}
+	failure, err := priceStore.LatestFailure(t.Context(), key, second)
+	if err != nil || failure == nil || failure.Origin != priceobservations.Live {
+		t.Fatalf("original failure = %+v, %v", failure, err)
+	}
+}
+
+func TestClosingBackfillAtStartupDoesNotBlockRefreshAndResumesAfterCancel(t *testing.T) {
+	_, pool := independentHistoryFixture(t)
+	start := time.Date(2010, 5, 12, 12, 0, 0, 0, beijing)
+	now := dayStart(start).AddDate(0, 0, 2).Add(time.Hour)
+	target := closingTarget(dayStart(start))
+	id := historyAccount(t, pool, start)
+	historyScope(t, pool, id, start, "spot")
+	historyWallet(t, pool, id, start, quantity.Holding{
+		Identity: quantity.Identity{Key: "BTC", Asset: "BTC", InstrumentID: id},
+		Quantity: decimal.NewFromInt(2), Class: "other",
+	})
+	historyQuote(t, pool, id, start, "80")
+	historyCash(t, pool, id, dayStart(start).AddDate(0, 0, 1), "99")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	svc := NewService(ctx, pool, func(ctx context.Context, _, _ string, _ *collection.PriceBook) (collection.Result, error) {
+		return collection.Result{ObservedAt: time.Now(), Complete: true}, nil
+	})
+	svc.now = func() time.Time { return now }
+	svc.Validate = func(context.Context, string) error { return nil }
+	svc.AllAccounts = func(context.Context) ([]string, error) { return nil, nil }
+	svc.SetExecutor(holdingrequest.NewExecutor(holdingrequest.DefaultTimeouts(), nil, 2, int(pool.Config().MaxConns)))
+
+	entered, canceled := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	svc.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(&http.Client{Transport: backfillTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("endTime") != strconv.FormatInt(target.UnixMilli()-1, 10) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+		}
+		if requests.Add(1) == 1 {
+			close(entered)
+			<-r.Context().Done()
+			close(canceled)
+		}
+		return nil, r.Context().Err()
+	})}, nil))
+	if err := svc.StartScheduler(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("startup did not check missed closing prices")
+	}
+	if err := svc.CheckClosingPrices(ctx, now, true); err != nil || requests.Load() != 1 {
+		t.Fatalf("backfill did not coalesce: requests=%d err=%v", requests.Load(), err)
+	}
+	if status := svc.ClosingPriceBackfillStatus(); status.State != "running" || status.Pending < 1 || !status.TargetAt.Equal(target) {
+		t.Fatalf("active diagnostic = %+v", status)
+	}
+	tasks, err := svc.Refresh(ctx, []string{id}, []string{"spot"})
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("normal refresh = %+v %v", tasks, err)
+	}
+	for {
+		tasks, err = svc.Status(ctx, tasks[0].Batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tasks[0].State == "succeeded" {
+			break
+		}
+		if tasks[0].State != "running" || ctx.Err() != nil {
+			t.Fatalf("normal refresh could not finish: %+v", tasks)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("backfill did not cancel its HTTP request")
+	}
+	resumed := NewService(t.Context(), pool, nil)
+	resumed.now = func() time.Time { return now }
+	resumed.IndependentSnapshots = true
+	resumed.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(&http.Client{Transport: backfillTransport(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if q.Get("endTime") != strconv.FormatInt(target.UnixMilli()-1, 10) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+		}
+		price := "1.02"
+		if q.Get("symbol") == "BTCUSDT" {
+			price = "100"
+		}
+		body := fmt.Sprintf("[[%s,\"1\",\"1\",\"1\",%q,\"1\",%s,\"1\",1,\"1\",\"1\",\"0\"]]",
+			q.Get("startTime"), price, q.Get("endTime"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}, nil))
+	if err := resumed.CheckClosingPrices(t.Context(), now, true); err != nil {
+		t.Fatal(err)
+	}
+	assertHistoryJSON(t, historyRequest(t, resumed, "/api/v1/calendar/2010-05-12?accountIds="+id), `"closingUsd":"204"`)
+}
+
+func TestClosingBackfillPersistsProviderCooldown(t *testing.T) {
+	_, pool := independentHistoryFixture(t)
+	start := time.Date(2010, 5, 15, 12, 0, 0, 0, beijing)
+	now := dayStart(start).AddDate(0, 0, 1)
+	id := historyAccount(t, pool, start)
+	historyScope(t, pool, id, start, "spot")
+	historyWallet(t, pool, id, start, quantity.Holding{
+		Identity: quantity.Identity{Key: "BTC", Asset: "BTC", InstrumentID: id},
+		Quantity: decimal.NewFromInt(2), Class: "other",
+	})
+	var calls atomic.Int32
+	newService := func() *Service {
+		svc := NewService(t.Context(), pool, nil)
+		svc.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(&http.Client{Transport: backfillTransport(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"1800"}},
+				Body: io.NopCloser(strings.NewReader("synthetic rate limit"))}, nil
+		})}, nil))
+		return svc
+	}
+	if err := newService().CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	key := priceobservations.Key{Instrument: "instrument:" + id, Scope: priceobservations.Shared}
+	target := closingTarget(dayStart(start))
+	retry, err := priceobservations.NewStore(pool).BackfillRetryAt(t.Context(), key, target)
+	if err != nil || time.Until(retry) < 25*time.Minute || calls.Load() != 1 {
+		t.Fatalf("rate limit persisted as %v, requests=%d, err=%v", retry, calls.Load(), err)
+	}
+	svc := newService()
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil || calls.Load() != 1 {
+		t.Fatalf("restarted worker repeated rate-limited request: count=%d, err=%v", calls.Load(), err)
+	}
+	if status := svc.ClosingPriceBackfillStatus(); status.State != "pending" || status.Pending < 1 || status.NextRetryAt == nil {
+		t.Fatalf("deferred diagnostic = %+v", status)
+	}
+}

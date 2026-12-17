@@ -22,6 +22,7 @@ export interface HistoryValuation extends HistoryAnchor {
   estimated: boolean;
   quantityStaleness?: HistoryStaleness;
   priceStaleness?: HistoryStaleness;
+  backfilledPriceSources?: string[];
   manualEstimateAccountIds?: string[];
 }
 

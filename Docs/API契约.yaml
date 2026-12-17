@@ -1465,6 +1465,11 @@ components:
             $ref: '#/components/schemas/HistoryStaleness'
           priceStaleness:
             $ref: '#/components/schemas/HistoryStaleness'
+          backfilledPriceSources:
+            type: array
+            uniqueItems: true
+            items: {type: string}
+            description: 此时点采用的自动回补行情来源。回补价格解除对应价格沿用告警，数量沿用提示独立保留。逐标的来源、市场时刻与汇率见 valuation 的 priceSource。
           manualEstimateAccountIds:
             type: array
             items: {type: string, format: uuid}

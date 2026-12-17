@@ -74,7 +74,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			requestGate = holdingrequest.NewGate(holdingrequest.PostgresBans{Pool: pool})
 			client.Transport = requestGate.Protect(client.Transport)
 		}
-		var equityQuotes binance.EquityQuoteSource
+		var equityQuotes *longbridge.Provider
 		if mode == "readonly" {
 			credentials, err := longbridgeCredentials()
 			if err != nil {
@@ -86,8 +86,12 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 				equityQuotes = longbridge.NewProvider(quotes)
 			}
 		}
+		var liveEquities binance.EquityQuoteSource
+		if equityQuotes != nil {
+			liveEquities = equityQuotes
+		}
 		institutions := []institution{
-			binanceInstitution(client, mode == "synthetic", ignoredAssets, equityQuotes),
+			binanceInstitution(client, mode == "synthetic", ignoredAssets, liveEquities),
 			okxInstitution(client, mode == "synthetic"),
 		}
 		registry, a, err := registerInstitutions(pool, key, institutions)
@@ -96,7 +100,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		}
 		srv := registry.currentService(ctx, pool, a)
 		srv.SetRequestGate(requestGate)
-		srv.EnableIndependentSnapshots(equityQuotes)
+		srv.EnableIndependentSnapshots(liveEquities)
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
 		srv.LoadPrices = func(ctx context.Context, includesOKX bool) *collection.PriceBook {
 			if mode == "synthetic" {
@@ -135,6 +139,11 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			return ids, nil
 		}
 		if mode == "readonly" {
+			var historicalEquities exchange.HistoricalEquitySource
+			if equityQuotes != nil {
+				historicalEquities = equityQuotes
+			}
+			srv.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(client, historicalEquities))
 			replayReaders := make(map[string]func(string, string))
 			for provider, adapter := range registry {
 				if adapter.startReplay != nil {

@@ -77,6 +77,7 @@ const valuationPoint = historyAnchor.extend({
   estimated: z.boolean(),
   quantityStaleness: staleness,
   priceStaleness: staleness,
+  backfilledPriceSources: z.array(z.string()).optional(),
   manualEstimateAccountIds: z.array(z.uuid()).optional(),
 });
 const historyComparison = z

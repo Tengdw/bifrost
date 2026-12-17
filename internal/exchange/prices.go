@@ -163,7 +163,7 @@ func binanceMarketRequest(ctx context.Context, path string) context.Context {
 	switch {
 	case path == "/api/v3/ticker/bookTicker":
 		cost = 50
-	case path == "/api/v3/time":
+	case path == "/api/v3/time" || path == binanceKlinesPath:
 		cost = 2
 	case strings.HasPrefix(path, "/fapi/"):
 		key, cost = "futures-ip", 20
@@ -197,6 +197,12 @@ func readPublicPriceData(ctx context.Context, client *http.Client, endpoint stri
 		return nil, holdingrequest.TransportFailure(err)
 	}
 	defer res.Body.Close()
+	if req.URL.Path == binanceKlinesPath && res.StatusCode == http.StatusBadRequest {
+		var api struct{ Code int }
+		if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&api) == nil && api.Code == -1121 {
+			return res.Header, nil // The requested historical market is unavailable.
+		}
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, holdingrequest.HTTPFailure(res.StatusCode, res.Header.Get("Retry-After"), time.Now())
 	}

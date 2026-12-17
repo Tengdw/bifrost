@@ -106,6 +106,15 @@ func (s *Service) runScheduler(conn *pgx.Conn) {
 
 func (s *Service) scheduleLoop(lock *pgx.Conn) error {
 	var checked time.Time
+	lease, cancelLease := context.WithCancel(s.ctx)
+	var nextRecent, nextHistory time.Time
+	var backfillDone chan struct{}
+	defer func() {
+		cancelLease()
+		if backfillDone != nil {
+			<-backfillDone
+		}
+	}()
 	for s.ctx.Err() == nil {
 		pingCtx, stopPing := context.WithTimeout(s.ctx, 10*time.Second)
 		pingErr := lock.Ping(pingCtx)
@@ -126,6 +135,22 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) error {
 				slog.ErrorContext(s.ctx, "schedule collection failed", "slot", slot, "reason", applog.FailureReason(err))
 			}
 		}
+		if s.backfill != nil {
+			select {
+			case <-backfillDone:
+				backfillDone = nil
+			default:
+			}
+			if backfillDone == nil && (!now.Before(nextRecent) || !now.Before(nextHistory)) {
+				historyDue := !now.Before(nextHistory)
+				nextRecent = now.Add(recentClosingCheck)
+				if historyDue {
+					nextHistory = now.Add(historicalClosingCheck)
+				}
+				backfillDone = make(chan struct{})
+				go s.scheduledClosingCheck(lease, now, historyDue, backfillDone)
+			}
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -135,6 +160,13 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) error {
 		}
 	}
 	return s.ctx.Err()
+}
+
+func (s *Service) scheduledClosingCheck(ctx context.Context, now time.Time, historyDue bool, done chan<- struct{}) {
+	defer close(done)
+	if err := s.CheckClosingPrices(ctx, now, historyDue); err != nil && ctx.Err() == nil {
+		slog.WarnContext(ctx, "closing price backfill stopped", "reason", applog.FailureReason(err))
+	}
 }
 
 func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error {

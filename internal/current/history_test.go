@@ -1,9 +1,14 @@
 package current
 
 import (
+	"bifrost/internal/exchange"
+	"bifrost/internal/quantity"
 	"context"
 	"encoding/json"
+	"github.com/shopspring/decimal"
+	"io"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -128,6 +133,21 @@ func TestHistoryUsesLastCompleteBatchWithinBeijingDay(t *testing.T) {
 	})
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection), `"closingEstimatedAt":`, `"closingUsd":"135"`)
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-13"+selection), `"openingEstimatedAt":`, `"openingUsd":"135"`, `"assetChangeUsd":"5"`)
+	// 已核对的人工回补仍优先，即使独立数量形成了缺价候选。
+	manualAsset := "M" + strings.ToUpper(strings.ReplaceAll(account, "-", ""))
+	historyWallet(t, pool, account, midnight, quantity.Holding{
+		Identity: quantity.Identity{Key: manualAsset, Asset: manualAsset, InstrumentID: account},
+		Quantity: decimal.NewFromInt(2), Class: "other",
+	})
+	svc.EnableClosingPriceBackfill(exchange.NewHistoricalPrices(&http.Client{Transport: backfillTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.Query().Get("symbol"), manualAsset) {
+			t.Errorf("attempted to replace a verified manual estimate")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+	})}, nil))
+	if err := svc.CheckClosingPrices(ctx, midnight.AddDate(0, 0, 1), false); err != nil {
+		t.Fatal(err)
+	}
 	svc.IndependentSnapshots = true
 	assertHistoryJSON(t, get("/api/v1/calendar/2023-05-12"+selection), `"manualEstimateAccountIds":["`+account+`"]`,
 		`"closingUsd":"135"`, `"strictTotalUsd":null`, `"estimated":true`)

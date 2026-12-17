@@ -43,6 +43,7 @@ type Service struct {
 	requestGate      *holdingrequest.Gate
 	requestProgress  sync.Map
 	independent      *independentSnapshots
+	backfill         *closingBackfill
 	now              func() time.Time
 
 	// IndependentSnapshots selects the history read path for the workspace.

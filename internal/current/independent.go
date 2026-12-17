@@ -207,7 +207,7 @@ func (s *Service) runPrice(round *priceRound, job *priceJob, instrument string, 
 			if err != nil {
 				return err
 			}
-			if obs != nil && obs.TargetAt.Equal(round.target) {
+			if obs != nil && obs.Origin != priceobservations.Backfill && obs.TargetAt.Equal(round.target) {
 				job.quotes[scope] = *obs.Quote
 			}
 		}

@@ -24,8 +24,8 @@ type Store struct{ db DB }
 func NewStore(db DB) Store { return Store{db: db} }
 
 // Write returns whether this call inserted or promoted a result. Replay of the
-// same origin keeps the first result at the key. A valid original quote takes
-// precedence over a backfill, and recording success preserves failure evidence.
+// same origin keeps the first result at the key. Originals and historical replacements retain
+// their separate evidence. Reads prefer an eligible original over a backfill.
 func (s Store) Write(ctx context.Context, o Observation) (bool, error) {
 	if !o.Key.valid() || o.TargetAt.IsZero() || !o.Origin.valid() ||
 		(o.Origin != Legacy && o.AttemptedAt.Before(o.TargetAt)) {
@@ -71,15 +71,14 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),
 		$10::text::numeric,$11,$12,NULLIF($13,''),$14::text::numeric,NULLIF($15,''),NULLIF($16,''),
 		$17,$18,$19,NULLIF($20,''),$21,$22)
-		ON CONFLICT (instrument,scope,target_at) DO UPDATE SET
+		ON CONFLICT (instrument,scope,target_at,(origin = 'backfill')) DO UPDATE SET
 		(attempted_at,origin,source,path,market,quote_currency,reference_price,market_at,received_at,
 		fx_currency,fx_rate,fx_source,fx_market,fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close)
 		= (EXCLUDED.attempted_at,EXCLUDED.origin,EXCLUDED.source,EXCLUDED.path,EXCLUDED.market,
 		EXCLUDED.quote_currency,EXCLUDED.reference_price,EXCLUDED.market_at,EXCLUDED.received_at,
 		EXCLUDED.fx_currency,EXCLUDED.fx_rate,EXCLUDED.fx_source,EXCLUDED.fx_market,
 		EXCLUDED.fx_market_at,EXCLUDED.fx_received_at,EXCLUDED.inverse,EXCLUDED.trading_day,EXCLUDED.market_open,EXCLUDED.verified_close)
-		WHERE saved.origin <> EXCLUDED.origin AND
-		(EXCLUDED.origin = 'live' OR saved.origin = 'backfill')`,
+		WHERE saved.origin = 'legacy' AND EXCLUDED.origin = 'live'`,
 		o.Instrument, o.Scope, o.TargetAt, optionalTime(o.AttemptedAt), o.Origin, q.Source, q.Path,
 		b.Market, b.Currency, b.Price.String(), b.PricedAt, optionalTime(b.ReceivedAt), fx.Currency, fxRate,
 		fx.Source, fx.Market, optionalTime(fx.PricedAt), optionalTime(fx.ReceivedAt), b.Inverse,
@@ -129,10 +128,10 @@ func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, inclu
 		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
 		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
 		     OR greatest(attempted_at,received_at,fx_received_at) <= $5)
-		ORDER BY target_at DESC, ($6 AND origin <> 'backfill') DESC, (scope='shared') DESC LIMIT 1`
+		ORDER BY target_at DESC, (origin <> 'backfill') DESC, (scope='shared') DESC LIMIT 1`
 	args := []any{key.Instrument, key.Scope, at}
 	if exact {
-		filter = `AND scope=$2 AND target_at=$3`
+		filter = `AND scope=$2 AND target_at=$3 ORDER BY (origin <> 'backfill') DESC LIMIT 1`
 	} else {
 		args = append(args, includeOKX, asOf, bounded)
 	}
@@ -196,7 +195,7 @@ func (s Store) failureAt(ctx context.Context, key Key, includeOKX bool, at time.
 	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,reason
 		FROM bifrost.price_observation_failures
 		WHERE instrument=$1 AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback')) AND target_at <= $3
-		  AND ($5::timestamptz IS NULL OR attempted_at IS NULL OR attempted_at <= $5)
+		  AND ($5::timestamptz IS NULL OR attempted_at IS NULL OR attempted_at <= $5 OR (origin='backfill' AND target_at=$3))
 		ORDER BY target_at DESC, attempted_at DESC NULLS LAST, origin, scope LIMIT 1`,
 		key.Instrument, key.Scope, at, includeOKX, asOf).Scan(&o.Scope, &o.TargetAt, &attempted, &o.Origin, &o.Reason)
 	if errors.Is(err, pgx.ErrNoRows) {

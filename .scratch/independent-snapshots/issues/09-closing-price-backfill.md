@@ -1,6 +1,6 @@
 # 09 日终行情自动回补与历史指标修正
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: [04 数量和行情独立调度及新增资产补价](./04-independent-scheduling.md)、[08 走势、月历、盈亏及收益率重构](./08-performance.md)
 

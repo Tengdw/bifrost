@@ -565,6 +565,16 @@ try {
       if (!isolation && current?.total != null)
         point.assetChangeUsd = String(Number(current.total) - 900);
       if (!isolation && batch === batchA && !searchParams.has("accountIds")) {
+        point.openingValuation = {
+          targetAt: yesterday + "T15:45:00Z",
+          asOf: yesterday + "T15:45:00Z",
+          strictTotalUsd: null,
+          availableTotalUsd: "900",
+          pricedSubtotalUsd: "900",
+          estimated: true,
+          quantityStaleness: "over_24h",
+          backfilledPriceSources: ["Binance.com Spot 15m close"],
+        };
         point.newAccountIds = [otherBrokerId];
         point.equityScopeChanged = true;
         point.assetChangeUsd = "40";
@@ -829,6 +839,10 @@ try {
   await page.getByRole("button", { name: /^2026-11-16 每日盈亏/ }).click();
   const joinedDetail = page.getByRole("dialog", { name: "2026-11-16 · 每日明细" });
   await joinedDetail.getByText(bindingNote).waitFor();
+  const openingBackfill = joinedDetail.getByText(/行情已回补（Binance.com Spot 15m close）/);
+  await openingBackfill.waitFor();
+  assert.equal(await openingBackfill.locator('[data-staleness="over_24h"]').count(), 1);
+  assert.match(await openingBackfill.textContent(), /数量/);
   await joinedDetail.locator(".kv").filter({ hasText: "当日收益率" }).getByText("+4.44%").waitFor();
   await joinedDetail.locator(".kv").filter({ hasText: "当日盈亏" }).getByText("+40.00").waitFor();
   await joinedDetail.locator(".kv").filter({ hasText: "净流入" }).getByText("—").waitFor();

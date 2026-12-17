@@ -215,6 +215,9 @@ func readPublicData(ctx context.Context, client *http.Client, path string, query
 		}
 		return publicThrottle(publicRetryDelay(res.Header.Get("Retry-After")))
 	default:
+		if path == historyCandlesPath && envelope.Code == "51001" {
+			return nil // The requested historical instrument is unavailable.
+		}
 		// 只反馈数字错误码，交易所自由文本不进入服务日志。
 		code, err := strconv.Atoi(envelope.Code)
 		if err != nil {
