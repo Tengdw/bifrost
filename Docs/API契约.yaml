@@ -357,7 +357,7 @@ paths:
       - name: asOf
         in: query
         schema: {type: string, format: date-time}
-        description: 显式时点查询时限定实际观察和市场时刻，默认等于 targetAt。不得早于 targetAt，latest 也不得晚于服务端当前时间。已验证的历史行情回补可以事后取得。
+        description: 显式时点查询时限定实际观察和市场时刻，默认等于 targetAt。不得早于 targetAt，latest 也不得晚于服务端当前时间。首次发现标的后取得的合格行情可在该轮用于独立估值，实际截止时间须覆盖行情和数量观察。已验证的历史行情回补可以事后取得。
       - name: accountIds
         in: query
         style: form
@@ -1971,7 +1971,7 @@ components:
                 observedAt: {type: [string, 'null'], format: date-time}
         prices:
           type: array
-          description: 同一 targetAt 的全工作区共享标的行情任务。
+          description: 同一 targetAt 的全工作区共享标的行情任务。state 表示共享报价结果。OKX 回退有独立状态及原因，仅在需要回退时填写。
           items:
             allOf:
             - $ref: '#/components/schemas/ObservationExecution'
