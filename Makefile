@@ -11,3 +11,7 @@ admin-recover:
 .PHONY: dev-admin-recover
 dev-admin-recover:
 	python3 scripts/launch.py dev-recover
+
+.PHONY: prepare-prod
+prepare-prod:
+	python3 -B scripts/prepare_prod.py

@@ -31,8 +31,20 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // Migrate commits one closed batch at a time. A positive limit bounds the
 // number of commits. afterCommit is called only for newly converted batches.
 func (s *Store) Migrate(ctx context.Context, through time.Time, limit int, afterCommit func(BatchRef) error) (int, error) {
-	if through.IsZero() || limit < 0 {
-		return 0, errors.New("migration requires a cutoff and a nonnegative limit")
+	if through.IsZero() {
+		return 0, errors.New("migration requires a cutoff")
+	}
+	return s.migrate(ctx, &through, limit, afterCommit)
+}
+
+// MigrateAll converts closed legacy batches without a requested_at cutoff.
+func (s *Store) MigrateAll(ctx context.Context, limit int, afterCommit func(BatchRef) error) (int, error) {
+	return s.migrate(ctx, nil, limit, afterCommit)
+}
+
+func (s *Store) migrate(ctx context.Context, through *time.Time, limit int, afterCommit func(BatchRef) error) (int, error) {
+	if limit < 0 {
+		return 0, errors.New("migration requires a nonnegative limit")
 	}
 	var cursor *BatchRef
 	for count := 0; limit == 0 || count < limit; count++ {
@@ -42,7 +54,7 @@ func (s *Store) Migrate(ctx context.Context, through time.Time, limit int, after
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1578283632)`); err != nil {
 				return err
 			}
-			next, err := nextBatch(ctx, tx, &through, cursor, true)
+			next, err := nextBatch(ctx, tx, through, cursor, true)
 			if err != nil {
 				return err
 			}

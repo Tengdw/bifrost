@@ -52,7 +52,12 @@ func (s *Store) Verify(ctx context.Context, through time.Time, emit func(Finding
 
 // VerifyAll covers every legacy batch, regardless of the source clock.
 func (s *Store) VerifyAll(ctx context.Context) (Summary, error) {
-	return s.verify(ctx, nil, nil)
+	return s.VerifyAllWithFindings(ctx, nil)
+}
+
+// VerifyAllWithFindings emits individual findings while verifying the complete history.
+func (s *Store) VerifyAllWithFindings(ctx context.Context, emit func(Finding) error) (Summary, error) {
+	return s.verify(ctx, nil, emit)
 }
 
 func (s *Store) verify(ctx context.Context, through *time.Time, emit func(Finding) error) (Summary, error) {

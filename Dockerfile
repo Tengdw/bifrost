@@ -15,7 +15,8 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY db ./db
 COPY --from=frontend /build/web/dist ./cmd/bifrost/frontend-dist
-RUN CGO_ENABLED=0 go build -tags embed_frontend -trimpath -o /out/bifrost ./cmd/bifrost
+RUN CGO_ENABLED=0 go build -tags embed_frontend -trimpath -o /out/bifrost ./cmd/bifrost \
+    && CGO_ENABLED=0 go build -trimpath -o /out/bifrost-history ./cmd/bifrost-history
 
 FROM alpine:3.23 AS runtime-data
 RUN apk add --no-cache ca-certificates tzdata
@@ -26,6 +27,7 @@ COPY --from=runtime-data /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-ce
 COPY --from=runtime-data /usr/share/zoneinfo/Asia/Shanghai /usr/share/zoneinfo/Asia/Shanghai
 COPY --from=runtime-data /usr/share/zoneinfo/America/New_York /usr/share/zoneinfo/America/New_York
 COPY --from=backend /out/bifrost /app/bifrost
+COPY --from=backend /out/bifrost-history /app/bifrost-history
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/app/bifrost"]

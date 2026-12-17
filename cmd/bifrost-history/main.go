@@ -17,8 +17,6 @@ import (
 	"bifrost/internal/applog"
 	"bifrost/internal/current"
 	"bifrost/internal/historymigration"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -29,17 +27,20 @@ func main() {
 
 func run(ctx context.Context, args []string, output, diagnostics io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(diagnostics, "usage: bifrost-history migrate|verify -through RFC3339 [-limit N] | legacy-read -batch UUID")
+		fmt.Fprintln(diagnostics, "usage: bifrost-history migrate (-all | -through RFC3339) [-limit N] | verify (-all | -through RFC3339) | legacy-read -batch UUID")
 		return 2
 	}
 	command := args[0]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
-	flags.SetOutput(diagnostics)
+	// flag.Parse 的诊断可能回显误传到命令行的连接配置。
+	flags.SetOutput(io.Discard)
 	var cutoff, batchID string
+	var all bool
 	var limit int
 	switch command {
 	case "migrate", "verify":
 		flags.StringVar(&cutoff, "through", "", "inclusive legacy requested_at cutoff (RFC3339)")
+		flags.BoolVar(&all, "all", false, "include all legacy batches regardless of requested_at")
 		if command == "migrate" {
 			flags.IntVar(&limit, "limit", 0, "maximum number of new batches to commit per run (0 for all)")
 		}
@@ -50,27 +51,46 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 		return 2
 	}
 	if err := flags.Parse(args[1:]); err != nil {
+		flags.SetOutput(diagnostics)
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(diagnostics, "invalid arguments")
+		}
+		flags.Usage()
 		return 2
 	}
+	var hasCutoff, hasAll bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "through":
+			hasCutoff = true
+		case "all":
+			hasAll = true
+		}
+	})
 	var through time.Time
 	var err error
-	if command != "legacy-read" {
+	if hasCutoff {
 		through, err = time.Parse(time.RFC3339Nano, cutoff)
 	}
-	if flags.NArg() != 0 || err != nil || limit < 0 || (command == "legacy-read" && batchID == "") {
+	if command != "legacy-read" && ((!all && !hasCutoff) || (hasAll && hasCutoff)) {
+		fmt.Fprintln(diagnostics, "select exactly one of -all and -through")
+		return 2
+	}
+	if flags.NArg() != 0 || err != nil || limit < 0 || (hasCutoff && through.IsZero()) || (command == "legacy-read" && batchID == "") {
+		flags.SetOutput(diagnostics)
 		flags.Usage()
 		return 2
 	}
 
-	dbURL := os.Getenv("BIFROST_HISTORY_DATABASE_URL")
-	if dbURL == "" {
-		fmt.Fprintln(diagnostics, "set BIFROST_HISTORY_DATABASE_URL to the explicit target database")
+	config, err := databaseConfig(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(diagnostics, err)
 		return 2
 	}
-	pool, err := pgxpool.New(ctx, dbURL)
+	pool, err := openDatabase(ctx, config)
 	if err != nil {
-		fmt.Fprintln(diagnostics, "invalid BIFROST_HISTORY_DATABASE_URL")
-		return 2
+		fmt.Fprintln(diagnostics, err)
+		return 1
 	}
 	defer pool.Close()
 	encode := json.NewEncoder(output)
@@ -78,17 +98,27 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 	switch command {
 	case "migrate":
 		var count int
-		count, err = store.Migrate(ctx, through, limit, func(ref historymigration.BatchRef) error {
+		emit := func(ref historymigration.BatchRef) error {
 			return encode.Encode(ref)
-		})
+		}
+		if all {
+			count, err = store.MigrateAll(ctx, limit, emit)
+		} else {
+			count, err = store.Migrate(ctx, through, limit, emit)
+		}
 		if err == nil {
 			err = encode.Encode(map[string]int{"convertedBatches": count})
 		}
 	case "verify":
 		var summary historymigration.Summary
-		summary, err = store.Verify(ctx, through, func(finding historymigration.Finding) error {
+		emit := func(finding historymigration.Finding) error {
 			return encode.Encode(finding)
-		})
+		}
+		if all {
+			summary, err = store.VerifyAllWithFindings(ctx, emit)
+		} else {
+			summary, err = store.Verify(ctx, through, emit)
+		}
 		if err == nil {
 			err = encode.Encode(summary)
 			if err == nil && (summary.Differences != 0 || summary.Pending != 0) {
