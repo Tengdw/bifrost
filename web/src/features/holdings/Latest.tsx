@@ -92,6 +92,7 @@ export function Latest({
   onTabClick,
   controls,
   diagnostics,
+  priceDetails,
   replay,
   replayReturn,
   onUnauthorized,
@@ -105,6 +106,7 @@ export function Latest({
   onTabClick: ComponentProps<typeof CollectionLayout>["onLinkClick"];
   controls?: ReactNode;
   diagnostics?: ReactNode;
+  priceDetails?: ReactNode;
   replay?: ReactNode;
   replayReturn?: ReactNode;
   onUnauthorized: () => void;
@@ -193,6 +195,7 @@ export function Latest({
     </CollectionLayout>
   );
   if (tab === "replay") return layout(replay);
+  if (tab === "prices") return layout(priceDetails);
   if (accountIds === null)
     return layout(
       <Panel padded className="collection-state" aria-live="polite">

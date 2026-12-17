@@ -4,7 +4,7 @@ import type {
 } from "../../api/collectionProgress";
 import { displayTime } from "../../shared/displayTime";
 
-const states = [
+export const collectionStates = [
   ["succeeded", "成功"],
   ["failed", "失败"],
   ["running", "进行中"],
@@ -20,7 +20,7 @@ function Counts({ counts }: { counts: CollectionCounts }) {
   return (
     <span className="collection-round-counts">
       <span>共 {counts.total} 项</span>
-      {states.map(([state, label]) =>
+      {collectionStates.map(([state, label]) =>
         counts[state] > 0 ? (
           <span key={state}>
             {label} {counts[state]}
