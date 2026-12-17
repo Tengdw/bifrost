@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"bifrost/internal/applog"
@@ -48,7 +49,7 @@ type holdingSnapshots struct {
 	recovered map[holdingRecoveryKey]*priceobservations.Observation
 }
 
-func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet string) (holdingSnapshots, error) {
+func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet string, includeValuation bool) (holdingSnapshots, error) {
 	result := holdingSnapshots{target: b.TargetAt, wallets: []holdingWalletSnapshot{}, quantity: make(map[[2]string]holdingSnapshot),
 		prices: make(map[string]holdingPriceTask), valued: make(map[[2]string][]valuation.Holding)}
 	for _, run := range b.Runs {
@@ -90,6 +91,9 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 			if err := readHoldingPriceTasks(ctx, tx, &result); err != nil {
 				return fmt.Errorf("read holding price tasks: %w", err)
 			}
+			if err := result.readRecoveredQuotes(ctx, tx, b, wallet); err != nil || !includeValuation {
+				return err
+			}
 			asOf := s.now()
 			if next := b.TargetAt.Add(collectionInterval); asOf.After(next) {
 				asOf = next
@@ -106,7 +110,7 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 					result.valued[[2]string{account.AccountID, group.Wallet}] = group.Holdings
 				}
 			}
-			return result.readRecoveredQuotes(ctx, tx, b, wallet)
+			return nil
 		})
 		if err != nil {
 			return result, err
@@ -245,38 +249,77 @@ func (snap holdingSnapshots) priceStatus(provider string, item holdings.Item, ha
 	return holdingSnapshot{State: "not_collected", QuoteScope: string(priceobservations.Shared)}
 }
 
-func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string, item holdings.Item, observed bool, h *valuation.Holding) *decimal.Decimal {
-	q := snap.quantity[[2]string{run.Account, run.Wallet}]
-	recovered := snap.recovered[holdingRecoveryKey{item.InstrumentKey(provider), provider, item.Class}]
-	if !observed {
-		recovered = nil
-	}
-	price := snap.priceStatus(provider, item, observed || h != nil && h.Quantity != nil, h, recovered)
-	row["quantitySnapshot"], row["priceSnapshot"] = q, price
-	if h != nil {
-		row["valuation"] = h
-	}
+func (snap holdingSnapshots) recordedValue(run Run, item holdings.Item) *decimal.Decimal {
 	if snap.target == nil {
 		return item.Value()
 	}
-	if !observed || q.State != "succeeded" || item.QuantityUnknown || item.ValuationBlockedReason != "" {
+	q := snap.quantity[[2]string{run.Account, run.Wallet}]
+	if (q.State != "succeeded" && q.State != "partial") || q.ObservedAt == nil ||
+		item.QuantityUnknown || item.ValuationBlockedReason != "" {
 		return nil
 	}
-	if price.State == "not_required" {
+	if holdingPriceNotRequired(item, true) {
 		return &item.Quantity
 	}
-	// 原批次已有核验报价时，严格金额由该批的数量和单价确定。
+	// 部分采集也能保留本批已核验的单行金额。
 	if _, ok := run.Result.Quotes[item.Key]; ok {
-		if value := item.Value(); value != nil {
-			return value
-		}
-	}
-	if price.State == "succeeded" && recovered != nil && string(recovered.Scope) == price.QuoteScope {
-		row["price"] = holdingPriceEvidence(&recovered.Quote.Price, *recovered.Quote)
-		value := item.Quantity.Mul(recovered.Quote.Price)
-		return &value
+		return item.Value()
 	}
 	return nil
+}
+
+func (snap holdingSnapshots) recoveryFor(run Run, provider string, item holdings.Item) *priceobservations.Observation {
+	if snap.quantity[[2]string{run.Account, run.Wallet}].State != "succeeded" ||
+		item.QuantityUnknown || item.ValuationBlockedReason != "" || holdingPriceNotRequired(item, true) {
+		return nil
+	}
+	if snap.recordedValue(run, item) != nil {
+		return nil
+	}
+	recovered := snap.recovered[holdingRecoveryKey{item.InstrumentKey(provider), provider, item.Class}]
+	if recovered != nil && item.Class != "us_equity" && !priceFitsBalanceObservation(*recovered.Quote, run.Result.ObservedAt) {
+		return nil
+	}
+	return recovered
+}
+
+func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string, item holdings.Item, observed bool, h *valuation.Holding) *decimal.Decimal {
+	var recovered *priceobservations.Observation
+	if observed {
+		recovered = snap.recoveryFor(run, provider, item)
+	}
+	row["quantitySnapshot"] = snap.quantity[[2]string{run.Account, run.Wallet}]
+	row["priceSnapshot"] = snap.priceStatus(provider, item, observed || h != nil && h.Quantity != nil, h, recovered)
+	if h != nil {
+		row["valuation"] = h
+	}
+	if !observed {
+		return nil
+	}
+	if recovered != nil {
+		price := &recovered.Quote.Price
+		row["price"] = holdingPriceEvidence(price, *recovered.Quote)
+		item.Price = price
+		return item.Value()
+	}
+	return snap.recordedValue(run, item)
+}
+
+func (snap holdingSnapshots) overview(batch Batch) holdings.LatestOverview {
+	// Use the same recovered quotes as the rows without changing the recorded batch.
+	batch.Runs = slices.Clone(batch.Runs)
+	for i := range batch.Runs {
+		run := &batch.Runs[i]
+		provider := batch.accountMetadata(run.Account).Provider
+		run.Result.Items = slices.Clone(run.Result.Items)
+		for j := range run.Result.Items {
+			item := &run.Result.Items[j]
+			if recovered := snap.recoveryFor(*run, provider, *item); recovered != nil {
+				item.Price = &recovered.Quote.Price
+			}
+		}
+	}
+	return batch.Overview()
 }
 
 func (snap holdingSnapshots) carriedRows(run Run, provider, class string, actual map[string]bool) []map[string]any {

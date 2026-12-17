@@ -16,9 +16,11 @@ type historicalMarketData interface {
 	historyCandlesForSession(context.Context, string, time.Time, string, int) ([]historicalCandle, error)
 }
 
-// HistoricalQuote verifies the USD identity and regular session independently of
-// the current quote feed and applies the policy in effect at the target.
+// HistoricalQuote retrieves fresh evidence using the policy in effect at the target.
 func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool, error) {
+	if p.ExtendedTradesAt(at) {
+		return p.targetQuote(ctx, symbol, at)
+	}
 	if p == nil || at.IsZero() {
 		return collection.Quote{}, false, nil
 	}
@@ -27,18 +29,12 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 		return collection.Quote{}, false, nil
 	}
 	at = at.In(p.newYork)
-	today := midnight(at)
-	day, ok, err := p.days.get(ctx, today.Format(time.DateOnly), func() (sessions, bool, error) {
-		return p.tradingSessions(ctx, today)
-	})
+	day, ok, err := p.sessionsAt(ctx, at)
 	if !ok {
 		return collection.Quote{}, false, err
 	}
-	if p.ExtendedTradesAt(at) {
-		return historicalEquityQuote(ctx, client, symbol, day, at)
-	}
 	closedAt := day.previousClose
-	inSession := !day.open.IsZero() && !at.Before(day.open) && at.Before(day.close)
+	inSession := day.regularAt(at)
 	if !day.close.IsZero() && !at.Before(day.close) {
 		closedAt = day.close
 	}
@@ -75,50 +71,6 @@ func (p *Provider) HistoricalQuote(ctx context.Context, symbol string, at time.T
 	}, true, nil
 }
 
-func historicalEquityQuote(ctx context.Context, client historicalMarketData, symbol string, day sessions, at time.Time) (collection.Quote, bool, error) {
-	security := symbol + ".US"
-	currency, err := client.Currency(ctx, security)
-	if err != nil || currency != "USD" {
-		return collection.Quote{}, false, err
-	}
-
-	if !day.open.IsZero() && !at.Before(day.open) && at.Before(day.close) {
-		window := sessionWindow{collection.EquityRegular, day.open, day.close, midnight(at)}
-		return historicalMinuteQuote(ctx, client, symbol, window, at, day.close)
-	}
-	if day.extendedWindow(at).session.IsExtended() {
-		// Beijing day-end never occurs during an open extended session.
-		return collection.Quote{}, false, nil
-	}
-
-	closedAt := day.lastClose(at)
-	if closedAt.IsZero() {
-		return collection.Quote{}, false, nil
-	}
-	validBefore := day.closeValidBefore(at)
-	for _, window := range day.priorExtendedWindows(closedAt, at) {
-		q, ok, err := historicalMinuteQuote(ctx, client, symbol, window, at, validBefore)
-		if err != nil {
-			return collection.Quote{}, false, err
-		}
-		if ok {
-			q.EquityFallback = collection.EquityMarketClosed
-			return q, true, nil
-		}
-	}
-	date := midnight(closedAt)
-	price, err := client.historicalClose(ctx, security, date, date, "DAY")
-	if err != nil || !price.IsPositive() {
-		return collection.Quote{}, false, err
-	}
-	return collection.Quote{
-		Price: price, Source: "longbridge-daily-close", Path: symbol + "/USD",
-		PricedAt: closedAt, ReceivedAt: time.Now().UTC(), ValidBefore: validBefore,
-		SourceSession: collection.EquityRegular, TradingDay: date.Format(time.DateOnly),
-		VerifiedClose: true, EquityFallback: collection.EquityMarketClosed,
-	}, true, nil
-}
-
 func historicalMinuteQuote(ctx context.Context, client historicalMarketData, symbol string, window sessionWindow, at, validBefore time.Time) (collection.Quote, bool, error) {
 	regular := window.session == collection.EquityRegular
 	// Longbridge returns post-market candles only in the all-sessions scope.
@@ -126,6 +78,8 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 	switch window.session {
 	case collection.EquityRegular:
 		scope, session, source = 0, 0, "longbridge-regular-1m-close"
+	case collection.EquityPreMarket:
+		session, source = 1, "longbridge-pre-market-1m-close"
 	case collection.EquityOvernight:
 		session, source = 3, "longbridge-overnight-1m-close"
 	}

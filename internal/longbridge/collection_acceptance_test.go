@@ -88,6 +88,8 @@ func TestSharedEquityCollectionThroughProtectedAPI(t *testing.T) {
 				data = `{"trade_day":["20261127","20261130"],"half_trade_day":["20261127"]}`
 			case "/quote/static-info":
 				data = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+			case "/quote/history-candlesticks":
+				data = `{"symbol":"MU.US","candlesticks":[]}`
 			case "/quote/trades":
 				data = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103.000000001","timestamp":"%d","volume":"1","trade_session":2}]}`, previousTrade.Unix())
 			case "/quote/quotes":

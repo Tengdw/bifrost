@@ -747,8 +747,8 @@ function HoldingsDetails({
                                   usdPrice(priceUsd) + " USD",
                                   priceSource.quoteSource,
                                   displayTime(
-                                    priceSource.marketAt ??
-                                      priceSource.sourceAt,
+                                    priceSource.sourceAt ??
+                                      priceSource.marketAt,
                                   ),
                                   priceSource.sourceSession &&
                                     equitySessionLabels[

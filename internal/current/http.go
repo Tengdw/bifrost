@@ -271,20 +271,32 @@ func (s *Service) Handler() http.Handler {
 			if isolateAccounts {
 				b.Accounts, excluded = b.HealthyAccounts()
 			}
+			var overview holdings.LatestOverview
+			if s.IndependentSnapshots && b.TargetAt != nil && !isolateAccounts && accountFallback != "true" {
+				snapshots, err := s.readHoldingSnapshots(r.Context(), b, "", false)
+				if err != nil {
+					logHoldingSnapshotError(r.Context(), err)
+					fail(w, 503, "read_failed")
+					return
+				}
+				overview = snapshots.overview(b)
+			} else {
+				overview = b.Overview()
+			}
 			reply(w, 200, struct {
 				holdings.LatestOverview
 				Display            *dashboardDisplay `json:"display,omitempty"`
 				StaleWallets       []map[string]any  `json:"staleWallets"`
 				ExcludedAccountIDs []string          `json:"excludedAccountIds,omitempty"`
 			}{
-				LatestOverview: b.Overview(), Display: display,
+				LatestOverview: overview, Display: display,
 				StaleWallets: b.staleWallets(wallet, class), ExcludedAccountIDs: excluded,
 			})
 			return
 		}
 		var snapshots *holdingSnapshots
 		if q.Get("snapshotStatus") == "true" {
-			status, err := s.readHoldingSnapshots(r.Context(), b, wallet)
+			status, err := s.readHoldingSnapshots(r.Context(), b, wallet, true)
 			if err != nil {
 				logHoldingSnapshotError(r.Context(), err)
 				fail(w, 503, "read_failed")
@@ -344,11 +356,11 @@ func (s *Service) Handler() http.Handler {
 				}
 				quality := "complete"
 				reasons := []string{}
-				if item.ValuationBlockedReason == "" {
+				if item.ValuationBlockedReason == "" && !item.QuantityUnknown && !holdingPriceNotRequired(item, true) {
 					if value == nil {
 						quality = "unpriced"
 						reasons = append(reasons, item.MissingReason())
-					} else if batchValue == nil && !holdingPriceNotRequired(item, true) {
+					} else if batchValue == nil {
 						row["batchMissingPriceReason"] = item.MissingReason()
 					}
 				}
@@ -418,6 +430,9 @@ func (s *Service) Handler() http.Handler {
 		}
 		if snapshots != nil {
 			response["targetAt"], response["quantitySnapshots"] = snapshots.target, snapshots.wallets
+			if start == 0 && wallet == "" && class == "" && snapshots.target != nil {
+				response["overview"] = snapshots.overview(b)
+			}
 		}
 		reply(w, 200, response)
 	})

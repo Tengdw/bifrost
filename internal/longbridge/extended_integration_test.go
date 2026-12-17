@@ -60,6 +60,8 @@ func TestExtendedQuoteEvidenceSurvivesServiceRestart(t *testing.T) {
 					body = `{"trade_day":["20260707","20260708","20260709"]}`
 				case "/quote/static-info":
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+				case "/quote/trades":
+					body = `{"symbol":"MU.US","trades":[]}`
 				case "/quote/history-candlesticks":
 					body = `{"symbol":"MU.US","candlesticks":[{"timestamp":"1783396800","close":"100"}]}`
 				case "/quote/quotes":

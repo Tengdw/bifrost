@@ -53,7 +53,9 @@ const items = [
       valueUsd: "246",
       priceUsd: "123",
       quantitySource: source("observed", targetAt),
-      priceSource: source("carried", previous, {
+      priceSource: source("carried", "2026-11-16T06:11:00Z", {
+        marketAt: previous,
+        fxMarketAt: "2026-11-16T06:11:00Z",
         quoteSource: "合成报价源",
         sourceSession: "post_market",
         equityFallback: "session_no_trades",
@@ -100,6 +102,21 @@ const accounts = [
   enabledFrom: previous,
   disabledAt: null,
 }));
+const overview = (active) => ({
+  batchId,
+  asOf: targetAt,
+  observedAt: targetAt,
+  totalUsd: null,
+  pricedSubtotalUsd: null,
+  allocation: [...new Set(active.flatMap(({ wallets }) => wallets))].map(group),
+  accountRows: active.map(({ id, provider, wallets }) => ({
+    accountId: id,
+    provider,
+    wallets: wallets.map(group),
+  })),
+  assetClassAllocation: [],
+  coverage,
+});
 const browser = await chromium.launch({
   headless: true,
   executablePath:
@@ -123,29 +140,15 @@ try {
       case "/api/v1/accounts":
         return route.fulfill({ json: accounts });
       case "/api/v1/overview":
-        return route.fulfill({
-          json: {
-            batchId,
-            asOf: targetAt,
-            observedAt: targetAt,
-            totalUsd: null,
-            pricedSubtotalUsd: null,
-            allocation: [
-              ...new Set(active.flatMap(({ wallets }) => wallets)),
-            ].map(group),
-            accountRows: active.map(({ id, provider, wallets }) => ({
-              accountId: id,
-              provider,
-              wallets: wallets.map(group),
-            })),
-            assetClassAllocation: [],
-            coverage,
-          },
-        });
+        return route.fulfill({ json: overview(active) });
       case "/api/v1/holdings":
         return route.fulfill({
           json: {
             targetAt,
+            overview: {
+              ...overview(active),
+              pricedSubtotalUsd: active.some(({ id }) => id === b) ? "9" : null,
+            },
             nextCursor: null,
             items: items.filter((item) =>
               active.some(({ id }) => id === item.accountId),
@@ -198,10 +201,14 @@ try {
     await page.getByText(/赚币钱包.*数量快照失败/).waitFor();
     await missing.getByRole("button", { name: "展开 MISSING 持仓" }).click();
     await table
-      .getByText(/123\.00 USD.*合成报价源.*14:15.*盘后.*本时段无成交，沿用前价/)
+      .getByText(/123\.00 USD.*合成报价源.*14:11.*盘后.*本时段无成交，沿用前价/)
       .waitFor();
     await table.getByText("价格证据", { exact: true }).waitFor();
     await table.getByText("行情权限不足", { exact: true }).waitFor();
+    assert.equal(
+      await page.locator('dt:text-is("已估值小计（USD）") + dd').textContent(),
+      "9.00",
+    );
     const fresh = table.getByRole("row").filter({ hasText: "FRESH" });
     await fresh.getByRole("button", { name: "展开 FRESH 持仓" }).click();
     await table.getByText("原批次缺价", { exact: true }).waitFor();

@@ -138,8 +138,11 @@ func TestProviderIntradayHTTP(t *testing.T) {
 			if tt.lines != "" {
 				wantPaths = append(wantPaths, "/quote/intraday")
 			}
+			if tt.quote != "" || tt.offset < 0 {
+				wantPaths = append(wantPaths, "/quote/history-candlesticks")
+			}
 			if tt.quote != "" {
-				wantPaths = append(wantPaths, "/quote/history-candlesticks", "/quote/quotes")
+				wantPaths = append(wantPaths, "/quote/quotes")
 				if tt.source == "" {
 					wantPaths = append(wantPaths, "/quote/trades")
 				}
