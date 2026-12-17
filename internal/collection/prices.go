@@ -17,6 +17,8 @@ type Quote struct {
 	TradingDay    string           `json:"tradingDay,omitempty"`
 	MarketOpen    bool             `json:"marketOpen,omitempty"`
 	VerifiedClose bool             `json:"verifiedClose,omitempty"`
+	ReceivedAt    time.Time        `json:"-"`
+	Basis         *PriceBasis      `json:"-"`
 }
 
 // PriceBook 的输入在批次开始时复制；同批汇率固定，不因后续行情更新而变化。
@@ -28,6 +30,7 @@ type PriceBook struct {
 }
 
 type stableRoute struct {
+	market string
 	quotes map[string]Quote
 	usd    *Quote
 }
@@ -42,15 +45,15 @@ func FreezePrices(direct, usdt map[string]Quote, fx *Quote) *PriceBook {
 // FreezeStablePrices 按基础资产冻结两组现货报价和对应的美元汇率。
 func FreezeStablePrices(usdt, usdc map[string]Quote, usdtUSD, usdcUSD *Quote) *PriceBook {
 	return &PriceBook{
-		usdt: freezeStableRoute(usdt, usdtUSD),
-		usdc: freezeStableRoute(usdc, usdcUSD),
+		usdt: freezeStableRoute("binance_spot", usdt, usdtUSD),
+		usdc: freezeStableRoute("binance_spot", usdc, usdcUSD),
 	}
 }
 
 // WithOKXUSDT 冻结 OKX 专用现货回退，共用本批次的直接 USDT/USD 汇率。
 func (p *PriceBook) WithOKXUSDT(quotes map[string]Quote) *PriceBook {
 	book := *p
-	book.okxUSDT = freezeStableRoute(quotes, p.usdt.usd)
+	book.okxUSDT = freezeStableRoute("okx_spot", quotes, p.usdt.usd)
 	return &book
 }
 
@@ -62,12 +65,12 @@ func (p *PriceBook) ResolveOKX(asset, class string, at time.Time) (Quote, bool) 
 	return p.okxUSDT.resolve(asset, "USDT", at)
 }
 
-func freezeStableRoute(quotes map[string]Quote, usd *Quote) stableRoute {
+func freezeStableRoute(market string, quotes map[string]Quote, usd *Quote) stableRoute {
 	if usd != nil {
 		quote := *usd
 		usd = &quote
 	}
-	return stableRoute{quotes: maps.Clone(quotes), usd: usd}
+	return stableRoute{market: market, quotes: maps.Clone(quotes), usd: usd}
 }
 
 func valid(q Quote, at time.Time) bool {
@@ -75,20 +78,14 @@ func valid(q Quote, at time.Time) bool {
 }
 func (p *PriceBook) Resolve(asset, class string, at time.Time) (Quote, bool) {
 	if asset == "USD" {
-		return Quote{Price: decimal.NewFromInt(1), Source: "USD", Path: "USD", PricedAt: at}, true
+		return (Quote{Price: decimal.NewFromInt(1), Source: "USD", Path: "USD", PricedAt: at, ReceivedAt: at}).WithUSDBasis("usd_cash"), true
 	}
 	if p == nil {
 		return Quote{}, false
 	}
 	if class == "us_equity" {
-		q, ok := p.equities["us_equity:"+asset]
-		if !ok {
-			return Quote{}, false
-		}
-		if q.VerifiedClose && q.TradingDay != "" && !q.PricedAt.After(at) && q.Price.IsPositive() {
-			return q, true
-		}
-		if q.MarketOpen && valid(q, at) {
+		q := p.equities["us_equity:"+asset]
+		if q.ApplicableEquityPrice(at) {
 			return q, true
 		}
 		return Quote{}, false
@@ -103,6 +100,28 @@ func (p *PriceBook) Resolve(asset, class string, at time.Time) (Quote, bool) {
 		return q, true
 	}
 	return p.usdc.resolve(asset, "USDC", at)
+}
+
+func (q Quote) ApplicableEquityPrice(at time.Time) bool {
+	if q.VerifiedClose && q.TradingDay != "" {
+		return q.Price.IsPositive() && q.Source != "" && !q.PricedAt.IsZero() && !q.PricedAt.After(at)
+	}
+	return q.MarketOpen && valid(q, at)
+}
+
+// HasSpotPrice distinguishes a missing USD conversion from a missing market quote.
+func (p *PriceBook) HasSpotPrice(asset string, at time.Time, okxOnly bool) bool {
+	if p == nil {
+		return false
+	}
+	if okxOnly {
+		return valid(p.okxUSDT.quotes[asset], at)
+	}
+	if valid(p.usdt.quotes[asset], at) || valid(p.usdc.quotes[asset], at) {
+		return true
+	}
+	return (asset == "USDT" && valid(p.usdt.quotes["USDC"], at)) ||
+		(asset == "USDC" && valid(p.usdc.quotes["USDT"], at))
 }
 
 func (r stableRoute) resolveStablecoin(asset, other string, fallback stableRoute, at time.Time) (Quote, bool) {
@@ -122,10 +141,12 @@ func (r stableRoute) resolveStablecoin(asset, other string, fallback stableRoute
 		pricedAt = fallback.usd.PricedAt
 	}
 	return Quote{
-		Price:    fallback.usd.Price.Div(cross.Price),
-		Source:   fallback.usd.Source + " ÷ " + cross.Source,
-		Path:     other + "/USD ÷ " + other + "/" + asset,
-		PricedAt: pricedAt,
+		Price:      fallback.usd.Price.Div(cross.Price),
+		Source:     fallback.usd.Source + " ÷ " + cross.Source,
+		Path:       other + "/USD ÷ " + other + "/" + asset,
+		PricedAt:   pricedAt,
+		ReceivedAt: latestTime(cross.ReceivedAt, fallback.usd.ReceivedAt),
+		Basis:      cross.basis(r.market, asset, fallback.fxBasis(other), true),
 	}, true
 }
 
@@ -134,13 +155,15 @@ func (r stableRoute) resolve(asset, stablecoin string, at time.Time) (Quote, boo
 		return Quote{}, false
 	}
 	if asset == stablecoin {
-		return *r.usd, true
+		return r.usd.WithUSDBasis(r.market), true
 	}
 	q, ok := r.quotes[asset]
 	if !ok || !valid(q, at) {
 		return Quote{}, false
 	}
+	q.Basis = q.basis(r.market, stablecoin, r.fxBasis(stablecoin), false)
 	q.Price = q.Price.Mul(r.usd.Price)
+	q.ReceivedAt = latestTime(q.ReceivedAt, r.usd.ReceivedAt)
 	q.Source += " × " + r.usd.Source
 	q.Path = asset + "/" + stablecoin + " × " + stablecoin + "/USD"
 	if r.usd.PricedAt.Before(q.PricedAt) {

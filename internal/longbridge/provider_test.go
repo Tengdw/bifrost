@@ -75,7 +75,7 @@ func TestCloseQuoteSessions(t *testing.T) {
 			if !ok {
 				return
 			}
-			if !q.VerifiedClose || q.MarketOpen || q.BidPrice != nil || q.AskPrice != nil ||
+			if !q.VerifiedClose || q.ReceivedAt.IsZero() || q.MarketOpen || q.BidPrice != nil || q.AskPrice != nil ||
 				!q.Price.Equal(price) || q.TradingDay != tc.closeDay || !q.PricedAt.Equal(parseProviderTime(t, tc.closedAt)) ||
 				q.Source != "longbridge-daily-close" || q.Path != "MU/USD" {
 				t.Fatalf("unexpected quote %+v", q)

@@ -1,0 +1,187 @@
+package priceobservations
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"bifrost/internal/collection"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/shopspring/decimal"
+)
+
+// DB accepts a PostgreSQL pool or the caller's transaction.
+type DB interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type Store struct{ db DB }
+
+func NewStore(db DB) Store { return Store{db: db} }
+
+// Write returns whether this call inserted or promoted a result. Replay of the
+// same origin keeps the first result at the key. A valid original quote takes
+// precedence over a backfill, and recording success preserves failure evidence.
+func (s Store) Write(ctx context.Context, o Observation) (bool, error) {
+	if !o.Key.valid() || o.TargetAt.IsZero() || !o.Origin.valid() ||
+		(o.Origin != Legacy && o.AttemptedAt.Before(o.TargetAt)) {
+		return false, errors.New("invalid price observation identity or time")
+	}
+	if o.Quote == nil {
+		if !o.Reason.valid() {
+			return false, errors.New("price failure requires a controlled reason")
+		}
+		tag, err := s.db.Exec(ctx, `INSERT INTO bifrost.price_observation_failures
+			(instrument,scope,target_at,attempted_at,origin,reason)
+			VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+			o.Instrument, o.Scope, o.TargetAt, optionalTime(o.AttemptedAt), o.Origin, o.Reason)
+		if err != nil {
+			return false, fmt.Errorf("save price observation failure: %w", err)
+		}
+		return tag.RowsAffected() != 0, nil
+	}
+	return s.writeQuote(ctx, o)
+}
+
+func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
+	q := o.Quote
+	b := q.Basis
+	if b == nil && o.Origin == Legacy {
+		// Some old observations only retain a verified USD unit price.
+		b = &collection.PriceBasis{Price: q.Price, PricedAt: q.PricedAt, ReceivedAt: q.ReceivedAt}
+	}
+	if o.Reason != "" || q.Source == "" || (o.Origin != Legacy && q.Path == "") || !o.validBasis(b) {
+		return false, errors.New("invalid price basis")
+	}
+	fx := b.FX
+	var fxRate any
+	if fx == nil {
+		fx = &collection.FXBasis{}
+	} else {
+		fxRate = fx.Rate.String()
+	}
+	tag, err := s.db.Exec(ctx, `INSERT INTO bifrost.price_observations AS saved
+		(instrument,scope,target_at,attempted_at,origin,source,path,market,quote_currency,
+		reference_price,market_at,received_at,fx_currency,fx_rate,fx_source,fx_market,
+		fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close)
+		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),
+		$10::text::numeric,$11,$12,NULLIF($13,''),$14::text::numeric,NULLIF($15,''),NULLIF($16,''),
+		$17,$18,$19,NULLIF($20,''),$21,$22)
+		ON CONFLICT (instrument,scope,target_at) DO UPDATE SET
+		(attempted_at,origin,source,path,market,quote_currency,reference_price,market_at,received_at,
+		fx_currency,fx_rate,fx_source,fx_market,fx_market_at,fx_received_at,inverse,trading_day,market_open,verified_close)
+		= (EXCLUDED.attempted_at,EXCLUDED.origin,EXCLUDED.source,EXCLUDED.path,EXCLUDED.market,
+		EXCLUDED.quote_currency,EXCLUDED.reference_price,EXCLUDED.market_at,EXCLUDED.received_at,
+		EXCLUDED.fx_currency,EXCLUDED.fx_rate,EXCLUDED.fx_source,EXCLUDED.fx_market,
+		EXCLUDED.fx_market_at,EXCLUDED.fx_received_at,EXCLUDED.inverse,EXCLUDED.trading_day,EXCLUDED.market_open,EXCLUDED.verified_close)
+		WHERE saved.origin <> EXCLUDED.origin AND
+		(EXCLUDED.origin = 'live' OR saved.origin = 'backfill')`,
+		o.Instrument, o.Scope, o.TargetAt, optionalTime(o.AttemptedAt), o.Origin, q.Source, q.Path,
+		b.Market, b.Currency, b.Price.String(), b.PricedAt, optionalTime(b.ReceivedAt), fx.Currency, fxRate,
+		fx.Source, fx.Market, optionalTime(fx.PricedAt), optionalTime(fx.ReceivedAt), b.Inverse,
+		q.TradingDay, q.MarketOpen, q.VerifiedClose)
+	if err != nil {
+		return false, fmt.Errorf("save price observation: %w", err)
+	}
+	return tag.RowsAffected() != 0, nil
+}
+
+// LatestQuote returns the latest applicable observation for exactly this scope.
+// Both the market quote and the FX leg must be at or before at. A later receipt
+// time remains visible for historical backfill. A missing row returns nil.
+func (s Store) LatestQuote(ctx context.Context, key Key, at time.Time) (*Observation, error) {
+	return s.latestQuote(ctx, key, at, false)
+}
+
+// LatestQuoteForProvider selects the latest applicable quote the provider can
+// use. When both scopes are available at the same target, use the shared quote.
+func (s Store) LatestQuoteForProvider(ctx context.Context, instrument, provider string, at time.Time) (*Observation, error) {
+	return s.latestQuote(ctx, Key{Instrument: instrument, Scope: Shared}, at, provider == "okx")
+}
+
+func (s Store) latestQuote(ctx context.Context, key Key, at time.Time, includeOKX bool) (*Observation, error) {
+	if !key.valid() || at.IsZero() {
+		return nil, errors.New("invalid price lookup")
+	}
+	o := Observation{Key: key, Quote: &collection.Quote{}}
+	q := o.Quote
+	var basis collection.PriceBasis
+	var fx collection.FXBasis
+	var attempted, received, fxMarketAt, fxReceived pgtype.Timestamptz
+	var reference string
+	var fxRate *string
+	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
+		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
+		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
+		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close
+		FROM bifrost.price_observations WHERE instrument=$1 AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
+		AND target_at <= $3 AND market_at <= $3 AND (fx_market_at IS NULL OR fx_market_at <= $3)
+		ORDER BY target_at DESC, (scope='shared') DESC LIMIT 1`, key.Instrument, key.Scope, at, includeOKX).Scan(
+		&o.Scope, &o.TargetAt, &attempted, &o.Origin, &q.Source, &q.Path, &basis.Market, &basis.Currency,
+		&reference, &basis.PricedAt, &received, &fx.Currency, &fxRate, &fx.Source, &fx.Market,
+		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read price observation: %w", err)
+	}
+	basis.Price, err = decimal.NewFromString(reference)
+	if err != nil {
+		return nil, fmt.Errorf("read market price: %w", err)
+	}
+	o.AttemptedAt, basis.ReceivedAt = attempted.Time, received.Time
+	q.PricedAt, q.ReceivedAt = basis.PricedAt, basis.ReceivedAt
+	if fxRate != nil {
+		fx.Rate, err = decimal.NewFromString(*fxRate)
+		if err != nil {
+			return nil, fmt.Errorf("read price FX rate: %w", err)
+		}
+		fx.PricedAt, fx.ReceivedAt = fxMarketAt.Time, fxReceived.Time
+		basis.FX = &fx
+		if fx.PricedAt.Before(q.PricedAt) {
+			q.PricedAt = fx.PricedAt
+		}
+		if fx.ReceivedAt.After(q.ReceivedAt) {
+			q.ReceivedAt = fx.ReceivedAt
+		}
+	}
+	q.Price = basis.USDPrice()
+	if basis.Currency != "" {
+		q.Basis = &basis
+	}
+	return &o, nil
+}
+
+// LatestFailure reads diagnostic evidence independently of available quotes.
+func (s Store) LatestFailure(ctx context.Context, key Key, at time.Time) (*Observation, error) {
+	if !key.valid() || at.IsZero() {
+		return nil, errors.New("invalid price lookup")
+	}
+	o := Observation{Key: key}
+	var attempted pgtype.Timestamptz
+	err := s.db.QueryRow(ctx, `SELECT target_at,attempted_at,origin,reason
+		FROM bifrost.price_observation_failures
+		WHERE instrument=$1 AND scope=$2 AND target_at <= $3
+		ORDER BY target_at DESC, attempted_at DESC NULLS LAST, origin LIMIT 1`,
+		key.Instrument, key.Scope, at).Scan(&o.TargetAt, &attempted, &o.Origin, &o.Reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read price observation failure: %w", err)
+	}
+	o.AttemptedAt = attempted.Time
+	return &o, nil
+}
+
+func optionalTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
+}
