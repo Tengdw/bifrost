@@ -106,13 +106,13 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	stock := priceobservations.Key{Instrument: "legacy:us_equity:MU", Scope: priceobservations.Shared}
 	quote := collection.Quote{Price: decimal.RequireFromString("103.000000001"), Source: "合成长桥盘后", Path: "MU/USD",
 		PricedAt: oldMarket, ReceivedAt: collected, TradingDay: "2199-11-30", ValidBefore: target.Add(time.Hour), SourceSession: "post_market", EquityFallback: collection.EquityMarketClosed}.WithUSDBasis("us_equity")
-	write(priceobservations.Observation{Key: stock, TargetAt: previous, AttemptedAt: collected, Origin: priceobservations.Live, Quote: &quote})
+	write(priceobservations.Observation{Key: stock, TargetAt: previous, AttemptedAt: collected.Add(-time.Second), Origin: priceobservations.Live, Quote: &quote})
 	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Second), Origin: priceobservations.Live, Reason: priceobservations.SourceFailed})
 	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Hour), Origin: priceobservations.Backfill, Quote: &quote})
 	btc := priceobservations.Key{Instrument: "crypto:BTC", Scope: priceobservations.OKXFallback}
 	spot := collection.Quote{Source: "合成 OKX", Path: "BTC/USDT × USDT/USD", Basis: &collection.PriceBasis{
-		Market: "okx_spot", Currency: "USDT", Price: decimal.RequireFromString("100.000000001"), PricedAt: target, ReceivedAt: target,
-		FX: &collection.FXBasis{Currency: "USDT", Rate: decimal.RequireFromString("1.02"), Source: "fixture", Market: "binance_spot", PricedAt: target, ReceivedAt: target},
+		Market: "okx_spot", Currency: "USDT", Price: decimal.RequireFromString("100.000000001"), PricedAt: target, ReceivedAt: target.Add(time.Second),
+		FX: &collection.FXBasis{Currency: "USDT", Rate: decimal.RequireFromString("1.02"), Source: "fixture", Market: "binance_spot", PricedAt: target, ReceivedAt: target.Add(3 * time.Second)},
 	}}
 	write(priceobservations.Observation{Key: btc, TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Quote: &spot})
 
@@ -158,7 +158,8 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 			t.Fatalf("never successful: %+v", btcShared)
 		}
 		if btcOKX.Scope != "okx_usdt_fallback" || btcOKX.Status != "succeeded" || btcOKX.Price == nil ||
-			btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.Price.EquityFallback != nil || btcOKX.PreviousSuccess != nil {
+			btcOKX.CollectedAt == nil || !btcOKX.CollectedAt.Equal(target.Add(3*time.Second)) ||
+			!btcOKX.Price.CollectedAt.Equal(target.Add(3*time.Second)) || btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.Price.EquityFallback != nil || btcOKX.PreviousSuccess != nil {
 			t.Fatalf("OKX live price: %+v", btcOKX)
 		}
 		if sol.Status != "running" || sol.Price != nil || sol.RetryCount != nil {
@@ -206,7 +207,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 		edgeQuote.EquityFallback = collection.EquityNoTrades
 		edgeQuote.PricedAt, edgeQuote.ReceivedAt = edge.Add(-time.Minute), edge.Add(time.Second)
 		edgeQuote = edgeQuote.WithUSDBasis("us_equity")
-		write(priceobservations.Observation{Key: stock, TargetAt: edge, AttemptedAt: edgeQuote.ReceivedAt, Origin: priceobservations.Live, Quote: &edgeQuote})
+		write(priceobservations.Observation{Key: stock, TargetAt: edge, AttemptedAt: edge, Origin: priceobservations.Live, Quote: &edgeQuote})
 
 		type historyRow struct {
 			detail

@@ -107,6 +107,8 @@ func TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources(t *testing.T
 		TargetAt time.Time
 		Items    []struct {
 			Wallet                          string
+			Coverage                        holdings.Coverage
+			BatchMissingPriceReason         string
 			Quantity, ValueUSD              *string
 			QuantitySnapshot, PriceSnapshot struct{ State, QuoteScope string }
 			Valuation                       struct {
@@ -171,7 +173,7 @@ func TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources(t *testing.T
 	want := map[string]string{"2": "26", "9": "9", "0": "0"}
 	for _, row := range got.Items {
 		if row.Quantity == nil || row.ValueUSD == nil || want[*row.Quantity] != *row.ValueUSD ||
-			row.QuantitySnapshot.State != "succeeded" {
+			row.QuantitySnapshot.State != "succeeded" || row.Coverage.Quality != "complete" || len(row.Coverage.Reasons) != 0 {
 			t.Fatalf("successful strict holding or confirmed zero: %s", w.Body)
 		}
 		priceState := "not_required"
@@ -181,6 +183,9 @@ func TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources(t *testing.T
 		if row.PriceSnapshot.State != priceState {
 			t.Fatalf("wrong current price state: %s", w.Body)
 		}
+		if *row.Quantity == "2" && row.BatchMissingPriceReason != btc.MissingReason() {
+			t.Fatalf("lost frozen batch price evidence: %s", w.Body)
+		}
 	}
 	w = read(path + "&wallet=funding")
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Items) != 1 {
@@ -189,6 +194,29 @@ func TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources(t *testing.T
 	if row := got.Items[0]; row.QuantitySnapshot.State != "failed" || row.PriceSnapshot.State != "succeeded" ||
 		row.Quantity != nil || row.ValueUSD != nil || row.Valuation.ValueUSD != "26" {
 		t.Fatalf("quantity-only failure or strict amount overwritten: %s", w.Body)
+	}
+
+	spotOnly := uuid()
+	exec(`INSERT INTO bifrost.current_batches(id,requested_at,target_at,accounts,expected_scopes)
+		SELECT $2,requested_at + interval '1 second',target_at,accounts,expected_scopes FROM bifrost.current_batches WHERE id=$1`, batch, spotOnly)
+	exec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state) VALUES($1,$2,'spot','running')`, spotOnly, account)
+	if err := svc.saveResult(ctx, Task{Batch: spotOnly, Account: account, Wallet: "spot"}, "succeeded", "",
+		collection.Result{ObservedAt: target, Complete: true, Items: []holdings.Item{btc, cash, zero}}); err != nil {
+		t.Fatal(err)
+	}
+	record("spot", spotOnly, target, quantity.Complete, fact,
+		quantity.Holding{Identity: quantity.Identity{Key: "USD", Asset: "USD"}, Class: "other", Quantity: cash.Quantity},
+		quantity.Holding{Identity: quantity.Identity{Key: "ZERO", Asset: "ZERO"}, Class: "other", Quantity: zero.Quantity})
+	w = read(strings.Replace(path, batch, spotOnly, 1) + "&wallet=funding")
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Items) != 1 ||
+		len(got.QuantitySnapshots) != 1 || got.QuantitySnapshots[0].State != "not_collected" {
+		t.Fatalf("spot-only refresh lost carried funding: %s", w.Body)
+	}
+	row := got.Items[0]
+	if row.Wallet != "funding" || row.Quantity != nil || row.ValueUSD != nil || row.QuantitySnapshot.State != "not_collected" ||
+		row.Valuation.ValueUSD != "26" || !row.Valuation.PriceSource.TargetAt.Equal(target) ||
+		row.Valuation.QuantitySource.State != "carried" || !row.Valuation.QuantitySource.SourceAt.Equal(old) {
+		t.Fatalf("wrong carried evidence for unrequested wallet: %s", w.Body)
 	}
 }
 
@@ -344,5 +372,78 @@ func TestHoldingSnapshotRetainsFrozenActualAfterQuoteExpires(t *testing.T) {
 	row := result.Items[0]
 	if row.ValueUSD == nil || *row.ValueUSD != "200" || row.PriceSnapshot.State != "succeeded" || row.Price.PriceUSD != "100" {
 		t.Fatalf("later lookup changed frozen actual: %s", w.Body)
+	}
+	for _, reason := range []string{"price_source_permission_denied", "equity_session_unverified", "equity_session_no_trades"} {
+		t.Run(reason, func(t *testing.T) {
+			exec(`UPDATE bifrost.collection_price_tasks SET state='failed',reason=$3 WHERE target_at=$1 AND instrument=$2`, target, key.Instrument, reason)
+			history := historyRequest(t, svc, "/api/v1/sync/price-history?scope=shared&instrument="+key.Instrument)
+			if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), `"reason":"`+reason+`"`) {
+				t.Fatalf("price history lost classified failure: %d %s", history.Code, history.Body)
+			}
+			w := historyRequest(t, svc, "/api/v1/holdings?snapshotStatus=true&batchId="+batch+"&accountIds="+account)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"priceSnapshot":{"state":"failed","quoteScope":"shared","reason":"`+reason+`"}`) {
+				t.Fatalf("holding lost classified failure: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestHoldingSnapshotRetainsCryptoActualAfterManualRefreshCrossesRound(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	ctx := t.Context()
+	target := time.Date(2026, 5, 5, 6, 45, 0, 0, time.UTC)
+	requested := target.Add(14*time.Minute + 50*time.Second)
+	observed := target.Add(15*time.Minute + 10*time.Second)
+	svc.now = func() time.Time { return observed.Add(time.Minute) }
+	account := historyAccount(t, pool, target.Add(-time.Hour))
+	batch := uuid()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO bifrost.current_batches(id,requested_at,target_at,accounts,expected_scopes)
+		VALUES($1,$2,$3,jsonb_build_array($4::text),jsonb_build_object($4::text,'{"provider":"binance","scopes":["spot"]}'::jsonb))`,
+		batch, requested, target, account)
+	exec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state) VALUES($1,$2,'spot','running')`, batch, account)
+
+	asset := "P04-LATE-" + account
+	q := (collection.Quote{Price: decimal.NewFromInt(13), Source: "synthetic spot", Path: asset + "/USD",
+		PricedAt: requested, ReceivedAt: requested}).WithUSDBasis("synthetic")
+	item := holdings.Item{Key: asset, Asset: asset, Class: "other", Quantity: decimal.NewFromInt(2), Price: &q.Price}
+	key := priceobservations.Key{Instrument: "crypto:" + asset, Scope: priceobservations.Shared}
+	if _, err := priceobservations.NewStore(pool).Write(ctx, priceobservations.Observation{
+		Key: key, TargetAt: target, AttemptedAt: requested, Origin: priceobservations.Live, Quote: &q,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO bifrost.collection_price_tasks(target_at,instrument,started_at,finished_at,state)
+		VALUES($1,$2,$3,$3,'succeeded')`, target, key.Instrument, requested)
+	if err := quantity.NewStore(pool).Record(ctx, quantity.Scope{AccountID: account, Provider: "binance", Wallet: "spot"}, quantity.Observation{
+		Attempt:  quantity.Attempt{ID: batch, TargetAt: target, ObservedAt: &observed, FinishedAt: &observed, State: quantity.Complete},
+		Holdings: []quantity.Holding{{Identity: quantity.Identity{Key: asset, Asset: asset}, Quantity: item.Quantity, Class: item.Class}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.saveResult(ctx, Task{Batch: batch, Account: account, Wallet: "spot"}, "succeeded", "",
+		collection.Result{ObservedAt: observed, Complete: true, Items: []holdings.Item{item}, Quotes: map[string]collection.Quote{asset: q}}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := historyRequest(t, svc, "/api/v1/holdings?snapshotStatus=true&batchId="+batch+"&accountIds="+account)
+	var got struct {
+		Items []struct {
+			Quantity, ValueUSD string
+			ObservedAt         time.Time
+			Coverage           holdings.Coverage
+		}
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Items) != 1 {
+		t.Fatalf("read cross-round holding: %d %s", w.Code, w.Body)
+	}
+	row := got.Items[0]
+	if row.Quantity != "2" || row.ValueUSD != "26" || !row.ObservedAt.Equal(observed) || row.Coverage.Quality != "complete" {
+		t.Fatalf("cross-round refresh lost frozen actual: %s", w.Body)
 	}
 }

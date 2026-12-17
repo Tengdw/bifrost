@@ -451,6 +451,9 @@ func (s *Service) resolvePrice(ctx context.Context, round *priceRound, key price
 	if err == nil {
 		for _, obs := range result {
 			if obs.Scope == key.scope {
+				if obs.Quote == nil {
+					obs.AttemptedAt = time.Now().UTC()
+				}
 				return obs, progress
 			}
 		}

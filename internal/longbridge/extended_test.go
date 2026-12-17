@@ -19,6 +19,8 @@ func TestExtendedQuoteUsesTargetForActivationAndTradeCutoff(t *testing.T) {
 			body = `{"trade_day":["20260707","20260708","20260709"]}`
 		case "/quote/static-info":
 			body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+		case "/quote/trades":
+			body = `{"symbol":"MU.US","trades":[]}`
 		case "/quote/history-candlesticks":
 			day := parseClientTime(t, "2026-07-07T04:00:00Z")
 			body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"100"}]}`, day.Unix())
@@ -200,5 +202,59 @@ func TestHistoricalQuoteKeepsPreActivationCloseOnly(t *testing.T) {
 	}
 	if q, ok, err := p.HistoricalQuote(t.Context(), "MU", target); err != nil || ok {
 		t.Fatalf("historical extended target has no eligible trade: %+v, ok = %v, err = %v", q, ok, err)
+	}
+}
+
+func TestFutureExtendedQuoteUsesLatestEligibleTick(t *testing.T) {
+	target := parseClientTime(t, "2026-07-08T08:15:00Z")
+	latest := target.Add(time.Second)
+	eligible := target.Add(-time.Second)
+	for _, tc := range []struct {
+		name, symbol string
+		session      int
+		wantPrice    bool
+	}{
+		{"matching earlier trade", "MU.US", 1, true},
+		{"wrong session", "MU.US", 2, false},
+		{"wrong symbol", "OTHER.US", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+				var body string
+				switch req.URL.Path {
+				case "/quote/markets/trading-days":
+					body = `{"trade_day":["20260707","20260708","20260709"]}`
+				case "/quote/static-info":
+					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+				case "/quote/quotes":
+					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"pre_market_quote":{"last_done":"104","timestamp":"%d","volume":"7"}}]}`, latest.Unix())
+				case "/quote/trades":
+					older := ""
+					if tc.session == 1 {
+						older = fmt.Sprintf(`,{"price":"101","timestamp":"%d","volume":"1","trade_session":1}`, eligible.Add(-time.Second).Unix())
+					}
+					body = fmt.Sprintf(`{"symbol":%q,"trades":[{"price":"104","timestamp":"%d","volume":"1","trade_session":1}%s,{"price":"103","timestamp":"%d","volume":"1","trade_session":%d}]}`, tc.symbol, latest.Unix(), older, eligible.Unix(), tc.session)
+				default:
+					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+				}
+				return http.StatusOK, `{"code":0,"data":` + body + `}`
+			})
+			result, err := priceobservations.ResolveLive(t.Context(), nil, NewProviderWithExtendedTrades(client, target), priceobservations.Request{
+				Asset: "MU", Instrument: "synthetic:MU", Provider: "binance", Class: "us_equity", TargetAt: target, AsOf: latest,
+			})
+			if err != nil || len(result) != 1 {
+				t.Fatalf("resolve = %+v, %v", result, err)
+			}
+			q := result[0].Quote
+			if !tc.wantPrice {
+				if q != nil || result[0].Reason != priceobservations.EquitySessionUnverified {
+					t.Fatalf("unverified trade accepted: %+v", result[0])
+				}
+				return
+			}
+			if q == nil || q.Price.String() != "103" || q.SourceSession != "pre_market" || !q.PricedAt.Equal(eligible) {
+				t.Fatalf("incorrect trade at target: %+v", q)
+			}
+		})
 	}
 }

@@ -665,6 +665,12 @@ function HoldingsDetails({
                       : diagnosticText(row.coverage.reasons) || "—"}
                   </dd>
                 </div>
+                {row.batchMissingPriceReason && (
+                  <div>
+                    <dt>原批次缺价</dt>
+                    <dd>{diagnosticText([row.batchMissingPriceReason])}</dd>
+                  </div>
+                )}
                 {row.priceSnapshot?.quoteScope && (
                   <div>
                     <dt>本轮报价口径</dt>

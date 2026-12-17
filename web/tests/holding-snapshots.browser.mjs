@@ -47,17 +47,23 @@ const row = (
   valuation,
 });
 const items = [
-  row(a, "funding", "MISSING", "2", null, "succeeded", "failed", {
-    quantity: "2",
-    valueUsd: "246",
-    priceUsd: "123",
-    quantitySource: source("observed", targetAt),
-    priceSource: source("carried", previous, {
-      quoteSource: "合成报价源",
-      sourceSession: "post_market",
-      equityFallback: "session_no_trades",
+  {
+    ...row(a, "funding", "MISSING", "2", null, "succeeded", "failed", {
+      quantity: "2",
+      valueUsd: "246",
+      priceUsd: "123",
+      quantitySource: source("observed", targetAt),
+      priceSource: source("carried", previous, {
+        quoteSource: "合成报价源",
+        sourceSession: "post_market",
+        equityFallback: "session_no_trades",
+      }),
     }),
-  }),
+    priceSnapshot: snapshot("failed", {
+      quoteScope: "shared",
+      reason: "price_source_permission_denied",
+    }),
+  },
   row(a, "spot", "BOTH", null, null, "failed", "failed", {
     quantity: "7",
     valueUsd: null,
@@ -66,7 +72,11 @@ const items = [
     priceSource: source("unknown", null),
   }),
   row(b, "spot", "ZERO", "0", "0", "succeeded", "not_required"),
-  row(b, "spot", "FRESH", "3", "9", "succeeded", "succeeded"),
+  {
+    ...row(b, "spot", "FRESH", "3", "9", "succeeded", "succeeded"),
+    batchMissingPriceReason: "FRESH 3 单位缺价",
+    coverage: { quality: "complete", reasons: [] },
+  },
 ];
 const accounts = [
   { id: a, alias: "合成甲", wallets: ["spot", "funding", "earn"] },
@@ -178,6 +188,11 @@ try {
       .getByText(/123\.00 USD.*合成报价源.*14:15.*盘后.*本时段无成交，沿用前价/)
       .waitFor();
     await table.getByText("价格证据", { exact: true }).waitFor();
+    await table.getByText("行情权限不足", { exact: true }).waitFor();
+    const fresh = table.getByRole("row").filter({ hasText: "FRESH" });
+    await fresh.getByRole("button", { name: "展开 FRESH 持仓" }).click();
+    await table.getByText("原批次缺价", { exact: true }).waitFor();
+    await table.getByText("FRESH 3 单位缺价", { exact: true }).waitFor();
     async function visibility(action) {
       await page.goto(origin + "/");
       await page.getByRole("button", { name: action + "金额和数量" }).click();
@@ -186,6 +201,12 @@ try {
     await visibility("隐藏");
     await missing.getByRole("button", { name: "展开 MISSING 持仓" }).click();
     await table.getByText(/123\.00 USD.*合成报价源/).waitFor();
+    await fresh.getByRole("button", { name: "展开 FRESH 持仓" }).click();
+    await table.getByText(/FRESH.*缺价/).waitFor();
+    assert.equal(
+      await table.getByText("FRESH 3 单位缺价", { exact: true }).count(),
+      0,
+    );
     assert.match(await table.innerText(), /\*\*\*\*/);
     assert.doesNotMatch(await table.innerText(), /246\.00/);
     await visibility("显示");

@@ -46,6 +46,7 @@ try {
     }
     console.log(width + "px · 7 screens");
   }
+  await page.clock.install();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(entry + "#/holdings");
@@ -59,6 +60,26 @@ try {
     await quantity.getByText("成功 4", { exact: true }).waitFor();
     assert.equal(await prices.locator("time").getAttribute("datetime"), priceTime);
     await prices.getByText("OKX 回退 1 项", { exact: true }).waitFor();
+    const oldQuantityTime = await quantity.locator("time").getAttribute("datetime");
+    await button("立即采集").click();
+    await quantity.getByText("进行中 4", { exact: true }).waitFor();
+    assert.equal(await quantity.getByText("成功 4", { exact: true }).count(), 0);
+    const newQuantityTime = await quantity.locator("time").getAttribute("datetime");
+    assert.notEqual(newQuantityTime, oldQuantityTime);
+    await page.clock.fastForward(400);
+    await quantity.getByText("成功 4", { exact: true }).waitFor();
+    assert.equal(await quantity.getByText("进行中 4", { exact: true }).count(), 0);
+    assert.equal(await quantity.locator("time").getAttribute("datetime"), newQuantityTime);
+    assert.equal(await prices.locator("time").getAttribute("datetime"), priceTime);
+    await button("采集失败").click();
+    await quantity.getByText("读取失败", { exact: true }).waitFor();
+    await button("立即采集").click();
+    await quantity.getByText("进行中 4", { exact: true }).waitFor();
+    await page.clock.fastForward(400);
+    await quantity.getByText("失败 4", { exact: true }).waitFor();
+    assert.equal(await quantity.getByText("进行中 4", { exact: true }).count(), 0);
+    assert.equal(await quantity.getByText("成功 4", { exact: true }).count(), 0);
+    await button("完整").click();
     await selected.selectOption("all");
     await page.getByText("任务运行诊断", { exact: true }).click();
     const scenario = page.getByLabel("诊断示例状态");

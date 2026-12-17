@@ -65,7 +65,7 @@ func clockHour(day time.Time, hour int) time.Time {
 type extendedMarketData interface {
 	Currency(context.Context, string) (string, error)
 	extendedQuotes(context.Context, string) (*quote.SecurityQuote, error)
-	latestTradeAt(context.Context, string) (time.Time, error)
+	recentTrades(context.Context, string, int) ([]sessionTick, error)
 }
 
 func (p *Provider) extendedQuote(ctx context.Context, symbol string, day sessions, window sessionWindow, at time.Time) (collection.Quote, bool, error) {
@@ -77,19 +77,36 @@ func (p *Provider) extendedQuote(ctx context.Context, symbol string, day session
 	if err == nil {
 		return extendedTradeQuote(symbol, point, window, window.end), true, nil
 	}
+	client := p.client.(extendedMarketData) // sessionQuotes 已验证来源支持扩展时段。
+	if errors.Is(err, errFutureExtendedTrade) {
+		const maxRecentTrades = 1000
+		trades, err := client.recentTrades(ctx, symbol+".US", maxRecentTrades)
+		if err != nil {
+			return collection.Quote{}, false, err
+		}
+		var latest pricePoint
+		for _, tick := range trades {
+			if tick.matches(window) && !tick.at.Add(time.Second).After(at) && tick.at.After(latest.at) {
+				latest = tick.pricePoint
+			}
+		}
+		if latest.at.IsZero() {
+			return collection.Quote{}, false, collection.ErrEquitySessionUnverified
+		}
+		return extendedTradeQuote(symbol, latest, window, window.end), true, nil
+	}
 	if !errors.Is(err, errEmptyExtendedQuote) {
 		return collection.Quote{}, false, err
 	}
 	// 报价零值可能只是占位。仅在该标的的最新逐笔成交早于本时段时确认无成交。
-	client := p.client.(extendedMarketData) // sessionQuotes 已验证此来源支持扩展时段。
-	latest, err := client.latestTradeAt(ctx, symbol+".US")
+	trades, err := client.recentTrades(ctx, symbol+".US", 1)
 	if err != nil {
 		return collection.Quote{}, false, err
 	}
-	if latest.IsZero() || !latest.Before(window.start) {
+	if len(trades) != 1 || !trades[0].at.Before(window.start) {
 		return collection.Quote{}, false, collection.ErrEquitySessionUnverified
 	}
-	q, ok, err := p.priorSessionQuote(ctx, symbol, day, day.lastClose(at), at, prices)
+	q, ok, err := p.priorSessionQuote(ctx, symbol, day, day.lastClose(at), at, prices, &trades[0])
 	if err == nil && !ok {
 		err = collection.ErrEquitySessionNoTrades
 	}
@@ -125,12 +142,12 @@ func (p *Provider) closedMarketQuote(ctx context.Context, symbol string, day ses
 	if err != nil {
 		return collection.Quote{}, false, err
 	}
-	q, ok, err := p.priorSessionQuote(ctx, symbol, day, closedAt, at, prices)
+	q, ok, err := p.priorSessionQuote(ctx, symbol, day, closedAt, at, prices, nil)
 	q.EquityFallback = collection.EquityMarketClosed
 	return q, ok, err
 }
 
-func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day sessions, closedAt, at time.Time, prices *quote.SecurityQuote) (collection.Quote, bool, error) {
+func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day sessions, closedAt, at time.Time, prices *quote.SecurityQuote, tick *sessionTick) (collection.Quote, bool, error) {
 	if closedAt.IsZero() {
 		return collection.Quote{}, false, nil
 	}
@@ -144,14 +161,14 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 		prevDay := nextDay.AddDate(0, 0, -1)
 		overnight := sessionWindow{collection.EquityOvernight, clockHour(prevDay, 20), clockHour(nextDay, 4), nextDay}
 		if overnightStartDay(prevDay) && overnight.start.After(closedAt) && !at.Before(overnight.end) {
-			if point, err := sessionTrade(prices, overnight, at); err == nil {
+			if point, ok := priorSessionTrade(prices, overnight, at, tick); ok {
 				return extendedTradeQuote(symbol, point, overnight, validBefore), true, nil
 			}
 		}
 	}
 	post := postMarketWindow(closedAt)
 	if !at.Before(post.end) {
-		if point, err := sessionTrade(prices, post, at); err == nil {
+		if point, ok := priorSessionTrade(prices, post, at, tick); ok {
 			return extendedTradeQuote(symbol, point, post, validBefore), true, nil
 		}
 	}
@@ -160,6 +177,14 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 		q.ValidBefore, q.SourceSession = validBefore, collection.EquityRegular
 	}
 	return q, ok, err
+}
+
+func priorSessionTrade(prices *quote.SecurityQuote, window sessionWindow, at time.Time, tick *sessionTick) (pricePoint, bool) {
+	point, err := sessionTrade(prices, window, at)
+	if tick != nil && tick.matches(window) && !tick.at.Add(time.Second).After(at) && (err != nil || tick.at.After(point.at)) {
+		return tick.pricePoint, true
+	}
+	return point, err == nil
 }
 
 func extendedTradeQuote(symbol string, point pricePoint, window sessionWindow, validBefore time.Time) collection.Quote {
@@ -193,7 +218,10 @@ func (c *Client) extendedQuotes(ctx context.Context, symbol string) (*quote.Secu
 	return quotes[0], nil
 }
 
-var errEmptyExtendedQuote = errors.New("Longbridge extended session empty quote")
+var (
+	errEmptyExtendedQuote  = errors.New("Longbridge extended session empty quote")
+	errFutureExtendedTrade = errors.New("Longbridge extended trade after target")
+)
 
 func sessionTrade(q *quote.SecurityQuote, window sessionWindow, at time.Time) (pricePoint, error) {
 	point := map[collection.EquitySession]*quote.PrePostQuote{
@@ -211,42 +239,63 @@ func sessionTrade(q *quote.SecurityQuote, window sessionWindow, at time.Time) (p
 		return pricePoint{}, fmt.Errorf("%w: invalid trade evidence", collection.ErrEquitySessionUnverified)
 	}
 	tradedAt := time.Unix(point.Timestamp, 0).UTC()
-	if tradedAt.Before(window.start) || !tradedAt.Before(window.end) || tradedAt.Add(time.Second).After(at) {
+	if tradedAt.Before(window.start) || !tradedAt.Before(window.end) {
 		return pricePoint{}, fmt.Errorf("%w: trade outside eligible time window", collection.ErrEquitySessionUnverified)
+	}
+	if tradedAt.Add(time.Second).After(at) {
+		return pricePoint{}, errFutureExtendedTrade
 	}
 	return pricePoint{price: *point.LastDone, at: tradedAt}, nil
 }
 
-// latestTradeAt checks the symbol in the raw response. The SDK returns the
-// trades alone and discards the response symbol.
-func (c *Client) latestTradeAt(ctx context.Context, symbol string) (time.Time, error) {
+type sessionTick struct {
+	pricePoint
+	session quotev1.TradeSession
+}
+
+func (t sessionTick) matches(window sessionWindow) bool {
+	session := map[collection.EquitySession]quotev1.TradeSession{
+		collection.EquityPreMarket:  quotev1.TradeSession_PRE_TRADE,
+		collection.EquityPostMarket: quotev1.TradeSession_POST_TRADE,
+		collection.EquityOvernight:  quotev1.TradeSession_OVERNIGHT_TRADE,
+	}[window.session]
+	return t.session == session && !t.at.Before(window.start) && t.at.Before(window.end)
+}
+
+// recentTrades checks the symbol in the raw response because the SDK only returns the trades.
+func (c *Client) recentTrades(ctx context.Context, symbol string, count int) ([]sessionTick, error) {
 	api, err := c.quoteContext(ctx)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	const path = "/quote/trades"
-	request := map[string]any{"symbol": symbol, "count": 1}
+	request := map[string]any{"symbol": symbol, "count": count}
 	var result struct {
 		Symbol string
 		Trades []struct {
 			Timestamp, Volume, Price json.Number
+			Session                  *quotev1.TradeSession `json:"trade_session"`
 		}
 	}
 	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, api.http.Post(ctx, path, request, &result)
 	})
 	if err != nil {
-		return time.Time{}, fmt.Errorf("longbridge latest trade: %w", safeQuoteError(err))
+		return nil, fmt.Errorf("longbridge recent trades: %w", safeQuoteError(err))
 	}
-	if result.Symbol != symbol || len(result.Trades) != 1 {
-		return time.Time{}, fmt.Errorf("%w: missing or mismatched latest trade", collection.ErrEquitySessionUnverified)
+	if result.Symbol != symbol || len(result.Trades) > count {
+		return nil, fmt.Errorf("%w: mismatched trades response", collection.ErrEquitySessionUnverified)
 	}
-	trade := result.Trades[0]
-	timestamp, timestampErr := trade.Timestamp.Int64()
-	volume, volumeErr := trade.Volume.Int64()
-	price, priceErr := decimal.NewFromString(trade.Price.String())
-	if timestampErr != nil || timestamp <= 0 || volumeErr != nil || volume <= 0 || priceErr != nil || !price.IsPositive() {
-		return time.Time{}, fmt.Errorf("%w: invalid latest trade", collection.ErrEquitySessionUnverified)
+	trades := make([]sessionTick, 0, len(result.Trades))
+	for _, trade := range result.Trades {
+		timestamp, timestampErr := trade.Timestamp.Int64()
+		volume, volumeErr := trade.Volume.Int64()
+		price, priceErr := decimal.NewFromString(trade.Price.String())
+		if timestampErr != nil || timestamp <= 0 || volumeErr != nil || volume <= 0 || priceErr != nil || !price.IsPositive() ||
+			trade.Session == nil || *trade.Session < quotev1.TradeSession_NORMAL_TRADE || *trade.Session > quotev1.TradeSession_OVERNIGHT_TRADE {
+			return nil, fmt.Errorf("%w: invalid trade evidence", collection.ErrEquitySessionUnverified)
+		}
+		trades = append(trades, sessionTick{pricePoint{price: price, at: time.Unix(timestamp, 0).UTC()}, *trade.Session})
 	}
-	return time.Unix(timestamp, 0).UTC(), nil
+	return trades, nil
 }

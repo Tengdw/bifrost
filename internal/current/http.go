@@ -320,17 +320,8 @@ func (s *Service) Handler() http.Handler {
 				if class != "" && class != item.Class {
 					continue
 				}
-				quality := "complete"
-				reasons := []string{}
-				if item.Value() == nil && item.ValuationBlockedReason == "" {
-					quality = "unpriced"
-					reasons = append(reasons, item.MissingReason())
-				}
-				if !run.Result.Complete {
-					quality = "partial"
-					reasons = append(reasons, run.Result.Reasons...)
-				}
-				row := map[string]any{"accountId": run.Account, "wallet": run.Wallet, "itemKey": item.Key, "asset": item.Asset, "assetClass": item.Class, "underlyingSymbol": item.Symbol, "quantity": item.Quantity, "valueUsd": item.Value(), "observedAt": run.Result.ObservedAt, "components": map[string]string{}, "coverage": holdings.Coverage{Quality: quality, Reasons: reasons, AsOf: run.Result.ObservedAt, Accounts: []string{run.Account}}}
+				batchValue := item.Value()
+				row := map[string]any{"accountId": run.Account, "wallet": run.Wallet, "itemKey": item.Key, "asset": item.Asset, "assetClass": item.Class, "underlyingSymbol": item.Symbol, "quantity": item.Quantity, "observedAt": run.Result.ObservedAt, "components": map[string]string{}}
 				row["provider"] = provider
 				addAssetMetadata(row, item)
 				row["mode"] = run.Result.Mode
@@ -350,14 +341,39 @@ func (s *Service) Handler() http.Handler {
 					}
 					row["price"] = price
 				}
+				value := batchValue
 				if snapshots != nil {
 					h := valued[[2]string{item.Key, item.InstrumentKey(provider)}]
-					snapshots.apply(row, run, provider, item, true, h)
+					value = snapshots.apply(row, run, provider, item, true, h)
 				}
+				quality := "complete"
+				reasons := []string{}
+				if item.ValuationBlockedReason == "" {
+					if value == nil {
+						quality = "unpriced"
+						reasons = append(reasons, item.MissingReason())
+					} else if batchValue == nil {
+						row["batchMissingPriceReason"] = item.MissingReason()
+					}
+				}
+				if !run.Result.Complete {
+					quality = "partial"
+					reasons = append(reasons, run.Result.Reasons...)
+				}
+				row["valueUsd"] = value
+				row["coverage"] = holdings.Coverage{Quality: quality, Reasons: reasons, AsOf: run.Result.ObservedAt, Accounts: []string{run.Account}}
 				rows = append(rows, row)
 			}
 			if snapshots != nil && snapshots.target != nil && snapshots.quantity[[2]string{run.Account, run.Wallet}].State != "succeeded" {
 				rows = append(rows, snapshots.carriedRows(run, provider, class, actual)...)
+			}
+		}
+		if snapshots != nil && snapshots.target != nil && path == "/api/v1/holdings" {
+			for _, status := range snapshots.wallets {
+				if status.State == "not_collected" {
+					run := Run{BatchID: b.ID, Account: status.AccountID, Wallet: status.Wallet}
+					rows = append(rows, snapshots.carriedRows(run, b.accountMetadata(run.Account).Provider, class, nil)...)
+				}
 			}
 		}
 		if start < 0 || start > len(rows) {

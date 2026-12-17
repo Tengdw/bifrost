@@ -52,12 +52,13 @@ func TestEmptyExtendedSessionUsesVerifiedPreviousTrade(t *testing.T) {
 	fridayTrade := parseClientTime(t, "2026-11-27T21:58:00Z")
 	for _, tt := range []struct {
 		name, target, overnightTrade, price, source string
-		postAvailable, closeAvailable               bool
+		postAvailable, closeAvailable, postTrade    bool
 	}{
-		{"Sunday overnight before its first trade", "2026-11-30T02:00:00Z", "", "103", "longbridge-post-market-quote", true, true},
-		{"new overnight trade", "2026-11-30T02:15:00Z", "2026-11-30T02:07:00Z", "104", "longbridge-overnight-quote", true, true},
-		{"no verified prior extension", "2026-11-30T02:00:00Z", "", "100", "longbridge-daily-close", false, true},
-		{"no verified price", "2026-11-30T02:00:00Z", "", "", "", false, false},
+		{"Sunday overnight before its first trade", "2026-11-30T02:00:00Z", "", "103", "longbridge-post-market-quote", true, true, true},
+		{"new overnight trade", "2026-11-30T02:15:00Z", "2026-11-30T02:07:00Z", "104", "longbridge-overnight-quote", true, true, true},
+		{"previous trade available only from ticks", "2026-11-30T02:00:00Z", "", "103", "longbridge-post-market-quote", false, true, true},
+		{"no verified prior extension", "2026-11-30T02:00:00Z", "", "100", "longbridge-daily-close", false, true, false},
+		{"no verified price", "2026-11-30T02:00:00Z", "", "", "", false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			target := parseClientTime(t, tt.target)
@@ -80,7 +81,7 @@ func TestEmptyExtendedSessionUsesVerifiedPreviousTrade(t *testing.T) {
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"over_night_quote":%s,"post_market_quote":%s}]}`, overnight, post)
 				case "/quote/trades":
 					at, price, session := fridayTrade, "103", 2
-					if !tt.postAvailable {
+					if !tt.postTrade {
 						at, price, session = parseClientTime(t, "2026-11-27T17:59:00Z"), "100", 0
 					}
 					body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":%q,"timestamp":"%d","volume":"1","trade_session":%d}]}`, price, at.Unix(), session)
