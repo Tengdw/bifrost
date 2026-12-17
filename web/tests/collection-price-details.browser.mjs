@@ -21,6 +21,7 @@ const quote = {
   priceUsd: "103.000000001",
   source: "合成长桥",
   sourceSession: "post_market",
+  equityFallback: "market_closed",
   marketAt: "2026-11-16T06:10:00Z",
   collectedAt: olderTarget,
 };
@@ -108,7 +109,11 @@ try {
           instrument,
           targetAt: "2026-11-15T06:45:00Z",
           status: "succeeded",
-          price: { ...quote, marketAt: "2026-11-15T06:40:00Z" },
+          price: {
+            ...quote,
+            marketAt: "2026-11-15T06:40:00Z",
+            equityFallback: "session_no_trades",
+          },
           collectedAt: "2026-11-15T06:46:00Z",
         },
       ];
@@ -135,7 +140,12 @@ try {
               ...detail,
               instrument: "crypto:BTC",
               status: "succeeded",
-              price: { ...quote, priceUsd: "0.123456789", sourceSession: null },
+              price: {
+                ...quote,
+                priceUsd: "0.123456789",
+                sourceSession: null,
+                equityFallback: null,
+              },
               collectedAt: targetAt,
             },
             {
@@ -198,6 +208,7 @@ try {
     await mu.getByText("103.000000001", { exact: true }).waitFor();
     await mu.getByText("盘后", { exact: true }).waitFor();
     await mu.getByText("最近成功（参考）", { exact: true }).waitFor();
+    await mu.getByText("休市沿用", { exact: true }).waitFor({ timeout: 5000 });
     assert.equal(await mu.getByText("—", { exact: true }).count(), 4);
     await mu.getByText("已重试 2 次").waitFor();
     const filter = panel.getByRole("checkbox", { name: "仅显示异常" });
@@ -291,6 +302,11 @@ try {
     .waitFor({ timeout: 5000 });
   await records.nth(1).getByText("103.000000001", { exact: true }).waitFor();
   await records.nth(2).getByText("103.000000001", { exact: true }).waitFor();
+  await records.nth(1).getByText("休市沿用", { exact: true }).waitFor();
+  await records
+    .nth(2)
+    .getByText("本时段无成交，沿用前价", { exact: true })
+    .waitFor();
   assert.deepEqual(
     await records
       .nth(1)
@@ -348,6 +364,7 @@ try {
   const previewMu = previewPanel.getByRole("article", {
     name: "MU · 共享行情",
   });
+  await previewMu.getByText("休市沿用", { exact: true }).waitFor();
   for (const width of [1440, 390]) {
     await preview.setViewportSize({ width, height: 900 });
     const button = previewMu.getByRole("button", {

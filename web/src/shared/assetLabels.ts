@@ -1,3 +1,15 @@
+export const equitySessionLabels = {
+  regular: "常规盘",
+  pre_market: "盘前",
+  post_market: "盘后",
+  overnight: "夜盘",
+};
+
+export const equityFallbackLabels = {
+  market_closed: "休市沿用",
+  session_no_trades: "本时段无成交，沿用前价",
+};
+
 const assetClassLabels: Readonly<Record<string, string>> = {
   us_equity: "美股",
   equity: "股票",

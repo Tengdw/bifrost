@@ -52,7 +52,11 @@ const items = [
     valueUsd: "246",
     priceUsd: "123",
     quantitySource: source("observed", targetAt),
-    priceSource: source("carried", previous, { quoteSource: "合成报价源" }),
+    priceSource: source("carried", previous, {
+      quoteSource: "合成报价源",
+      sourceSession: "post_market",
+      equityFallback: "session_no_trades",
+    }),
   }),
   row(a, "spot", "BOTH", null, null, "failed", "failed", {
     quantity: "7",
@@ -170,7 +174,9 @@ try {
     );
     await page.getByText(/赚币钱包.*数量快照失败/).waitFor();
     await missing.getByRole("button", { name: "展开 MISSING 持仓" }).click();
-    await table.getByText(/123\.00 USD.*合成报价源.*14:15/).waitFor();
+    await table
+      .getByText(/123\.00 USD.*合成报价源.*14:15.*盘后.*本时段无成交，沿用前价/)
+      .waitFor();
     await table.getByText("价格证据", { exact: true }).waitFor();
     async function visibility(action) {
       await page.goto(origin + "/");
@@ -214,6 +220,7 @@ try {
     await table.getByRole("columnheader", { name: "价格快照" }).waitFor();
     await table.getByRole("button", { name: "展开 MU 持仓" }).click();
     await table.getByText("观察时间", { exact: true }).waitFor();
+    await table.getByText(/103 USD.*示例长桥.*盘后.*休市沿用/).waitFor();
     assert.equal(
       await page.evaluate(
         () => document.documentElement.scrollWidth - innerWidth,

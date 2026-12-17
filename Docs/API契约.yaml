@@ -2157,11 +2157,14 @@ components:
         nextRetryAt: {$ref: '#/components/schemas/DiagnosticTime'}
     CollectionTaskPrice:
       type: object
-      required: [priceUsd, source, sourceSession, marketAt, collectedAt]
+      required: [priceUsd, source, sourceSession, equityFallback, marketAt, collectedAt]
       properties:
         priceUsd: {$ref: '#/components/schemas/Decimal'}
         source: {type: [string, 'null']}
         sourceSession: {enum: [regular, pre_market, post_market, overnight, null]}
+        equityFallback:
+          enum: [market_closed, session_no_trades, null]
+          description: 此价格采用此前已核验行情的依据。保留原时段和市场时间。旧记录及普通报价为空。
         marketAt: {$ref: '#/components/schemas/DiagnosticTime'}
         collectedAt: {$ref: '#/components/schemas/DiagnosticTime'}
     CollectionRoundProgress:

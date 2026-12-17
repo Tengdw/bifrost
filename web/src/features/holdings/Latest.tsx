@@ -27,7 +27,12 @@ import {
   orderedScopes,
   scopeLabel,
 } from "../../shared/accountScopes";
-import { assetClassLabel, quantityUnitLabel } from "../../shared/assetLabels";
+import {
+  assetClassLabel,
+  equityFallbackLabels,
+  equitySessionLabels,
+  quantityUnitLabel,
+} from "../../shared/assetLabels";
 import { coverageMessages } from "../../shared/coverageMessages";
 
 function holdingScopeLabel(scope: string) {
@@ -75,6 +80,9 @@ const priceFailureLabels: Record<string, string> = {
   no_eligible_equity_quote: "缺少有效美股行情",
   price_source_failed: "行情请求失败",
   price_source_timeout: "行情请求超时",
+  price_source_permission_denied: "行情权限不足",
+  equity_session_unverified: "无法核实行情时段",
+  equity_session_no_trades: "本时段尚无成交",
   price_write_failed: "行情保存失败",
 };
 const positionScopes = new Set(["usdm", "trading"]);
@@ -642,6 +650,10 @@ function HoldingsDetails({
                           row.price.path,
                           row.price.tradingDay &&
                             "交易日 " + row.price.tradingDay,
+                          row.price.sourceSession &&
+                            equitySessionLabels[row.price.sourceSession],
+                          row.price.equityFallback &&
+                            equityFallbackLabels[row.price.equityFallback],
                           row.price.verifiedClose && "已核验收盘价",
                           row.price.bidPrice &&
                             "买 " + usdPrice(row.price.bidPrice),
@@ -732,6 +744,14 @@ function HoldingsDetails({
                                     priceSource.marketAt ??
                                       priceSource.sourceAt,
                                   ),
+                                  priceSource.sourceSession &&
+                                    equitySessionLabels[
+                                      priceSource.sourceSession
+                                    ],
+                                  priceSource.equityFallback &&
+                                    equityFallbackLabels[
+                                      priceSource.equityFallback
+                                    ],
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")}

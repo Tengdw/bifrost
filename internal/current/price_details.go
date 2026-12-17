@@ -31,11 +31,12 @@ type priceTaskDetail struct {
 }
 
 type taskPrice struct {
-	PriceUSD      string     `json:"priceUsd"`
-	Source        *string    `json:"source"`
-	SourceSession *string    `json:"sourceSession"`
-	MarketAt      *time.Time `json:"marketAt"`
-	CollectedAt   *time.Time `json:"collectedAt"`
+	PriceUSD       string                     `json:"priceUsd"`
+	Source         *string                    `json:"source"`
+	SourceSession  *string                    `json:"sourceSession"`
+	EquityFallback *collection.EquityFallback `json:"equityFallback"`
+	MarketAt       *time.Time                 `json:"marketAt"`
+	CollectedAt    *time.Time                 `json:"collectedAt"`
 }
 
 // 状态、计数和证据取自同一次读取。旧批次转换及日终补价不属于实采任务。
@@ -43,7 +44,7 @@ const priceTaskEvidenceQuery = `
 	SELECT p.target_at,p.instrument,q.scope,q.state,COALESCE(q.claim_id::text,''),
 		COALESCE(q.reason,''),q.retry_count,COALESCE(q.retry_reason,''),
 		failure.attempted_at,quote.reference_price::text,quote.fx_rate::text,COALESCE(quote.inverse,false),
-		NULLIF(quote.source,''),quote.source_session,quote.market_at,quote.attempted_at
+		NULLIF(quote.source,''),quote.source_session,quote.equity_fallback,quote.market_at,quote.attempted_at
 	FROM bifrost.collection_price_tasks p
 	CROSS JOIN LATERAL (VALUES
 		('shared',p.state,p.claim_id,p.reason,p.diagnostic_retry_count,p.diagnostic_retry_reason),
@@ -52,7 +53,7 @@ const priceTaskEvidenceQuery = `
 	LEFT JOIN bifrost.price_observation_failures failure ON $1 AND q.state='failed'
 		AND failure.instrument=p.instrument AND failure.scope=q.scope AND failure.target_at=p.target_at AND failure.origin='live'
 	LEFT JOIN LATERAL (
-		SELECT reference_price,fx_rate,inverse,source,source_session,market_at,attempted_at
+		SELECT reference_price,fx_rate,inverse,source,source_session,equity_fallback,market_at,attempted_at
 		FROM bifrost.price_observations
 		WHERE $1 AND instrument=p.instrument AND scope=q.scope AND origin='live'
 		  AND target_at <= p.target_at
@@ -104,7 +105,7 @@ func (s *Service) readPriceTaskEvidence(rows pgx.Rows, includeDetails bool) (tim
 	var inverse bool
 	if err := rows.Scan(&target, &row.Instrument, &row.Scope, &state, &claim,
 		&row.Reason, &row.RetryCount, &row.RetryReason, &row.CollectedAt, &reference, &fxRate,
-		&inverse, &quote.Source, &quote.SourceSession, &quote.MarketAt, &quote.CollectedAt); err != nil {
+		&inverse, &quote.Source, &quote.SourceSession, &quote.EquityFallback, &quote.MarketAt, &quote.CollectedAt); err != nil {
 		return target, row, err
 	}
 	var phase *string

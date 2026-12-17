@@ -106,8 +106,9 @@ export function valuationExample(
     quantitySource: observed,
     priceSource: {
       ...observed,
-      sourceAt: "2026-11-13T21:00:00Z",
-      verifiedClose: true,
+      sourceAt: "2026-11-14T00:00:00Z",
+      sourceSession: "post_market",
+      equityFallback: "market_closed",
     },
   };
   const primary = {
