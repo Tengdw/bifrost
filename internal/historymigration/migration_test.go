@@ -141,12 +141,12 @@ func TestMigrationReconcilesSharedPricesFailuresAndOriginalHistory(t *testing.T)
 		origin, conflicting = conflicting, origin
 	}
 	asset := "FIXTURE" + a[:8]
-	at := time.Date(2025, 1, 10, 15, 30, 0, 0, time.UTC)
+	at := time.Date(2020, 9, 17, 15, 30, 0, 0, time.UTC)
 	estimatedAt := at.Add(15 * time.Minute)
 	resumedAt := at.Add(45 * time.Minute)
 	for _, account := range []string{a, b, c} {
 		mustExec(`INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
-			VALUES($1,'binance',$1::uuid::text,'synthetic history','2025-01-01 UTC')`, account)
+			VALUES($1,'binance',$1::uuid::text,'synthetic history','2020-09-01 UTC')`, account)
 	}
 	insertBatch := func(id string, stamp time.Time, plan map[string]current.AccountMetadata, accounts ...string) {
 		t.Helper()
@@ -193,7 +193,7 @@ func TestMigrationReconcilesSharedPricesFailuresAndOriginalHistory(t *testing.T)
 		t.Helper()
 		w := httptest.NewRecorder()
 		current.NewService(ctx, pool, nil).Handler().ServeHTTP(w,
-			httptest.NewRequest("GET", "/api/v1/calendar/2025-01-10?accountIds="+a, nil))
+			httptest.NewRequest("GET", "/api/v1/calendar/2020-09-17?accountIds="+a, nil))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"closingUsd":"24"`) ||
 			!strings.Contains(w.Body.String(), `"closingEstimatedAt":`) {
 			t.Fatalf("old calendar response: %d %s", w.Code, w.Body)
