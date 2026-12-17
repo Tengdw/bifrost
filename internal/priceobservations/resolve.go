@@ -27,11 +27,12 @@ const (
 type Reason string
 
 const (
-	MissingQuote  Reason = "no_eligible_market_quote"
-	MissingFX     Reason = "no_eligible_usd_conversion"
-	MissingEquity Reason = "no_eligible_equity_quote"
-	SourceFailed  Reason = "price_source_failed"
-	TimedOut      Reason = "price_source_timeout"
+	LegacyMissingUSD Reason = "legacy_usd_quote_unavailable"
+	MissingQuote     Reason = "no_eligible_market_quote"
+	MissingFX        Reason = "no_eligible_usd_conversion"
+	MissingEquity    Reason = "no_eligible_equity_quote"
+	SourceFailed     Reason = "price_source_failed"
+	TimedOut         Reason = "price_source_timeout"
 )
 
 type Key struct {

@@ -112,6 +112,28 @@ type confirmationFacts struct {
 // Record appends one wallet attempt. A repeat of the same scope and ID is a
 // no-op. A new complete observation must follow the existing confirmations.
 func (s *Store) Record(ctx context.Context, scope Scope, obs Observation) error {
+	if err := validateObservation(scope, obs); err != nil {
+		return err
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return record(ctx, tx, scope, obs, false)
+	})
+	if err != nil {
+		return fmt.Errorf("record wallet quantity: %w", err)
+	}
+	return nil
+}
+
+// RecordHistorical adds a confirmation at its original time without changing
+// the effective quantities of confirmations already recorded after it.
+func RecordHistorical(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation) error {
+	if err := validateObservation(scope, obs); err != nil {
+		return err
+	}
+	return record(ctx, tx, scope, obs, true)
+}
+
+func validateObservation(scope Scope, obs Observation) error {
 	if scope.AccountID == "" || scope.Provider == "" || scope.Wallet == "" || obs.ID == "" || obs.TargetAt.IsZero() {
 		return errors.New("quantity record requires a scope, observation ID and target time")
 	}
@@ -124,16 +146,10 @@ func (s *Store) Record(ctx context.Context, scope Scope, obs Observation) error 
 	default:
 		return fmt.Errorf("invalid quantity state %q", obs.State)
 	}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return record(ctx, tx, scope, obs)
-	})
-	if err != nil {
-		return fmt.Errorf("record wallet quantity: %w", err)
-	}
 	return nil
 }
 
-func record(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation) error {
+func record(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation, historical bool) error {
 	account, provider, wallet := scope.AccountID, scope.Provider, scope.Wallet
 	// 同一钱包串行提取增量，其他钱包可独立提交。
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(
@@ -158,13 +174,6 @@ func record(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation) error 
 				facts.Details = append(facts.Details, holdingDetails{item.Identity, item.Class, item.Symbol})
 			}
 		}
-		err := tx.QueryRow(ctx, `SELECT id,target_at,observed_at FROM bifrost.quantity_observations
-			WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND state='complete'
-			ORDER BY target_at DESC, observed_at DESC, id DESC LIMIT 1`, account, provider, wallet).
-			Scan(&previousID, &targetAt, &observedAt)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("find previous confirmation: %w", err)
-		}
 	}
 
 	var seq int64
@@ -181,6 +190,16 @@ func record(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation) error 
 	}
 	if obs.State != Complete {
 		return nil
+	}
+	if historical {
+		return spliceVersions(ctx, tx, scope, seq, obs.Holdings)
+	}
+	err = tx.QueryRow(ctx, `SELECT id,target_at,observed_at FROM bifrost.quantity_observations
+		WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND state='complete' AND id<>$4
+		ORDER BY target_at DESC, observed_at DESC, id DESC LIMIT 1`, account, provider, wallet, seq).
+		Scan(&previousID, &targetAt, &observedAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("find previous confirmation: %w", err)
 	}
 	if previousID != 0 && (obs.TargetAt.Truncate(time.Microsecond).Before(targetAt) ||
 		obs.ObservedAt.Truncate(time.Microsecond).Before(observedAt)) {
@@ -205,7 +224,7 @@ func saveVersions(ctx context.Context, tx pgx.Tx, scope Scope, seq, previousID i
 
 	const insert = `INSERT INTO bifrost.quantity_versions
 		(account_id,provider,wallet,holding_identity,observation_seq,quantity,present)
-		VALUES($1,$2,$3,$4,$5,$6::text::numeric,$7)`
+		VALUES($1,$2,$3,$4,$5,$6::text::numeric,$7) ON CONFLICT DO NOTHING`
 	batch := &pgx.Batch{}
 	seen := make(map[Identity]bool, len(holdings))
 	for _, item := range holdings {

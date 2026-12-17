@@ -94,16 +94,22 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 // Both the market quote and the FX leg must be at or before at. A later receipt
 // time remains visible for historical backfill. A missing row returns nil.
 func (s Store) LatestQuote(ctx context.Context, key Key, at time.Time) (*Observation, error) {
-	return s.latestQuote(ctx, key, at, false)
+	return s.readQuote(ctx, key, at, false, false)
 }
 
 // LatestQuoteForProvider selects the latest applicable quote the provider can
 // use. When both scopes are available at the same target, use the shared quote.
 func (s Store) LatestQuoteForProvider(ctx context.Context, instrument, provider string, at time.Time) (*Observation, error) {
-	return s.latestQuote(ctx, Key{Instrument: instrument, Scope: Shared}, at, provider == "okx")
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, at, provider == "okx", false)
 }
 
-func (s Store) latestQuote(ctx context.Context, key Key, at time.Time, includeOKX bool) (*Observation, error) {
+// QuoteAtTarget returns the exact stored quote for reconciliation, including
+// original market times that could be after the target but before observation.
+func (s Store) QuoteAtTarget(ctx context.Context, key Key, at time.Time) (*Observation, error) {
+	return s.readQuote(ctx, key, at, false, true)
+}
+
+func (s Store) readQuote(ctx context.Context, key Key, at time.Time, includeOKX, exact bool) (*Observation, error) {
 	if !key.valid() || at.IsZero() {
 		return nil, errors.New("invalid price lookup")
 	}
@@ -114,12 +120,16 @@ func (s Store) latestQuote(ctx context.Context, key Key, at time.Time, includeOK
 	var attempted, received, fxMarketAt, fxReceived pgtype.Timestamptz
 	var reference string
 	var fxRate *string
+	targetFilter := `target_at <= $3 AND market_at <= $3 AND (fx_market_at IS NULL OR fx_market_at <= $3)`
+	if exact {
+		targetFilter = `target_at=$3`
+	}
 	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
 		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
 		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
 		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close
 		FROM bifrost.price_observations WHERE instrument=$1 AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
-		AND target_at <= $3 AND market_at <= $3 AND (fx_market_at IS NULL OR fx_market_at <= $3)
+		AND `+targetFilter+`
 		ORDER BY target_at DESC, (scope='shared') DESC LIMIT 1`, key.Instrument, key.Scope, at, includeOKX).Scan(
 		&o.Scope, &o.TargetAt, &attempted, &o.Origin, &q.Source, &q.Path, &basis.Market, &basis.Currency,
 		&reference, &basis.PricedAt, &received, &fx.Currency, &fxRate, &fx.Source, &fx.Market,

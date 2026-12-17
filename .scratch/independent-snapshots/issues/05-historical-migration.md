@@ -1,6 +1,6 @@
 # 05 历史数据迁移、核对及回退机制
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: [01 数量版本存储与钱包采集确认](./01-quantity-versions.md)、[02 独立价格快照与跨账号报价共享](./02-price-observations.md)
 

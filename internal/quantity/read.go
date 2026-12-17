@@ -58,12 +58,37 @@ func readWallet(ctx context.Context, tx pgx.Tx, scope Scope, target time.Time) (
 			return WalletState{}, fmt.Errorf("read latest confirmation: %w", err)
 		}
 	}
+	result.Confirmed, err = snapshotFor(ctx, tx, scope, seq, confirmed, facts)
+	return result, err
+}
+
+// ReadRecorded reads exactly one wallet attempt, including its effective
+// versions if complete. It lets migration verify ties at the same target time.
+func ReadRecorded(ctx context.Context, tx pgx.Tx, scope Scope, id string) (*Attempt, *Snapshot, error) {
+	var seq int64
+	var attempt Attempt
+	var facts *confirmationFacts
+	err := tx.QueryRow(ctx, `SELECT id,observation_id::text,target_at,started_at,observed_at,finished_at,state,reason,facts
+		FROM bifrost.quantity_observations WHERE account_id=$1 AND provider=$2 AND wallet=$3 AND observation_id=$4`,
+		scope.AccountID, scope.Provider, scope.Wallet, id).Scan(&seq, &attempt.ID, &attempt.TargetAt,
+		&attempt.StartedAt, &attempt.ObservedAt, &attempt.FinishedAt, &attempt.State, &attempt.Reason, &facts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil || attempt.State != Complete {
+		return &attempt, nil, err
+	}
+	snapshot, err := snapshotFor(ctx, tx, scope, seq, attempt, facts)
+	return &attempt, snapshot, err
+}
+
+func snapshotFor(ctx context.Context, tx pgx.Tx, scope Scope, seq int64, attempt Attempt, facts *confirmationFacts) (*Snapshot, error) {
 	versions, err := readVersions(ctx, tx, scope, seq)
 	if err != nil {
-		return WalletState{}, fmt.Errorf("read effective versions: %w", err)
+		return nil, fmt.Errorf("read effective versions: %w", err)
 	}
 	if facts == nil {
-		return WalletState{}, errors.New("complete quantity observation has no facts")
+		return nil, errors.New("complete quantity observation has no facts")
 	}
 	details := make(map[Identity]holdingDetails, len(facts.Details))
 	for _, detail := range facts.Details {
@@ -74,16 +99,17 @@ func readWallet(ctx context.Context, tx pgx.Tx, scope Scope, target time.Time) (
 		versions[i].Class = detail.Class
 		versions[i].Symbol = detail.Symbol
 	}
-	result.Confirmed = &Snapshot{Observation: confirmed, Versions: versions, Facts: facts.WalletFacts}
-	return result, nil
+	return &Snapshot{Observation: attempt, Versions: versions, Facts: facts.WalletFacts}, nil
 }
 
 func readVersions(ctx context.Context, tx pgx.Tx, scope Scope, seq int64) ([]Version, error) {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT ON(v.holding_identity)
 		v.holding_identity, v.quantity::text, v.present, o.observation_id::text
 		FROM bifrost.quantity_versions v JOIN bifrost.quantity_observations o ON o.id=v.observation_seq
-		WHERE v.account_id=$1 AND v.provider=$2 AND v.wallet=$3 AND v.observation_seq<=$4
-		ORDER BY v.holding_identity,v.observation_seq DESC`, scope.AccountID, scope.Provider, scope.Wallet, seq)
+		JOIN bifrost.quantity_observations anchor ON anchor.id=$4
+		WHERE v.account_id=$1 AND v.provider=$2 AND v.wallet=$3
+		  AND (o.target_at,o.observed_at,o.id)<=(anchor.target_at,anchor.observed_at,anchor.id)
+		ORDER BY v.holding_identity,o.target_at DESC,o.observed_at DESC,o.id DESC`, scope.AccountID, scope.Provider, scope.Wallet, seq)
 	if err != nil {
 		return nil, err
 	}
