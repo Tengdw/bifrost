@@ -47,6 +47,10 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 	if mode == "snapshot" {
 		mux.Handle("/api/", httpapi.New(postgres.Store{Pool: pool}))
 	} else {
+		timeouts, err := syncTimeouts(os.Getenv)
+		if err != nil {
+			return nil, err
+		}
 		encoded, err := readSecret(os.Getenv("MASTER_KEY_FILE"))
 		if err != nil {
 			return nil, err
@@ -92,6 +96,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		}
 		srv := registry.currentService(ctx, pool, a)
 		srv.SetRequestGate(requestGate)
+		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
 		srv.LoadPrices = func(ctx context.Context, includesOKX bool) *collection.PriceBook {
 			if mode == "synthetic" {
 				return exchange.Synthetic{}.Prices(current.BatchTime(ctx))
@@ -101,9 +106,14 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			}
 			fallback := make(chan map[string]collection.Quote, 1)
 			go func() {
-				quotes, err := okx.LoadUSDTQuotes(ctx, client)
+				var quotes map[string]collection.Quote
+				err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) (err error) {
+					quotes, err = okx.LoadUSDTQuotes(ctx, client)
+					return err
+				})
 				if err != nil {
-					slog.WarnContext(ctx, "OKX spot fallback unavailable", "error", err)
+					quotes = nil
+					slog.WarnContext(ctx, "OKX spot fallback unavailable", "reason", holdingrequest.Classified(err).Code)
 				}
 				fallback <- quotes
 			}()

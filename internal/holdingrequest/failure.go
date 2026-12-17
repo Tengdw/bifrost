@@ -15,6 +15,10 @@ import (
 
 const (
 	Timeout               = "timeout"
+	Canceled              = "canceled"
+	Panicked              = "panic"
+	CircuitOpen           = "circuit_open"
+	CapacityUnavailable   = "capacity_unavailable"
 	ConnectionInterrupted = "connection_interrupted"
 	UpstreamUnavailable   = "upstream_unavailable"
 	RateLimited           = "rate_limited"
@@ -33,6 +37,14 @@ type Failure struct {
 
 func (f *Failure) Error() string {
 	switch f.Code {
+	case CapacityUnavailable:
+		return "后台任务容量不足"
+	case CircuitOpen:
+		return "交易所接口熔断冷却中"
+	case Panicked:
+		return "采集执行异常"
+	case Canceled:
+		return "采集已取消"
 	case Timeout:
 		return "交易所请求超时"
 	case ConnectionInterrupted:
@@ -60,6 +72,9 @@ func Classified(err error) *Failure {
 	var f *Failure
 	if errors.As(err, &f) {
 		return f
+	}
+	if errors.Is(err, context.Canceled) {
+		return &Failure{Code: Canceled}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &Failure{Code: Timeout}
@@ -113,8 +128,13 @@ func TransportFailure(err error) *Failure {
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		return &Failure{Code: Timeout}
 	}
-	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return &Failure{Code: ConnectionInterrupted}
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) && dns.IsTemporary {
 		return &Failure{Code: ConnectionInterrupted}
 	}
 	return &Failure{Code: RequestFailed}

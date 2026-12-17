@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"bifrost/internal/holdingrequest"
 	"bifrost/internal/okxapi"
 	"bifrost/internal/precision"
 )
@@ -173,11 +174,18 @@ func readPublicData(ctx context.Context, client *http.Client, path string, query
 		return err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
-	res, err := client.Do(req)
+	managed := holdingrequest.Active(ctx)
+	res, err := holdingrequest.HTTPClient(ctx, client).Do(req)
 	if err != nil {
+		if managed {
+			return holdingrequest.TransportFailure(err)
+		}
 		return err
 	}
 	defer res.Body.Close()
+	if managed && res.StatusCode != http.StatusOK {
+		return holdingrequest.HTTPFailure(res.StatusCode, res.Header.Get("Retry-After"), time.Now())
+	}
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusTooManyRequests:
@@ -202,6 +210,9 @@ func readPublicData(ctx context.Context, client *http.Client, path string, query
 	switch envelope.Code {
 	case "0":
 	case "50011", "50040":
+		if managed {
+			return holdingrequest.HTTPFailure(http.StatusTooManyRequests, res.Header.Get("Retry-After"), time.Now())
+		}
 		return publicThrottle(publicRetryDelay(res.Header.Get("Retry-After")))
 	default:
 		// 只反馈数字错误码，交易所自由文本不进入服务日志。

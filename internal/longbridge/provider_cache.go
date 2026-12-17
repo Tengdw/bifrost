@@ -3,6 +3,8 @@ package longbridge
 import (
 	"context"
 	"sync"
+
+	"bifrost/internal/holdingrequest"
 )
 
 type providerCache[K comparable, V any] struct {
@@ -51,7 +53,15 @@ func (c *providerCache[K, V]) get(ctx context.Context, key K, load func() (V, bo
 	c.loading[key] = pending
 	c.mu.Unlock()
 
-	value, ok := load()
+	var value V
+	var ok bool
+	err := holdingrequest.Run(ctx, func(context.Context) error {
+		value, ok = load()
+		return nil
+	})
+	if err != nil {
+		value, ok = zero, false
+	}
 	c.mu.Lock()
 	if ok {
 		if len(c.keys) == c.limit {

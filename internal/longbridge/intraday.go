@@ -22,7 +22,9 @@ func (c *Client) Currency(ctx context.Context, symbol string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	infos, err := api.StaticInfo(ctx, []string{symbol})
+	infos, err := marketRequest(ctx, "/quote/static-info", func(ctx context.Context) ([]*quote.StaticInfo, error) {
+		return api.StaticInfo(ctx, []string{symbol})
+	})
 	if err != nil {
 		return "", fmt.Errorf("longbridge static info: %w", safeQuoteError(err))
 	}
@@ -42,7 +44,10 @@ func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, err
 		Symbol string
 		Lines  []json.RawMessage
 	}
-	if err := api.http.Post(ctx, "/quote/intraday", map[string]string{"symbol": symbol}, &response); err != nil {
+	_, err = marketRequest(ctx, "/quote/intraday", func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, api.http.Post(ctx, "/quote/intraday", map[string]string{"symbol": symbol}, &response)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("longbridge intraday: %w", safeQuoteError(err))
 	}
 	if response.Symbol != symbol {
@@ -74,7 +79,9 @@ func (c *Client) LatestPrice(ctx context.Context, symbol string) (pricePoint, er
 	if err != nil {
 		return pricePoint{}, err
 	}
-	quotes, err := api.Quote(ctx, []string{symbol})
+	quotes, err := marketRequest(ctx, "/quote/quote", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
+		return api.Quote(ctx, []string{symbol})
+	})
 	if err != nil {
 		return pricePoint{}, fmt.Errorf("longbridge quote: %w", safeQuoteError(err))
 	}

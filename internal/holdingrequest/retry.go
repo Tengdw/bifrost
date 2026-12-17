@@ -35,24 +35,37 @@ func WithBatch(ctx context.Context, started time.Time) context.Context {
 
 // Wallet belongs to one sequential collector and owns its shared retry budget.
 type Wallet struct {
-	gate       *Gate
-	slots      chan struct{}
-	deadline   time.Time
-	started    time.Time
-	progress   Progress
-	operation  operation
-	lastFailed operation
-	terminal   error
-	publish    func(Progress)
+	gate           *Gate
+	acquire        func(context.Context) (func(), error)
+	requestTimeout time.Duration
+	priority       Priority
+	deadline       time.Time
+	started        time.Time
+	progress       Progress
+	operation      operation
+	lastFailed     operation
+	terminal       error
+	publish        func(Progress)
 }
 
 func WithWallet(ctx context.Context, gate *Gate, slots chan struct{}, publish func(Progress)) (context.Context, *Wallet) {
+	return withWallet(ctx, gate, defaultRequestTimeout, Normal, func(ctx context.Context) (func(), error) {
+		select {
+		case slots <- struct{}{}:
+			return func() { <-slots }, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, publish)
+}
+
+func withWallet(ctx context.Context, gate *Gate, timeout time.Duration, priority Priority, acquire func(context.Context) (func(), error), publish func(Progress)) (context.Context, *Wallet) {
 	deadline, _ := ctx.Deadline()
 	started, _ := ctx.Value(batchKey{}).(time.Time)
 	if started.IsZero() {
 		started = time.Now()
 	}
-	w := &Wallet{gate: gate, slots: slots, deadline: deadline, started: started, publish: publish}
+	w := &Wallet{gate: gate, acquire: acquire, requestTimeout: timeout, priority: priority, deadline: deadline, started: started, publish: publish}
 	w.report(Queued, "", time.Time{})
 	return context.WithValue(ctx, walletKey{}, w), w
 }
@@ -128,9 +141,10 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		return w.terminal
 	}
 	w.operation = operationFromContext(ctx)
+	key, _ := ctx.Value(endpointKey{}).(endpoint)
 	retry := false
 	for {
-		err, sent := w.attempt(ctx, scope, rateKey, retry, cooldown, prepare, send)
+		err, sent := w.attempt(ctx, scope, rateKey, key, retry, cooldown, prepare, send)
 		if err == nil {
 			return nil
 		}
@@ -146,6 +160,9 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		switch failure.Code {
 		case Timeout, UpstreamUnavailable, ConnectionInterrupted:
 			base := (500 * time.Millisecond) << w.progress.RetryCount
+			if open := w.gate.pendingCircuit(scope, key); open != nil {
+				return open
+			}
 			at := time.Now().Add(base + rand.N(base+1))
 			if failure.RetryAt.After(at) {
 				at = failure.RetryAt
@@ -172,7 +189,7 @@ func (w *Wallet) latestStart(ctx context.Context, retry bool) time.Time {
 	if deadline.IsZero() {
 		return time.Time{}
 	}
-	return deadline.Add(-requestReserve)
+	return deadline.Add(-min(requestReserve, w.requestTimeout/2))
 }
 
 func withLatestStart(ctx context.Context, latest time.Time) (context.Context, context.CancelFunc) {
@@ -191,20 +208,30 @@ func endpointHold(cooldown func() time.Time) blocked {
 	return blocked{}
 }
 
-func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, retry bool, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
+func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoint, retry bool, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
 	latest := w.latestStart(ctx, retry)
 	waitCtx, cancel := withLatestStart(ctx, latest)
 	defer cancel()
+	rules, _ := ctx.Value(quotasKey{}).([]Quota)
 	for {
 		wait := w.gate.pendingForBatch(scope, rateKey, w.started)
 		if wait.failure == nil {
 			wait = endpointHold(cooldown)
+		}
+		if wait.failure == nil {
+			wait = w.gate.retryAfter(scope, key)
+		}
+		if wait.failure == nil {
+			wait.failure = w.gate.quotas(scope, rules, w.priority, false)
 		}
 		if wait.failure != nil {
 			if err := w.wait(waitCtx, latest, wait); err != nil {
 				return err, false
 			}
 			continue
+		}
+		if open := w.gate.pendingCircuit(scope, key); open != nil {
+			return open, false
 		}
 		w.report(Queued, "", time.Time{})
 		var release func(bool)
@@ -224,16 +251,18 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, retry bool,
 				return err, false
 			}
 		}
-		select {
-		case w.slots <- struct{}{}:
-		case <-waitCtx.Done():
+		free, err := w.acquire(waitCtx)
+		if err != nil {
 			if release != nil {
 				release(false)
+			}
+			if waitCtx.Err() == nil {
+				return err, false
 			}
 			return &Failure{Code: WindowExpired}, false
 		}
 		if waitCtx.Err() != nil || !latest.IsZero() && !time.Now().Before(latest) {
-			<-w.slots
+			free()
 			if release != nil {
 				release(false)
 			}
@@ -242,10 +271,13 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, retry bool,
 		var probe *ban
 		wait = endpointHold(cooldown)
 		if wait.failure == nil {
+			wait = w.gate.retryAfter(scope, key)
+		}
+		if wait.failure == nil {
 			probe, wait = w.gate.claimForBatch(scope, rateKey, latest, w.started)
 		}
 		if wait.failure != nil {
-			<-w.slots
+			free()
 			if release != nil {
 				release(false)
 			}
@@ -257,17 +289,43 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, retry bool,
 			}
 			continue
 		}
+		circuit, open := w.gate.claimCircuit(scope, key)
+		if open != nil {
+			w.gate.abandonProbe(scope, probe)
+			free()
+			if release != nil {
+				release(false)
+			}
+			return open, false
+		}
+		if limit := w.gate.quotas(scope, rules, w.priority, true); limit != nil {
+			w.gate.finishCircuit(scope, circuit, context.Canceled)
+			w.gate.abandonProbe(scope, probe)
+			free()
+			if release != nil {
+				release(false)
+			}
+			if err := w.wait(waitCtx, latest, blocked{failure: limit}); err != nil {
+				return err, false
+			}
+			continue
+		}
 		if retry {
 			w.progress.RetryCount++
 		}
-		w.report(Requesting, "", time.Time{})
-		err := send(context.WithValue(ctx, managedRequestKey{}, true))
+		request, cancelRequest := context.WithTimeout(context.WithValue(ctx, managedRequestKey{}, true), w.requestTimeout)
+		err = Run(request, func(request context.Context) error {
+			w.report(Requesting, "", time.Time{})
+			return Run(request, send)
+		})
+		cancelRequest()
+		w.gate.finishCircuit(scope, circuit, err)
 		var failure *Failure
 		if err != nil {
 			failure = Classified(err)
 		}
 		persist := w.gate.publishFinish(scope, rateKey, probe, failure)
-		<-w.slots
+		free()
 		if release != nil {
 			release(true)
 		}
@@ -281,7 +339,7 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, retry bool,
 }
 
 func (w *Wallet) wait(ctx context.Context, latest time.Time, hold blocked) error {
-	if hold.terminal {
+	if hold.terminal || hold.failure.Code == CapacityUnavailable {
 		return hold.failure
 	}
 	at := hold.failure.RetryAt
