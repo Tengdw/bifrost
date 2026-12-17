@@ -28,12 +28,15 @@ const (
 type Reason string
 
 const (
-	LegacyMissingUSD Reason = "legacy_usd_quote_unavailable"
-	MissingQuote     Reason = "no_eligible_market_quote"
-	MissingFX        Reason = "no_eligible_usd_conversion"
-	MissingEquity    Reason = "no_eligible_equity_quote"
-	SourceFailed     Reason = "price_source_failed"
-	TimedOut         Reason = "price_source_timeout"
+	LegacyMissingUSD        Reason = "legacy_usd_quote_unavailable"
+	MissingQuote            Reason = "no_eligible_market_quote"
+	MissingFX               Reason = "no_eligible_usd_conversion"
+	MissingEquity           Reason = "no_eligible_equity_quote"
+	SourceFailed            Reason = "price_source_failed"
+	TimedOut                Reason = "price_source_timeout"
+	PermissionDenied        Reason = "price_source_permission_denied"
+	EquitySessionUnverified Reason = "equity_session_unverified"
+	EquitySessionNoTrades   Reason = "equity_session_no_trades"
 )
 
 type Key struct {
@@ -91,9 +94,20 @@ func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquityS
 				q, ok, err = equity.LiveQuote(ctx, r.Asset, r.AsOf)
 			}
 			if err != nil {
-				shared.Reason = SourceFailed
-				if holdingrequest.Classified(err).Code == holdingrequest.Timeout {
+				switch holdingrequest.Classified(err).Code {
+				case holdingrequest.Timeout:
 					shared.Reason = TimedOut
+				case holdingrequest.PermissionDenied:
+					shared.Reason = PermissionDenied
+				default:
+					switch {
+					case errors.Is(err, collection.ErrEquitySessionUnverified):
+						shared.Reason = EquitySessionUnverified
+					case errors.Is(err, collection.ErrEquitySessionNoTrades):
+						shared.Reason = EquitySessionNoTrades
+					default:
+						shared.Reason = SourceFailed
+					}
 				}
 				return []Observation{shared}, nil
 			}

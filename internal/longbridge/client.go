@@ -197,6 +197,12 @@ func safeQuoteError(err error) error {
 	}
 	var apiErr *lbhttp.ApiError
 	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.HttpStatus == http.StatusRequestTimeout:
+			return &holdingrequest.Failure{Code: holdingrequest.Timeout}
+		case apiErr.HttpStatus == http.StatusUnauthorized || apiErr.HttpStatus == http.StatusForbidden || apiErr.Code == 301604:
+			return fmt.Errorf("HTTP %d (code %d): %w", apiErr.HttpStatus, apiErr.Code, &holdingrequest.Failure{Code: holdingrequest.PermissionDenied})
+		}
 		return fmt.Errorf("HTTP %d (code %d)", apiErr.HttpStatus, apiErr.Code)
 	}
 	return errors.New("quote request or response decoding failed")

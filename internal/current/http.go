@@ -314,6 +314,9 @@ func (s *Service) Handler() http.Handler {
 					if quote.SourceSession != "" {
 						price["sourceSession"] = quote.SourceSession
 					}
+					if quote.EquityFallback != "" {
+						price["equityFallback"] = quote.EquityFallback
+					}
 					row["price"] = price
 				}
 				rows = append(rows, row)
