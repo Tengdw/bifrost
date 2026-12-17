@@ -133,8 +133,12 @@ func TestReadonlySnapshotCutover(t *testing.T) {
 
 	stop := start("legacy")
 	request("GET", "/api/v1/capabilities", "", 401)
+	request("GET", "/api/v1/sync/progress", "", 401)
 	cookies = request("POST", "/api/v1/auth/login", `{"username":"cutover","password":"`+password+`"}`, 204).Result().Cookies()
 	request("GET", "/api/v1/capabilities", "", 200, `"independentSnapshots":false`)
+	request("GET", "/api/v1/sync/progress", "", 200, `"quantity":{"targetAt":null,"total":0`, `"prices":{"targetAt":null,"total":0`)
+	request("GET", "/api/v1/sync/progress?accountIds=invalid", "", 400, `"invalid_account"`)
+	request("GET", "/api/v1/sync/progress?wallet=spot", "", 400, `"invalid_query"`)
 	request("GET", "/api/v1/valuation?basis=latest", "", 404)
 	bound := request("POST", "/api/v1/accounts", `{"provider":"binance","alias":"cutover fixture","apiKey":"fixture","apiSecret":"fixture-only"}`, 201)
 	var a struct{ ID string }
@@ -230,6 +234,11 @@ func TestReadonlySnapshotCutover(t *testing.T) {
 		return path
 	}
 	refresh("complete")
+	progress := request("GET", "/api/v1/sync/progress"+selection, "", 200,
+		`"quantity":{"targetAt":"`, `"prices":{"targetAt":"`, `"total":1,"succeeded":1`)
+	if got := progress.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("collection progress Cache-Control = %q", got)
+	}
 	market.quantity.Store(0)
 	failed := refresh("failed")
 	request("GET", "/api/v1/valuation?basis=latest&accountIds="+a.ID, "", 200, `"pricedSubtotalUsd":"40"`)

@@ -806,7 +806,7 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Problem"
-      description: 省略 wallets 表示每个账号的全部采集范围。每个账号/钱包分别返回 batchId 和状态。
+      description: 省略 wallets 表示每个账号的全部采集范围。每个账号/钱包分别返回 batchId、状态和适用的 targetAt。可按批次读取同目标时点的独立观察，顶部价格进度的时点以工作区实际开始的行情任务为准。
       requestBody:
         required: true
         content:
@@ -847,6 +847,33 @@ paths:
               schema: {type: array, items: {$ref: '#/components/schemas/SyncStatus'}}
         default:
           description: 读取失败或未授权。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+  "/sync/progress":
+    get:
+      operationId: getCollectionProgress
+      summary: 查看所选账号的数量进度及整个工作区的实采价格进度
+      description: 受工作区会话保护，响应不缓存。两个目标时点独立。每侧仅汇总各自最新有任务的轮次。账号筛选只影响数量。
+      parameters:
+      - name: accountIds
+        in: query
+        style: form
+        explode: true
+        description: 重复传参选择账号，省略时包含全部账号。
+        schema:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 无任务的一侧返回空目标时点与全零计数。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CollectionProgress'}
+        default:
+          description: 400 参数无效，401/403 未授权，503 读取失败。
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1983,6 +2010,46 @@ components:
         consecutiveFailures: {type: integer, minimum: 0}
         retryCount: {type: [integer, 'null'], minimum: 0, description: 任务实际发出的额外请求数。共享行情和 OKX 回退按报价口径分别计数。}
         nextRetryAt: {$ref: '#/components/schemas/DiagnosticTime'}
+    CollectionProgress:
+      type: object
+      required: [quantity, prices]
+      properties:
+        quantity:
+          description: 所选账号的钱包进度。同轮同钱包重刷只取最近一次。旧批次无目标时点时使用请求时间。
+          $ref: '#/components/schemas/CollectionRoundProgress'
+        prices:
+          description: 整个工作区同一轮的行情任务。日终回补不计入。
+          allOf:
+          - $ref: '#/components/schemas/CollectionRoundProgress'
+          - type: object
+            required: [shared, okxFallback]
+            properties:
+              shared:
+                description: 同一标的、口径和目标只计一次。
+                $ref: '#/components/schemas/CollectionProgressCounts'
+              okxFallback:
+                description: 仅包含实际触发的 OKX 回退任务。
+                $ref: '#/components/schemas/CollectionProgressCounts'
+    CollectionRoundProgress:
+      allOf:
+      - $ref: '#/components/schemas/CollectionProgressCounts'
+      - type: object
+        required: [targetAt]
+        properties:
+          targetAt: {type: [string, 'null'], format: date-time}
+    CollectionProgressCounts:
+      type: object
+      description: 状态互斥。total 为各状态之和。重试不增加任务数量。
+      required: [total, succeeded, failed, running, waitingRetry, queued, interrupted, other]
+      properties:
+        total: {type: integer, minimum: 0}
+        succeeded: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0, description: 钱包数量部分完成计入此项。}
+        running: {type: integer, minimum: 0}
+        waitingRetry: {type: integer, minimum: 0}
+        queued: {type: integer, minimum: 0}
+        interrupted: {type: integer, minimum: 0}
+        other: {type: integer, minimum: 0, description: 如跳过的旧批次任务。}
     CollectionDiagnostics:
       type: object
       required: [wallets, prices, requests, closingBackfill, closingFailures]

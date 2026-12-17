@@ -95,6 +95,10 @@ func (s *Service) Handler() http.Handler {
 		}
 		if strings.HasPrefix(path, "/api/v1/sync/") && r.Method == "GET" {
 			id := strings.TrimPrefix(path, "/api/v1/sync/")
+			if id == "progress" {
+				s.serveCollectionProgress(w, r)
+				return
+			}
 			if id == "diagnostics" {
 				s.serveDiagnostics(w, r)
 				return

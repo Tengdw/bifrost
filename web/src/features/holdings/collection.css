@@ -614,3 +614,29 @@
 .collection-replay-return .bf-account-replay-link {
   min-height: 36px;
 }
+
+.collection-rounds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 31rem), 1fr));
+  gap: 0.625rem;
+  margin-top: 0.75rem;
+}
+
+.collection-round {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--bf-border);
+  border-radius: 0.5rem;
+  font-size: 0.8125rem;
+}
+
+.collection-round-heading,
+.collection-round-counts,
+.collection-price-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75rem;
+  row-gap: 0.125rem;
+}

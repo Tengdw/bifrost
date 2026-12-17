@@ -21,6 +21,8 @@ import type { ReplayEventRow } from "../../web/src/features/replay/ReplayResultV
 import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
+import type { CollectionCounts } from "../../web/src/api/collectionProgress";
+import { CollectionProgress } from "../../web/src/features/holdings/CollectionProgress";
 import { CollectionDiagnosticsExample } from "./CollectionDiagnosticsExample";
 
 type Page = "holdings" | "positions" | "replay";
@@ -234,6 +236,19 @@ export function Collection({
           ? feedback.text
           : "";
 
+  const walletTasks = added || scenario === "empty" ? 0 : batch.accounts
+    .filter((index) => accountIndices.includes(index))
+    .flatMap((index) => accountWallets[index].filter((wallet) => batch.wallets.includes(wallet)))
+    .length;
+  const counts = (values: Partial<CollectionCounts> = {}): CollectionCounts => ({
+    total: 0, succeeded: 0, failed: 0, running: 0, waitingRetry: 0,
+    queued: 0, interrupted: 0, other: 0, ...values,
+  });
+  const sharedPrices = scenario === "empty"
+    ? counts()
+    : counts({ total: 3, succeeded: 1, failed: 1, waitingRetry: 1 });
+  const fallbackPrices = scenario === "empty" ? counts() : counts({ total: 1, running: 1 });
+
   return (
     <CollectionLayout
       observation={
@@ -254,6 +269,7 @@ export function Collection({
               <label className="collection-field collection-account">
                 <span className="muted">账号范围</span>
                 <select
+                  aria-label="账号范围"
                   value={account}
                   onChange={(event) => pickAccount(event.target.value)}
                   disabled={pending !== null}
@@ -282,6 +298,21 @@ export function Collection({
             </>
           }
         >
+          <CollectionProgress
+            error={scenario === "error"}
+            quantity={{
+              targetAt: walletTasks ? new Date(initialObservation).toISOString() : null,
+              ...counts({ total: walletTasks, succeeded: walletTasks }),
+            }}
+            prices={{
+              targetAt: sharedPrices.total ? new Date(initialObservation - 15 * 60_000).toISOString() : null,
+              ...sharedPrices,
+              total: sharedPrices.total + fallbackPrices.total,
+              running: fallbackPrices.running,
+              shared: sharedPrices,
+              okxFallback: fallbackPrices,
+            }}
+          />
           <div
             className={
               scenario === "error" && !pending

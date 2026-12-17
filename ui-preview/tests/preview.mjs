@@ -49,6 +49,17 @@ try {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(entry + "#/holdings");
+    const progress = page.getByRole("region", { name: "数量与价格进度" });
+    const quantity = progress.getByRole("group", { name: "数量 · 所选账号" });
+    const prices = progress.getByRole("group", { name: "价格 · 整个工作区" });
+    await quantity.getByText("成功 7", { exact: true }).waitFor();
+    const priceTime = await prices.locator("time").getAttribute("datetime");
+    const selected = page.getByLabel("账号范围", { exact: true });
+    await selected.selectOption("0");
+    await quantity.getByText("成功 4", { exact: true }).waitFor();
+    assert.equal(await prices.locator("time").getAttribute("datetime"), priceTime);
+    await prices.getByText("OKX 回退 1 项", { exact: true }).waitFor();
+    await selected.selectOption("all");
     await page.getByText("任务运行诊断", { exact: true }).click();
     const scenario = page.getByLabel("诊断示例状态");
     await page.getByText(/^交易所与行情源请求（/).click();

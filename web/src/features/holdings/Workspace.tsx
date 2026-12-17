@@ -16,6 +16,7 @@ import {
   scopeLabel,
 } from "../../shared/accountScopes";
 import { Latest } from "./Latest";
+import { LiveCollectionProgress } from "./LiveCollectionProgress";
 import { LiveCollectionDiagnostics } from "./LiveCollectionDiagnostics";
 import { Replay } from "../replay/Replay";
 import {
@@ -195,6 +196,7 @@ export function Workspace({
       : undefined;
   const [wallets, setWallets] = useState<Wallet[] | null>(null);
   const [version, setVersion] = useState(0);
+  const [progressRevision, refreshProgress] = useState(0);
   const [error, setError] = useState("");
   const [statuses, setStatuses] = useState<SyncStatus[]>([]);
   const [latestBatchId, setLatestBatchId] = useState<string | null>(null);
@@ -394,6 +396,7 @@ export function Workspace({
       else {
         const batchIds = result.map((row) => row.batchId);
         setManualBatchIds(batchIds);
+        refreshProgress((current) => current + 1);
         setRowRefresh(!!target);
         const started: SyncStatus[] = result.map((row) => ({
           ...row,
@@ -563,6 +566,12 @@ export function Workspace({
         </>
       }
     >
+      <LiveCollectionProgress
+        selected={selected}
+        revision={version + progressRevision}
+        onUnauthorized={onUnauthorized}
+        quantityUnavailable={linkedAccountUnavailable}
+      />
       {activeStatuses.length > 0 && (
         <p className="bf-panel-note" role="status">
           正在跟踪采集进度…
