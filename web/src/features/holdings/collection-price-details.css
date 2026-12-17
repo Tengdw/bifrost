@@ -65,3 +65,27 @@
   padding-inline-start: 12px;
   margin-top: 12px;
 }
+
+.collection-preview .collection-price-history-toggle {
+  min-height: 36px;
+  margin-top: 8px;
+  padding-inline: 10px;
+  border: 1px solid var(--bf-border);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.collection-preview .collection-price-history {
+  margin-top: 8px;
+}
+
+.collection-preview .collection-price-history ol {
+  margin: 0;
+  padding-inline-start: 24px;
+}
+
+.collection-preview .collection-price-history li {
+  padding-block: 12px;
+  border-top: 1px solid var(--bf-border);
+}

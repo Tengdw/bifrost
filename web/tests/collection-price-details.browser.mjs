@@ -46,6 +46,8 @@ try {
   let scenario = "ready";
   let delayOld;
   let releaseOld;
+  let releaseHistory;
+  let historyScenario = "delayed";
   await page.route(origin + "/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -68,6 +70,52 @@ try {
       });
     }
     if (path === "/api/v1/sync/active") return route.fulfill({ json: [] });
+    if (path === "/api/v1/sync/price-history") {
+      const instrument = url.searchParams.get("instrument");
+      assert.equal(url.searchParams.get("scope"), "shared");
+      assert.equal(url.searchParams.size, 2);
+      if (instrument === "crypto:BTC")
+        return route.fulfill({ json: { asOf: targetAt, rows: [] } });
+      assert.equal(instrument, "legacy:us_equity:MU");
+      if (historyScenario === "error")
+        return route.fulfill({ status: 503, json: { code: "read_failed" } });
+      const delayed = historyScenario === "delayed";
+      if (delayed)
+        await new Promise((resolve) => {
+          releaseHistory = resolve;
+        });
+      const rows = [
+        {
+          ...detail,
+          instrument,
+          targetAt,
+          status: "failed",
+          reason: "price_source_timeout",
+          retryCount: 2,
+          collectedAt: "2026-11-16T06:30:01Z",
+        },
+        {
+          ...detail,
+          instrument,
+          targetAt: olderTarget,
+          status: "succeeded",
+          price: quote,
+          collectedAt: quote.collectedAt,
+        },
+        {
+          ...detail,
+          instrument,
+          targetAt: "2026-11-15T06:45:00Z",
+          status: "succeeded",
+          price: { ...quote, marketAt: "2026-11-15T06:40:00Z" },
+          collectedAt: "2026-11-15T06:46:00Z",
+        },
+      ];
+      await route.fulfill({ json: { asOf: targetAt, rows } }).catch((error) => {
+        if (!delayed) throw error;
+      });
+      return;
+    }
     if (path === "/api/v1/sync/progress") {
       if (scenario === "error")
         return route.fulfill({ status: 503, json: { code: "read_failed" } });
@@ -210,6 +258,59 @@ try {
     );
     await setAmountsHidden(page, false);
   }
+  const muHistory = panel
+    .getByRole("article", { name: "MU · 共享行情" })
+    .getByRole("button", { name: "最近 24 小时采集记录" });
+  const btcHistory = panel
+    .getByRole("article", { name: "BTC · 共享行情" })
+    .getByRole("button", { name: "最近 24 小时采集记录" });
+  await muHistory.click({ timeout: 5000 });
+  await panel.getByText("正在读取采集记录…").waitFor();
+  await btcHistory.click();
+  const history = panel.getByRole("region", { name: "最近 24 小时采集记录" });
+  await history.getByText("最近 24 小时暂无采集记录").waitFor();
+  releaseHistory();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await history.getByText("103.000000001").count(), 0);
+  assert.equal(await muHistory.getAttribute("aria-expanded"), "false");
+  assert.equal(await btcHistory.getAttribute("aria-expanded"), "true");
+  historyScenario = "error";
+  await muHistory.click();
+  await history.getByRole("alert").getByText("采集记录读取失败").waitFor();
+  await muHistory.click();
+  assert.equal(await history.count(), 0);
+  historyScenario = "ready";
+  await muHistory.click();
+  await history.getByText("已重试 2 次").waitFor();
+  const records = history.getByRole("listitem");
+  assert.equal(await records.count(), 3);
+  await records.nth(0).getByText("行情请求超时").waitFor();
+  await records.nth(1).getByText("103.000000001", { exact: true }).waitFor();
+  await records.nth(2).getByText("103.000000001", { exact: true }).waitFor();
+  assert.deepEqual(
+    await records
+      .nth(1)
+      .locator("time")
+      .evaluateAll((nodes) => nodes.map((node) => node.dateTime)),
+    [olderTarget, quote.marketAt, quote.collectedAt],
+  );
+  await setAmountsHidden(page, true);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(
+      await history.getByText("103.000000001", { exact: true }).count(),
+      2,
+    );
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+      0,
+    );
+  }
+  await setAmountsHidden(page, false);
+  await muHistory.click();
+
   const reread = page.getByRole("button", { name: "重新读取", exact: true });
   scenario = "error";
   await reread.click();
@@ -240,7 +341,32 @@ try {
       0,
     );
   }
-  console.log("正式 mock 和离线价格明细通过（1440 / 390 px）");
+  const previewMu = previewPanel.getByRole("article", {
+    name: "MU · 共享行情",
+  });
+  for (const width of [1440, 390]) {
+    await preview.setViewportSize({ width, height: 900 });
+    const button = previewMu.getByRole("button", {
+      name: "最近 24 小时采集记录",
+    });
+    await button.click();
+    const previewHistory = previewMu.getByRole("region", {
+      name: "最近 24 小时采集记录",
+    });
+    await previewHistory
+      .getByText("示例长桥", { exact: true })
+      .first()
+      .waitFor();
+    assert.equal(
+      await preview.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth,
+      ),
+      0,
+    );
+    await button.click();
+    assert.equal(await previewHistory.count(), 0);
+  }
+  console.log("正式 mock 和离线价格明细与历史通过（1440 / 390 px）");
 } finally {
   await browser.close();
 }

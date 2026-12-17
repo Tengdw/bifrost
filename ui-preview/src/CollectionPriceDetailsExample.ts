@@ -1,6 +1,7 @@
 import type {
   CollectionCounts,
   CollectionPriceDetail,
+  CollectionPriceHistory,
   CollectionProgressData,
 } from "../../web/src/api/collectionProgress";
 
@@ -92,4 +93,27 @@ export function previewPrices(
     okxFallback: counts("okx_usdt_fallback"),
     details,
   };
+}
+
+export function previewPriceHistory(
+  observation: number,
+  instrument: string,
+  scope: CollectionPriceDetail["scope"],
+): CollectionPriceHistory {
+  const { targetAt, details } = previewPrices(observation, false);
+  const asOf = new Date(observation).toISOString();
+  const row = details?.find((detail) => detail.instrument === instrument && detail.scope === scope);
+  if (!targetAt || !row) return { asOf, rows: [] };
+  const { previousSuccess, ...evidence } = row;
+  const rows: CollectionPriceHistory["rows"] = [{ ...evidence, targetAt }];
+  const earlier = previousSuccess ?? evidence.price;
+  if (earlier) {
+    const earlierTarget = new Date(observation - 30 * 60_000).toISOString();
+    rows.push({
+      instrument, scope, status: "succeeded", targetAt: earlierTarget,
+      price: { ...earlier, marketAt: earlierTarget, collectedAt: earlierTarget },
+      collectedAt: earlierTarget, reason: "", retryReason: "", retryCount: null, nextRetryAt: null,
+    });
+  }
+  return { asOf, rows };
 }
