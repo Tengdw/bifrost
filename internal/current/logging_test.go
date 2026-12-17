@@ -28,7 +28,7 @@ func TestBatchLogsFailedPersistence(t *testing.T) {
 		return binance.Result{Complete: true, ObservedAt: BatchTime(ctx)}, nil
 	})
 	batch := uuid()
-	service.runBatch([]Task{{Batch: batch, Account: uuid(), Wallet: "spot"}}, time.Now(), time.Time{}, manualRefresh, false)
+	service.runBatch([]Task{{Batch: batch, Account: uuid(), Wallet: "spot"}}, time.Now(), time.Time{}, manualRefresh, false, nil)
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected two storage failures and one summary, got %d", len(lines))
