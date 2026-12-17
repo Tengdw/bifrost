@@ -642,7 +642,7 @@ paths:
               schema:
                 "$ref": "#/components/schemas/HoldingPage"
         '409':
-          description: 批次正在运行，或同批次的持仓行集已变化。收到 holding_rows_changed 时丢弃已读页面并从无游标的第一页重读。
+          description: 批次正在运行，或同批次的持仓行内容已变化（包括数量、报价状态或估值证据）。收到 holding_rows_changed 时丢弃已读页面并从无游标的第一页重读。
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1863,7 +1863,7 @@ components:
           description: 按目标时点由 Go 选用的实际估值来源及金额，可含沿用或回补。数量或价格不可用时对应金额留空。
         price:
           type: object
-          description: 同批冻结的 USD 报价；无合格报价时不返回。
+          description: 本行实采金额采用的 USD 报价，含同轮恢复时冻结的报价。无合格报价时省略。
           required: [priceUsd, source, pricedAt, path]
           properties:
             priceUsd: {"$ref": "#/components/schemas/Decimal"}
@@ -2173,7 +2173,9 @@ components:
         equityFallback:
           enum: [market_closed, session_no_trades, null]
           description: 此价格采用此前已核验行情的依据。保留原时段和市场时间。旧记录及普通报价为空。
-        marketAt: {$ref: '#/components/schemas/DiagnosticTime'}
+        marketAt:
+          $ref: '#/components/schemas/DiagnosticTime'
+          description: 报价所属的市场时间。组合报价取盘口与汇率两腿中较早的市场时间。
         collectedAt:
           $ref: '#/components/schemas/DiagnosticTime'
           description: 实采报价的实际取得时间。组合报价取报价与汇率中较晚的取得时间。

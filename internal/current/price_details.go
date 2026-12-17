@@ -53,7 +53,8 @@ const priceTaskEvidenceQuery = `
 	LEFT JOIN bifrost.price_observation_failures failure ON $1 AND q.state='failed'
 		AND failure.instrument=p.instrument AND failure.scope=q.scope AND failure.target_at=p.target_at AND failure.origin='live'
 	LEFT JOIN LATERAL (
-		SELECT reference_price,fx_rate,inverse,source,source_session,equity_fallback,market_at,greatest(received_at,fx_received_at) AS collected_at
+		SELECT reference_price,fx_rate,inverse,source,source_session,equity_fallback,
+			least(market_at,fx_market_at) AS market_at,greatest(received_at,fx_received_at) AS collected_at
 		FROM bifrost.price_observations
 		WHERE $1 AND instrument=p.instrument AND scope=q.scope AND origin='live'
 		  AND target_at <= p.target_at

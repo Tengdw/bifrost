@@ -110,12 +110,16 @@ func TestProviderIntradayHTTP(t *testing.T) {
 					body = tt.lines
 				case "/quote/quotes":
 					body = tt.quote
+				case "/quote/history-candlesticks":
+					body = `{"symbol":"MU.US","candlesticks":[]}`
+				case "/quote/trades":
+					body = `{"symbol":"MU.US","trades":[]}`
 				default:
 					t.Fatalf("unexpected intraday path %q", req.URL.Path)
 				}
 				if req.URL.Path != "/quote/markets/trading-days" {
 					expected := `["MU.US"]`
-					if req.URL.Path == "/quote/intraday" {
+					if req.URL.Path == "/quote/intraday" || req.URL.Path == "/quote/history-candlesticks" || req.URL.Path == "/quote/trades" {
 						expected = `"MU.US"`
 					}
 					if string(query.Symbol) != expected || body == "" {
@@ -135,7 +139,10 @@ func TestProviderIntradayHTTP(t *testing.T) {
 				wantPaths = append(wantPaths, "/quote/intraday")
 			}
 			if tt.quote != "" {
-				wantPaths = append(wantPaths, "/quote/quotes")
+				wantPaths = append(wantPaths, "/quote/history-candlesticks", "/quote/quotes")
+				if tt.source == "" {
+					wantPaths = append(wantPaths, "/quote/trades")
+				}
 			}
 			if !slices.Equal(paths, wantPaths) {
 				t.Fatalf("paths = %v, want %v", paths, wantPaths)

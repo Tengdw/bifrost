@@ -302,12 +302,13 @@ type sessionTick struct {
 }
 
 func (t sessionTick) matches(window sessionWindow) bool {
-	session := map[collection.EquitySession]quotev1.TradeSession{
+	session, ok := map[collection.EquitySession]quotev1.TradeSession{
+		collection.EquityRegular:    quotev1.TradeSession_NORMAL_TRADE,
 		collection.EquityPreMarket:  quotev1.TradeSession_PRE_TRADE,
 		collection.EquityPostMarket: quotev1.TradeSession_POST_TRADE,
 		collection.EquityOvernight:  quotev1.TradeSession_OVERNIGHT_TRADE,
 	}[window.session]
-	return t.session == session && !t.at.Before(window.start) && t.at.Before(window.end)
+	return ok && t.session == session && !t.at.Before(window.start) && t.at.Before(window.end)
 }
 
 // recentTrades checks the symbol in the raw response because the SDK only returns the trades.
