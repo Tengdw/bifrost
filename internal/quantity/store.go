@@ -112,13 +112,17 @@ type confirmationFacts struct {
 // Record appends one wallet attempt. A repeat of the same scope and ID is a
 // no-op. A new complete observation must follow the existing confirmations.
 func (s *Store) Record(ctx context.Context, scope Scope, obs Observation) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.RecordTx(ctx, tx, scope, obs)
+	})
+}
+
+// RecordTx appends a live observation in the caller's transaction.
+func (s *Store) RecordTx(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation) error {
 	if err := validateObservation(scope, obs); err != nil {
 		return err
 	}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return record(ctx, tx, scope, obs, false)
-	})
-	if err != nil {
+	if err := record(ctx, tx, scope, obs, false); err != nil {
 		return fmt.Errorf("record wallet quantity: %w", err)
 	}
 	return nil

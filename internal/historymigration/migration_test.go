@@ -21,9 +21,9 @@ import (
 func TestInterruptedMigrationResumesIntoLaterObservations(t *testing.T) {
 	ctx, pool := openMigrationDB(t)
 
-	var account, first, second, later string
+	var account, first, second, live, later string
 	if err := pool.QueryRow(ctx, `SELECT gen_random_uuid()::text,gen_random_uuid()::text,
-		gen_random_uuid()::text,gen_random_uuid()::text`).Scan(&account, &first, &second, &later); err != nil {
+		gen_random_uuid()::text,gen_random_uuid()::text,gen_random_uuid()::text`).Scan(&account, &first, &second, &live, &later); err != nil {
 		t.Fatal(err)
 	}
 	mustExec := func(statement string, args ...any) {
@@ -50,6 +50,15 @@ func TestInterruptedMigrationResumesIntoLaterObservations(t *testing.T) {
 	mustExec(`INSERT INTO bifrost.current_items(batch_id,account_id,wallet,item_key,asset,asset_class,quantity,price_usd,usd_value,quote_info)
 		VALUES($1,$2,'spot','BTC','BTC','other',2,90000,180000,
 			jsonb_build_object('source','synthetic','path','BTC/USD','pricedAt',$3::timestamptz))`, first, account, at)
+	liveAt := at.Add(time.Minute)
+	mustExec(`INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes,target_at)
+		VALUES($1,$2,jsonb_build_array($3::text),jsonb_build_object($3::text,
+		jsonb_build_object('provider','binance','scopes',jsonb_build_array('spot'))),$4)`,
+		live, liveAt, account, liveAt.Truncate(15*time.Minute))
+	mustExec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state,observed_at,payload,quantity_complete)
+		VALUES($1,$2,'spot','succeeded',$3,jsonb_build_object('ObservedAt',$3::timestamptz,'Complete',true),true)`,
+		live, account, liveAt)
+
 	store := historymigration.New(pool)
 	stopped := errors.New("synthetic interruption after first commit")
 	_, err := store.Migrate(ctx, end, 0, func(ref historymigration.BatchRef) error {
@@ -72,7 +81,7 @@ func TestInterruptedMigrationResumesIntoLaterObservations(t *testing.T) {
 	}
 	var resumed []string
 	if _, err := store.Migrate(ctx, end, 0, func(ref historymigration.BatchRef) error {
-		if ref.ID == first || ref.ID == second {
+		if ref.ID == first || ref.ID == second || ref.ID == live {
 			resumed = append(resumed, ref.ID)
 		}
 		return nil
@@ -84,7 +93,7 @@ func TestInterruptedMigrationResumesIntoLaterObservations(t *testing.T) {
 	}
 	var findings []historymigration.Finding
 	verified, err := store.Verify(ctx, end, func(f historymigration.Finding) error {
-		if f.BatchRef.ID == first || f.BatchRef.ID == second {
+		if f.BatchRef.ID == first || f.BatchRef.ID == second || f.BatchRef.ID == live {
 			findings = append(findings, f)
 		}
 		return nil

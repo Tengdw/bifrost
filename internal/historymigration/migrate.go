@@ -76,7 +76,7 @@ func nextBatch(ctx context.Context, tx pgx.Tx, through time.Time, cursor *BatchR
 	}
 	var ref BatchRef
 	err := tx.QueryRow(ctx, `SELECT b.id::text,b.requested_at
-		FROM bifrost.current_batches b WHERE b.requested_at <= $1
+		FROM bifrost.current_batches b WHERE b.requested_at <= $1 AND b.target_at IS NULL
 		AND ($2::timestamptz IS NULL OR (b.requested_at,b.id)>($2,$3::uuid))
 		AND (NOT $4 OR (
 			NOT EXISTS(SELECT 1 FROM bifrost.historical_snapshot_batches h WHERE h.batch_id=b.id)

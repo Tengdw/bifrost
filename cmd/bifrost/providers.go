@@ -38,7 +38,7 @@ func binanceInstitution(client *http.Client, synthetic bool, ignored []string, e
 			if synthetic {
 				reader = exchange.Synthetic{B: c.APIKey == "demo-b"}
 			}
-			collector := binance.Collector{Client: reader, Prices: prices, IgnoredAssets: ignored, EquityQuotes: equityQuotes, SnapshotAt: current.BatchTime(ctx)}
+			collector := binance.Collector{Client: reader, Prices: prices, IgnoredAssets: ignored, EquityQuotes: equityQuotes, SnapshotAt: current.BatchTime(ctx), QuantityOnly: current.QuantityOnly(ctx)}
 			return collector.Collect(ctx, scope)
 		},
 		startReplay: func(ctx context.Context, pool *pgxpool.Pool, service *accounts.Service) func(string, string) {
@@ -74,7 +74,7 @@ func okxInstitution(client *http.Client, synthetic bool) institution {
 		collect: func(ctx context.Context, id, scope string, c accounts.Credentials, prices *collection.PriceBook) (collection.Result, error) {
 			collector := okx.Collector{
 				AccountID: id, BatchAt: current.BatchTime(ctx), Client: reader,
-				Credentials: c.OKX(), Valuations: valuations,
+				Credentials: c.OKX(), Valuations: valuations, QuantityOnly: current.QuantityOnly(ctx),
 			}
 			return collector.Collect(ctx, scope, prices)
 		},

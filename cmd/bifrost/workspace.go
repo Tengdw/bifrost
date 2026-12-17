@@ -96,6 +96,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		}
 		srv := registry.currentService(ctx, pool, a)
 		srv.SetRequestGate(requestGate)
+		srv.EnableIndependentSnapshots(equityQuotes)
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
 		srv.LoadPrices = func(ctx context.Context, includesOKX bool) *collection.PriceBook {
 			if mode == "synthetic" {

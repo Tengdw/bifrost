@@ -30,9 +30,9 @@ func (Synthetic) Verify(_ context.Context, c accounts.Credentials) (string, erro
 	return "", errors.New("unknown synthetic account")
 }
 func (Synthetic) Prices(at time.Time) *collection.PriceBook {
-	usdtUSD := collection.Quote{Price: decimal.RequireFromString("0.998"), Path: "USDT/USD", Source: "synthetic", PricedAt: at}
-	usdcUSD := collection.Quote{Price: decimal.RequireFromString("0.96"), Path: "USDC/USD", Source: "synthetic", PricedAt: at}
-	btcUSDC := collection.Quote{Price: decimal.NewFromInt(62500), Path: "BTC/USDC", Source: "synthetic", PricedAt: at}
+	usdtUSD := collection.Quote{Price: decimal.RequireFromString("0.998"), Path: "USDT/USD", Source: "synthetic", PricedAt: at, ReceivedAt: at}
+	usdcUSD := collection.Quote{Price: decimal.RequireFromString("0.96"), Path: "USDC/USD", Source: "synthetic", PricedAt: at, ReceivedAt: at}
+	btcUSDC := collection.Quote{Price: decimal.NewFromInt(62500), Path: "BTC/USDC", Source: "synthetic", PricedAt: at, ReceivedAt: at}
 	return collection.FreezeStablePrices(nil, map[string]collection.Quote{"BTC": btcUSDC}, &usdtUSD, &usdcUSD)
 }
 func (s Synthetic) Do(_ context.Context, method, path string, q url.Values, out any) error {

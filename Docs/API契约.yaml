@@ -863,6 +863,26 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Problem"
+  "/sync/{batchId}/observations":
+    get:
+      operationId: getSyncObservations
+      summary: 查看批次的独立数量结果和共享行情任务
+      parameters:
+      - name: batchId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 旧批次的 targetAt 为 null，独立任务列表为空。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SyncObservations'}
+        default:
+          description: 请检查批次 ID、权限或服务状态。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
   "/replay":
     get:
       operationId: replayPosition
@@ -1732,6 +1752,7 @@ components:
         retryStage: {$ref: '#/components/schemas/SyncStatus/properties/retryStage'}
         retryPage: {$ref: '#/components/schemas/SyncStatus/properties/retryPage'}
         nextRetryAt: {$ref: '#/components/schemas/SyncStatus/properties/nextRetryAt'}
+        targetAt: {type: string, format: date-time, description: 独立采集目标时点。复用在途任务时随原批次返回。}
         batchId:
           type: string
           format: uuid
@@ -1762,6 +1783,7 @@ components:
         retryPage: {type: [integer, 'null'], minimum: 1, description: 分页请求失败时记录从 1 开始的页码。}
         nextRetryAt: {type: [string, 'null'], format: date-time, description: 运行中任务等待再次发起请求的预计时间。}
         positionReason: {type: string, description: 独立仓位明细存在覆盖缺口时返回}
+        targetAt: {type: string, format: date-time, description: 独立采集目标时点。复用在途任务时随原批次返回。}
         batchId:
           type: string
           format: uuid
@@ -1788,6 +1810,56 @@ components:
           type:
           - string
           - 'null'
+    ObservationExecution:
+      type: object
+      required: [state, reason, startedAt, finishedAt, durationMs]
+      properties:
+        state: {type: string}
+        reason: {type: [string, 'null']}
+        startedAt: {type: [string, 'null'], format: date-time}
+        finishedAt: {type: [string, 'null'], format: date-time}
+        durationMs: {type: [integer, 'null'], format: int64, minimum: 0}
+    SyncObservations:
+      type: object
+      required: [batchId, targetAt, expectedScopes, quantities, prices]
+      properties:
+        batchId: {type: string, format: uuid}
+        targetAt: {type: [string, 'null'], format: date-time}
+        expectedScopes:
+          type: object
+          description: 批次预期范围，按账号 UUID 索引。
+          additionalProperties:
+            type: object
+            required: [provider, scopes, positionScopes]
+            properties:
+              provider: {type: string}
+              scopes: {type: array, items: {type: string}}
+              positionScopes: {type: [array, 'null'], items: {type: string}}
+        quantities:
+          type: array
+          items:
+            allOf:
+            - $ref: '#/components/schemas/ObservationExecution'
+            - type: object
+              required: [accountId, wallet, observedAt]
+              properties:
+                accountId: {type: string, format: uuid}
+                wallet: {type: string}
+                state: {enum: [running, complete, partial, failed, interrupted]}
+                observedAt: {type: [string, 'null'], format: date-time}
+        prices:
+          type: array
+          description: 同一 targetAt 的全工作区共享标的行情任务。
+          items:
+            allOf:
+            - $ref: '#/components/schemas/ObservationExecution'
+            - type: object
+              required: [instrument, okxFallbackState, okxFallbackReason]
+              properties:
+                instrument: {type: string}
+                state: {enum: [running, succeeded, failed, interrupted]}
+                okxFallbackState: {type: [string, 'null'], enum: [succeeded, failed, null]}
+                okxFallbackReason: {type: [string, 'null']}
     Problem:
       type: object
       required:
