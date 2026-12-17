@@ -28,7 +28,10 @@ import { accountLabel } from "../../shared/accountScopes";
 
 type Load<T> =
   | { state: "ready"; data: T; key: string }
-  | { state: "error" | "unauthorized" | "running"; key: string };
+  | {
+      state: "error" | "unauthorized" | "running" | "anchor_expired";
+      key: string;
+    };
 
 function observe<T>(
   pending: Promise<T>,
@@ -47,7 +50,11 @@ function observe<T>(
           state:
             error instanceof RequestError && error.status === 401
               ? "unauthorized"
-              : "error",
+              : error instanceof RequestError &&
+                  error.status === 409 &&
+                  error.code === "valuation_anchor_expired"
+                ? "anchor_expired"
+                : "error",
           key,
         });
       }
@@ -68,7 +75,7 @@ function historyNotice(
   waiting: boolean,
   onRetry: () => void,
 ) {
-  if (result?.state === "error") {
+  if (result?.state === "error" || result?.state === "anchor_expired") {
     return (
       <div className="overview-read-status" role="alert">
         <span>{label}读取失败</span>
@@ -96,12 +103,11 @@ export function DashboardPage({
   independentSnapshots?: boolean;
   onUnauthorized: () => void;
 }) {
-  const [latestDate, setLatestDate] = useState(shanghaiDate);
-  const maxMonth = latestDate.slice(0, 7);
-  const [selection, setSelection] = useState<DashboardSelection>({
+  const [localDate, setLocalDate] = useState(shanghaiDate);
+  const [requestedSelection, setSelection] = useState<DashboardSelection>({
     account: allAccounts,
     range: 30,
-    month: maxMonth,
+    month: "",
   });
   const [revision, setRevision] = useState(0);
   const [todayRevision, retryToday] = useState(0);
@@ -115,11 +121,10 @@ export function DashboardPage({
   const [performance, setPerformance] = useState<Load<Performance>>();
   const [calendar, setCalendar] = useState<Load<Calendar>>();
 
-  const accountId = selection.account;
-  const { range, month } = selection;
+  const { account: accountId, range } = requestedSelection;
   const dayKey = JSON.stringify([
     accountId,
-    latestDate,
+    independentSnapshots ? null : localDate,
     revision,
     independentSnapshots,
   ]);
@@ -133,11 +138,18 @@ export function DashboardPage({
   const historyAnchor = independentSnapshots
     ? readyOverview?.independent
     : undefined;
+  const latestDate = historyAnchor
+    ? shanghaiDate(new Date(historyAnchor.asOf))
+    : localDate;
+  const maxMonth = latestDate.slice(0, 7);
+  const month = requestedSelection.month || maxMonth;
+  const selection = { ...requestedSelection, month };
   const historyKey = JSON.stringify([
     dayKey,
     batchId,
     historyAnchor?.targetAt,
     historyAnchor?.asOf,
+    historyAnchor?.valuationId,
   ]);
   const todayHistoryAvailable = !independentSnapshots || Boolean(historyAnchor);
   const todayKey = [historyKey, todayRevision].join("/");
@@ -176,13 +188,8 @@ export function DashboardPage({
   }, maxMonth);
 
   function select(next: DashboardSelection) {
-    const date = shanghaiDate();
-    setLatestDate(date);
-    setSelection(
-      next.month === selection.month && next.month === maxMonth
-        ? { ...next, month: date.slice(0, 7) }
-        : next,
-    );
+    if (!independentSnapshots) setLocalDate(shanghaiDate());
+    setSelection({ ...next, month: next.month === maxMonth ? "" : next.month });
   }
 
   function reload() {
@@ -369,19 +376,25 @@ export function DashboardPage({
         currentToday,
         "今日明细",
         historyAvailable && todayHistoryAvailable,
-        () => retryToday((value) => value + 1),
+        currentToday?.state === "anchor_expired"
+          ? reload
+          : () => retryToday((value) => value + 1),
       )}
       performanceNotice={historyNotice(
         currentPerformance,
         "收益走势",
         historyWaiting,
-        () => retryPerformance((value) => value + 1),
+        currentPerformance?.state === "anchor_expired"
+          ? reload
+          : () => retryPerformance((value) => value + 1),
       )}
       calendarNotice={historyNotice(
         currentCalendar,
         "日历",
         historyWaiting,
-        () => retryCalendar((value) => value + 1),
+        currentCalendar?.state === "anchor_expired"
+          ? reload
+          : () => retryCalendar((value) => value + 1),
       )}
       minMonth={minMonth}
       latestDate={latestDate}

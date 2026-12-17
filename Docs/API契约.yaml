@@ -349,16 +349,15 @@ paths:
       - name: basis
         in: query
         schema: {type: string, enum: [latest]}
-        description: 当前资产分析按 asOf 选择启用账号和钱包范围，仍按 targetAt 限定观察目标。历史查询省略此参数。
+        description: 当前资产分析使用 latest。省略两个时间参数时，由服务端以请求时刻为 asOf，将其向下取整到北京时间整刻作为 targetAt。当前账号和钱包范围按 asOf 选择。历史时点查询省略 basis。
       - name: targetAt
         in: query
-        required: true
         schema: {type: string, format: date-time}
-        description: 选择不晚于此时的观测目标。
+        description: 选择不晚于此时的观察目标。仅 basis=latest 且同时省略 asOf 时可省略。
       - name: asOf
         in: query
         schema: {type: string, format: date-time}
-        description: 限定实际观察和市场时刻，不早于 targetAt；默认等于 targetAt。已验证的历史行情回补可以事后取得。
+        description: 显式时点查询时限定实际观察和市场时刻，默认等于 targetAt。不得早于 targetAt，latest 也不得晚于服务端当前时间。已验证的历史行情回补可以事后取得。
       - name: accountIds
         in: query
         style: form
@@ -444,6 +443,7 @@ paths:
       - "$ref": "#/components/parameters/HistoryBatch"
       - $ref: '#/components/parameters/HistoryTarget'
       - $ref: '#/components/parameters/HistoryCutoff'
+      - $ref: '#/components/parameters/HistoryValuation'
       - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
@@ -461,7 +461,7 @@ paths:
       - name: days
         in: query
         required: false
-        description: basis=latest 时最后一天为北京时间今天。旧路径使用 batchId，独立快照使用固定 targetAt 和 asOf。默认截至最近已结束日。
+        description: basis=latest 时最后一天为北京时间今天。旧路径使用 batchId，独立快照使用主卡返回的估值锚点。默认截至最近已结束日。
         schema:
           type: integer
           enum:
@@ -491,6 +491,7 @@ paths:
       - "$ref": "#/components/parameters/HistoryBatch"
       - $ref: '#/components/parameters/HistoryTarget'
       - $ref: '#/components/parameters/HistoryCutoff'
+      - $ref: '#/components/parameters/HistoryValuation'
       - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: accountIds
         in: query
@@ -534,6 +535,7 @@ paths:
       - "$ref": "#/components/parameters/HistoryBatch"
       - $ref: '#/components/parameters/HistoryTarget'
       - $ref: '#/components/parameters/HistoryCutoff'
+      - $ref: '#/components/parameters/HistoryValuation'
       - "$ref": "#/components/parameters/ExcludeUnhealthy"
       - name: date
         in: path
@@ -931,7 +933,7 @@ components:
       in: query
       description: |-
         day_close 按请求从持久化的原始快照计算：日期 D 取北京时间 [D 00:00, D+1 00:00) 内覆盖所选范围且权益完整的最后一个同批快照；较晚批次不完整时回退到当天较早的完整同批快照，不跨批拼接。零点属于当天，D 日期初等于 D-1 日按同一规则选出的日末。无合格快照时对应权益为空。
-        独立快照开关开启时，已结束日取北京时间 23:45，沿用前一日的期末作为次日期初。latest 的今日值复用同一 targetAt 和 asOf。
+        独立快照开关开启时，已结束日取北京时间 23:45，沿用前一日的期末作为次日期初。latest 的今日值复用主卡返回的 valuationId、targetAt 和 asOf。
         旧路径下，latest 对今天使用调用方传入的 batchId，省略时按请求选取最新批次。同屏的 performance、calendar 和日期明细应复用 overview 返回的 batchId。该批次不完整时保留缺口。此前日期仍按 day_close 规则选值。采集标记继续保留，日历结果不持久化。
       schema: {type: string, enum: [day_close, latest], default: day_close}
     HistoryBatch:
@@ -949,6 +951,11 @@ components:
       in: query
       description: 独立快照开启且指定 targetAt 时可用。复制同屏 /valuation 返回的 asOf，限定本轮实际观察截止，并用于今日账号范围和沿用时长；默认等于 targetAt。不得早于 targetAt 或晚于服务端当前时间。
       schema: {type: string, format: date-time}
+    HistoryValuation:
+      name: valuationId
+      in: query
+      description: 独立快照开启且 basis=latest 时可用。同屏请求传入 /valuation 返回的 valuationId、targetAt、asOf 和相同账号选区，以复用已读到的今日估值。锚点最多保留 30 分钟，容量满时淘汰最早的锚点。锚点因跨日、重启或淘汰而不可用，或与请求不匹配时，返回 409 valuation_anchor_expired。重新请求最新估值后更新同屏各视图。
+      schema: {type: string, format: uuid}
   requestBodies:
     WebAuthnResponse:
       description: 浏览器 PublicKeyCredential.toJSON() 的结果。待验证的挑战由同源 Cookie 关联，仅能使用一次。
@@ -1138,6 +1145,10 @@ components:
         properties:
           targetAt: {type: string, format: date-time}
           asOf: {type: string, format: date-time}
+          valuationId:
+            type: string
+            format: uuid
+            description: basis=latest 时返回。历史视图复用该标识对应的今日估值结果。
           accounts:
             type: array
             items: {$ref: '#/components/schemas/AccountValuation'}

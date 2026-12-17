@@ -28,6 +28,6 @@ Blocked by: [06 沿用估值与跨钱包重复计算防护](./06-valuation.md)
 
 ## 下游接口
 
-- UI 从 `GET /api/v1/valuation?basis=latest` 的响应取得 `targetAt` 和 `asOf`。走势 `GET /api/v1/performance`、月历 `GET /api/v1/calendar` 和今日日期明细 `GET /api/v1/calendar/{date}` 将同一对值随 `basis=latest` 及同一账号选区传回，且不传 `batchId`。
+- UI 从 `GET /api/v1/valuation?basis=latest` 的响应取得服务端确定的 `targetAt` 和 `asOf`，以及 `valuationId`。走势 `GET /api/v1/performance`、月历 `GET /api/v1/calendar` 和今日日期明细 `GET /api/v1/calendar/{date}` 随 `basis=latest` 及同一账号选区传回这三个值。锚点失效时由重试按钮重新读取最新估值，再更新同屏视图。
 - 独立历史返回 `independentSnapshots`、`comparison` 及逐日的 `openingValuation`、`closingValuation`。比较范围包含纳入账号、排除原因和端点时刻。月历另提供基于端点的 `pnlUsd`、`returnRate`、`netFlowUsd`，逐日合计字段仍可供旧客户端使用。
 - 09 可沿用历史 23:45 估值入口接入行情回补。12 通过服务端 `current.Service.IndependentSnapshots` 和受保护能力接口的 `independentSnapshots` 切换读取。当前能力仍默认关闭。

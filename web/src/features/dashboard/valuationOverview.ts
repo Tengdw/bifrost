@@ -71,6 +71,7 @@ export function valuationOverview(
     independent: {
       targetAt: result.targetAt,
       asOf: result.asOf,
+      valuationId: result.valuationId,
       estimated: result.estimated,
       classes: distribution.classes.map((row) =>
         allocation(row, assetClassLabel(row.key)),
