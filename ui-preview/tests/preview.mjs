@@ -56,6 +56,9 @@ try {
     await quantity.getByText("成功 7", { exact: true }).waitFor();
     const priceTime = await prices.locator("time").getAttribute("datetime");
     const selected = page.getByLabel("账号范围", { exact: true });
+    await selected.selectOption("1");
+    await quantity.getByText("成功 3", { exact: true }).waitFor();
+    const otherQuantityTime = await quantity.locator("time").getAttribute("datetime");
     await selected.selectOption("0");
     await quantity.getByText("成功 4", { exact: true }).waitFor();
     assert.equal(await prices.locator("time").getAttribute("datetime"), priceTime);
@@ -71,6 +74,13 @@ try {
     assert.equal(await quantity.getByText("进行中 4", { exact: true }).count(), 0);
     assert.equal(await quantity.locator("time").getAttribute("datetime"), newQuantityTime);
     assert.equal(await prices.locator("time").getAttribute("datetime"), priceTime);
+    await selected.selectOption("1");
+    await quantity.getByText("成功 3", { exact: true }).waitFor();
+    assert.equal(await quantity.locator("time").getAttribute("datetime"), otherQuantityTime);
+    await selected.selectOption("all");
+    await quantity.getByText("成功 4", { exact: true }).waitFor();
+    assert.equal(await quantity.locator("time").getAttribute("datetime"), newQuantityTime);
+    await selected.selectOption("0");
     await button("采集失败").click();
     await quantity.getByText("读取失败", { exact: true }).waitFor();
     await button("立即采集").click();

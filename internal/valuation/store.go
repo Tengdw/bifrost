@@ -37,6 +37,21 @@ var ErrInvalidRequest = errors.New("invalid valuation time or account scope")
 // At fixes the selection once in a repeatable read transaction. A query error
 // aborts the result, while missing observations are represented as unknown.
 func (s Store) At(ctx context.Context, request Request) (Result, error) {
+	var result Result
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		result, err = ReadAt(ctx, tx, request)
+		return err
+	})
+	if err != nil {
+		return Result{}, fmt.Errorf("read time-point valuation: %w", err)
+	}
+	return result, nil
+}
+
+// ReadAt uses the caller's snapshot so related collection evidence can be read consistently.
+// The caller must use a repeatable-read transaction.
+func ReadAt(ctx context.Context, tx pgx.Tx, request Request) (Result, error) {
 	if request.AsOf.IsZero() {
 		request.AsOf = request.TargetAt
 	}
@@ -45,41 +60,35 @@ func (s Store) At(ctx context.Context, request Request) (Result, error) {
 		return Result{}, ErrInvalidRequest
 	}
 	result := Result{TargetAt: request.TargetAt, AsOf: request.AsOf, Accounts: []Account{}}
-	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		r := reader{tx: tx, prices: make(map[priceKey]priceSelection), request: request}
-		scopes := request.Scopes
-		if scopes == nil {
-			var err error
-			scopes, err = r.accountScopes(ctx)
-			if err != nil {
-				return fmt.Errorf("read account scopes: %w", err)
-			}
+	r := reader{tx: tx, prices: make(map[priceKey]priceSelection), request: request}
+	scopes := request.Scopes
+	if scopes == nil {
+		var err error
+		scopes, err = r.accountScopes(ctx)
+		if err != nil {
+			return Result{}, fmt.Errorf("read account scopes: %w", err)
 		}
-		var portfolio total
-		seen := make(map[string]bool, len(scopes))
-		for _, scope := range scopes {
-			if scope.AccountID == "" || scope.Provider == "" || len(scope.Wallets) == 0 || seen[scope.AccountID] {
-				return ErrInvalidRequest
-			}
-			wallets := slices.Clone(scope.Wallets)
-			slices.Sort(wallets)
-			if slices.Contains(wallets, "") || len(slices.Compact(wallets)) != len(scope.Wallets) {
-				return ErrInvalidRequest
-			}
-			seen[scope.AccountID] = true
-			account, err := r.account(ctx, scope)
-			if err != nil {
-				return fmt.Errorf("value account %s: %w", scope.AccountID, err)
-			}
-			result.Accounts = append(result.Accounts, account)
-			portfolio.addGroup(account.Totals)
-		}
-		result.Totals = portfolio.result()
-		return nil
-	})
-	if err != nil {
-		return Result{}, fmt.Errorf("read time-point valuation: %w", err)
 	}
+	var portfolio total
+	seen := make(map[string]bool, len(scopes))
+	for _, scope := range scopes {
+		if scope.AccountID == "" || scope.Provider == "" || len(scope.Wallets) == 0 || seen[scope.AccountID] {
+			return Result{}, ErrInvalidRequest
+		}
+		wallets := slices.Clone(scope.Wallets)
+		slices.Sort(wallets)
+		if slices.Contains(wallets, "") || len(slices.Compact(wallets)) != len(scope.Wallets) {
+			return Result{}, ErrInvalidRequest
+		}
+		seen[scope.AccountID] = true
+		account, err := r.account(ctx, scope)
+		if err != nil {
+			return Result{}, fmt.Errorf("value account %s: %w", scope.AccountID, err)
+		}
+		result.Accounts = append(result.Accounts, account)
+		portfolio.addGroup(account.Totals)
+	}
+	result.Totals = portfolio.result()
 	return result, nil
 }
 

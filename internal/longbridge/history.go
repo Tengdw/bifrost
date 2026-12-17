@@ -96,13 +96,15 @@ func historicalEquityQuote(ctx context.Context, client historicalMarketData, sym
 		return collection.Quote{}, false, nil
 	}
 	validBefore := day.closeValidBefore(at)
-	q, ok, err := historicalMinuteQuote(ctx, client, symbol, postMarketWindow(closedAt), at, validBefore)
-	if err != nil {
-		return collection.Quote{}, false, err
-	}
-	if ok {
-		q.EquityFallback = collection.EquityMarketClosed
-		return q, true, nil
+	for _, window := range day.priorExtendedWindows(closedAt, at) {
+		q, ok, err := historicalMinuteQuote(ctx, client, symbol, window, at, validBefore)
+		if err != nil {
+			return collection.Quote{}, false, err
+		}
+		if ok {
+			q.EquityFallback = collection.EquityMarketClosed
+			return q, true, nil
+		}
 	}
 	date := midnight(closedAt)
 	price, err := client.historicalClose(ctx, security, date, date, "DAY")
@@ -121,8 +123,11 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 	regular := window.session == collection.EquityRegular
 	// Longbridge returns post-market candles only in the all-sessions scope.
 	scope, session, source := 100, 2, "longbridge-post-market-1m-close"
-	if regular {
+	switch window.session {
+	case collection.EquityRegular:
 		scope, session, source = 0, 0, "longbridge-regular-1m-close"
+	case collection.EquityOvernight:
+		session, source = 3, "longbridge-overnight-1m-close"
 	}
 	bars, err := client.historyCandlesForSession(ctx, symbol+".US", window.day, "ONE_MINUTE", scope)
 	if err != nil {

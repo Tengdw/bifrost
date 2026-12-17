@@ -70,6 +70,17 @@ const startReplayDate = "2026-11-06";
 const initialObservation = Date.parse(latestDate + "T14:30:00+08:00");
 const initialBatch: Batch = { accounts: [0, 1], wallets: allWallets, targetAt: initialObservation };
 
+type AccountBatches = Partial<Record<AccountIndex, Batch>>;
+
+function latestBatch(batches: AccountBatches, indices: AccountIndex[]): Batch | undefined {
+  let latest: Batch | undefined;
+  for (const index of indices) {
+    const batch = batches[index];
+    if (batch && (!latest || batch.targetAt > latest.targetAt)) latest = batch;
+  }
+  return latest;
+}
+
 const readPreviewPriceHistory: typeof readCollectionPriceHistory =
   async (instrument, scope) => previewPriceHistory(initialObservation, instrument, scope);
 const observationClock = new Intl.DateTimeFormat("sv-SE", {
@@ -169,12 +180,9 @@ export function Collection({
 }: CollectionProps) {
   const amountsHidden = useAmountsHidden();
   const [walletSelection, setWalletSelection] = useState<Wallet[] | null>(null);
-  const [batch, setBatch] = useState(initialBatch);
-  const [quantityAttempt, setQuantityAttempt] = useState<{
-    batch: Batch;
-    state: "running" | "failed";
-    scenario: Scenario;
-  } | null>(null);
+  const [collected, setCollected] = useState<AccountBatches>({});
+  const [failed, setFailed] = useState<AccountBatches>({});
+  const [quantityAttempt, setQuantityAttempt] = useState<{ batch: Batch; scenario: Scenario } | null>(null);
   const [pending, setPending] = useState<"read" | "collect" | null>(null);
   const [feedback, setFeedback] = useState<{ scenario: Scenario; account: string; text: string } | null>(
     null,
@@ -186,6 +194,7 @@ export function Collection({
   const accountIndices: AccountIndex[] = account === "0" ? [0] : account === "1" ? [1] : [0, 1];
   const added = addedAccounts.find((item) => item.id === account);
   const enabled = accountIndices.filter((index) => !disabled.includes(String(index)));
+  const batch = latestBatch(collected, accountIndices) ?? initialBatch;
   const availableWallets = allWallets.filter((wallet) =>
     accountIndices.some((index) => accountWallets[index].includes(wallet)),
   );
@@ -220,18 +229,27 @@ export function Collection({
   function refresh(action: "read" | "collect") {
     if (pending || added || (action === "collect" && !selectedWallets.length)) return;
     const nextBatch = action === "collect" ? {
-      accounts: enabled,
+      accounts: enabled.filter((index) => selectedWallets.some((wallet) => accountWallets[index].includes(wallet))),
       wallets: selectedWallets,
-      targetAt: (quantityAttempt?.batch.targetAt ?? batch.targetAt) + 15 * 60 * 1000,
+      targetAt: Math.max(
+        latestBatch(collected, initialBatch.accounts)?.targetAt ?? initialObservation,
+        latestBatch(failed, initialBatch.accounts)?.targetAt ?? initialObservation,
+      ) + 15 * 60 * 1000,
     } : null;
-    if (nextBatch) setQuantityAttempt({ batch: nextBatch, state: "running", scenario });
+    if (nextBatch) setQuantityAttempt({ batch: nextBatch, scenario });
     setPending(action);
     setFeedback(null);
     timer.current = setTimeout(() => {
       timer.current = null;
       setPending(null);
+      setQuantityAttempt(null);
       if (scenario === "error") {
-        if (nextBatch) setQuantityAttempt({ batch: nextBatch, state: "failed", scenario });
+        if (nextBatch) {
+          setFailed((previous) => ({
+            ...previous,
+            ...Object.fromEntries(nextBatch.accounts.map((index) => [index, nextBatch])),
+          }));
+        }
         setFeedback({
           scenario,
           account,
@@ -240,8 +258,15 @@ export function Collection({
         return;
       }
       if (nextBatch) {
-        setBatch(nextBatch);
-        setQuantityAttempt(null);
+        setCollected((previous) => ({
+          ...previous,
+          ...Object.fromEntries(nextBatch.accounts.map((index) => [index, nextBatch])),
+        }));
+        setFailed((previous) => {
+          const remaining = { ...previous };
+          for (const index of nextBatch.accounts) delete remaining[index];
+          return remaining;
+        });
         if (scenario === "empty") onCollected();
       }
       setFeedback({ scenario, account, text: action === "read" ? "已重新读取示例批次。" : "模拟采集完成。" });
@@ -257,9 +282,13 @@ export function Collection({
           ? feedback.text
           : "";
 
-  const activeAttempt = quantityAttempt?.scenario === scenario ? quantityAttempt : null;
-  const quantityBatch = activeAttempt?.batch ?? batch;
-  const walletTasks = added || (scenario === "empty" && !activeAttempt) ? 0 : accountIndices
+  const running = quantityAttempt?.scenario === scenario &&
+    quantityAttempt.batch.accounts.some((index) => accountIndices.includes(index))
+    ? quantityAttempt.batch : undefined;
+  const failedBatch = scenario === "error" ? latestBatch(failed, accountIndices) : undefined;
+  const quantityBatch = running ?? failedBatch ?? batch;
+  const quantityState = running ? "running" : failedBatch ? "failed" : "succeeded";
+  const walletTasks = added || (scenario === "empty" && !running) ? 0 : accountIndices
     .flatMap((index) => allWallets.filter((wallet) => wasCollected(quantityBatch, index, wallet)))
     .length;
   const counts = (values: Partial<CollectionCounts> = {}): CollectionCounts => ({
@@ -319,10 +348,10 @@ export function Collection({
         >
           <CollectionProgress
             error={scenario === "error"}
-            quantityError={scenario === "error" && !activeAttempt}
+            quantityError={scenario === "error" && !running && !failedBatch}
             quantity={{
               targetAt: walletTasks ? new Date(quantityBatch.targetAt).toISOString() : null,
-              ...counts({ total: walletTasks, [activeAttempt?.state ?? "succeeded"]: walletTasks }),
+              ...counts({ total: walletTasks, [quantityState]: walletTasks }),
             }}
             prices={prices}
           />

@@ -12,6 +12,7 @@ import (
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/valuation"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -54,22 +55,57 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 		result.quantity[[2]string{run.Account, run.Wallet}] = state
 	}
 	if b.TargetAt != nil {
-		status := collectionObservations{BatchID: b.ID}
-		if err := s.readQuantityStatuses(ctx, &status); err != nil {
-			return result, fmt.Errorf("read holding quantity observations: %w", err)
-		}
-		for _, q := range status.Quantities {
-			state := holdingSnapshot{State: q.State, ObservedAt: q.ObservedAt}
-			if q.State == "complete" {
-				state.State = "succeeded"
+		err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			status := collectionObservations{BatchID: b.ID}
+			if err := readQuantityStatuses(ctx, tx, &status); err != nil {
+				return fmt.Errorf("read holding quantity observations: %w", err)
 			}
-			if q.Reason != nil {
-				state.Reason = holdingrequest.RecordedFailureCode(*q.Reason)
+			for _, q := range status.Quantities {
+				state := holdingSnapshot{State: q.State, ObservedAt: q.ObservedAt}
+				if q.State == "complete" {
+					state.State = "succeeded"
+				}
+				if q.Reason != nil {
+					state.Reason = holdingrequest.RecordedFailureCode(*q.Reason)
+				}
+				result.quantity[[2]string{q.Account, q.Wallet}] = state
 			}
-			result.quantity[[2]string{q.Account, q.Wallet}] = state
+			var scopes []valuation.AccountScope
+			for _, account := range b.Accounts {
+				meta := b.accountMetadata(account)
+				if len(meta.Scopes) != 0 {
+					scopes = append(scopes, valuation.AccountScope{AccountID: account, Provider: meta.Provider, Wallets: meta.Scopes})
+				}
+			}
+			if len(scopes) == 0 {
+				return nil
+			}
+			if err := readHoldingPriceTasks(ctx, tx, &result); err != nil {
+				return fmt.Errorf("read holding price tasks: %w", err)
+			}
+			asOf := s.now()
+			if next := b.TargetAt.Add(collectionInterval); asOf.After(next) {
+				asOf = next
+			}
+			if asOf.Before(*b.TargetAt) {
+				asOf = *b.TargetAt
+			}
+			valued, err := valuation.ReadAt(ctx, tx, valuation.Request{TargetAt: *b.TargetAt, AsOf: asOf, Scopes: scopes})
+			if err != nil {
+				return err
+			}
+			for _, account := range valued.Accounts {
+				for _, group := range account.Wallets {
+					result.valued[[2]string{account.AccountID, group.Wallet}] = group.Holdings
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return result, err
 		}
 	}
-	var scopes []valuation.AccountScope
+
 	for _, account := range b.Accounts {
 		meta := b.accountMetadata(account)
 		for _, name := range meta.Scopes {
@@ -84,37 +120,12 @@ func (s *Service) readHoldingSnapshots(ctx context.Context, b Batch, wallet stri
 			}
 			result.wallets = append(result.wallets, holdingWalletSnapshot{account, name, state})
 		}
-		if _, included := b.Expected[account]; included && len(meta.Scopes) != 0 {
-			scopes = append(scopes, valuation.AccountScope{AccountID: account, Provider: meta.Provider, Wallets: meta.Scopes})
-		}
-	}
-	if b.TargetAt == nil || len(scopes) == 0 {
-		return result, nil
-	}
-	if err := s.readHoldingPriceTasks(ctx, &result); err != nil {
-		return result, fmt.Errorf("read holding price tasks: %w", err)
-	}
-	asOf := s.now()
-	if next := b.TargetAt.Add(collectionInterval); asOf.After(next) {
-		asOf = next
-	}
-	if asOf.Before(*b.TargetAt) {
-		asOf = *b.TargetAt
-	}
-	valued, err := s.ValuationAt(ctx, valuation.Request{TargetAt: *b.TargetAt, AsOf: asOf, Scopes: scopes})
-	if err != nil {
-		return result, err
-	}
-	for _, account := range valued.Accounts {
-		for _, group := range account.Wallets {
-			result.valued[[2]string{account.AccountID, group.Wallet}] = group.Holdings
-		}
 	}
 	return result, nil
 }
 
-func (s *Service) readHoldingPriceTasks(ctx context.Context, result *holdingSnapshots) error {
-	rows, err := s.pool.Query(ctx, `SELECT instrument,state,COALESCE(reason,''),COALESCE(okx_fallback_state,''),COALESCE(okx_fallback_reason,'')
+func readHoldingPriceTasks(ctx context.Context, tx pgx.Tx, result *holdingSnapshots) error {
+	rows, err := tx.Query(ctx, `SELECT instrument,state,COALESCE(reason,''),COALESCE(okx_fallback_state,''),COALESCE(okx_fallback_reason,'')
 		FROM bifrost.collection_price_tasks WHERE target_at=$1`, result.target)
 	if err != nil {
 		return err
@@ -192,7 +203,7 @@ func (snap holdingSnapshots) carriedRows(run Run, provider, class string, actual
 	rows := []map[string]any{}
 	for _, h := range snap.valued[[2]string{run.Account, run.Wallet}] {
 		if actual[h.Key] || (class != "" && class != h.Class) || h.Quantity == nil || !h.Present ||
-			h.QuantitySource.ObservationID == run.BatchID || h.QuantitySource.TargetAt == nil || !h.QuantitySource.TargetAt.Before(*snap.target) {
+			h.QuantitySource.ObservationID == "" || h.QuantitySource.ObservationID == run.BatchID {
 			continue
 		}
 		item := holdings.Item{Key: h.Key, Asset: h.Asset, Class: h.Class, InstrumentID: h.InstrumentID,

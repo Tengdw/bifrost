@@ -77,40 +77,45 @@ func (p *Provider) extendedQuote(ctx context.Context, symbol string, day session
 	if err == nil {
 		return extendedTradeQuote(symbol, point, window, window.end), true, nil
 	}
-	client := p.client.(extendedMarketData) // sessionQuotes 已验证来源支持扩展时段。
-	if errors.Is(err, errFutureExtendedTrade) {
-		const maxRecentTrades = 1000
-		trades, err := client.recentTrades(ctx, symbol+".US", maxRecentTrades)
-		if err != nil {
-			return collection.Quote{}, false, err
-		}
-		var latest pricePoint
-		for _, tick := range trades {
-			if tick.matches(window) && !tick.at.Add(time.Second).After(at) && tick.at.After(latest.at) {
-				latest = tick.pricePoint
-			}
-		}
-		if latest.at.IsZero() {
-			return collection.Quote{}, false, collection.ErrEquitySessionUnverified
-		}
-		return extendedTradeQuote(symbol, latest, window, window.end), true, nil
-	}
-	if !errors.Is(err, errEmptyExtendedQuote) {
+	count := 1
+	switch {
+	case errors.Is(err, errFutureExtendedTrade), errors.Is(err, errUnavailableExtendedQuote):
+		count = maxRecentTrades
+	case errors.Is(err, errEmptyExtendedQuote):
+	default:
 		return collection.Quote{}, false, err
 	}
-	// 报价零值可能只是占位。仅在该标的的最新逐笔成交早于本时段时确认无成交。
-	trades, err := client.recentTrades(ctx, symbol+".US", 1)
+	client := p.client.(extendedMarketData) // sessionQuotes 已验证来源支持扩展时段。
+	sessionAvailable := !errors.Is(err, errUnavailableExtendedQuote)
+	trades, err := client.recentTrades(ctx, symbol+".US", count)
 	if err != nil {
 		return collection.Quote{}, false, err
 	}
-	if len(trades) != 1 || !trades[0].at.Before(window.start) {
+	if latest := latestSessionTick(trades, window, at); !latest.at.IsZero() {
+		return extendedTradeQuote(symbol, latest, window, window.end), true, nil
+	}
+	// 缺少时段快照时只接受经逐笔确认的成交。缺失本身无法确认该时段已开放且无成交。
+	if !sessionAvailable {
 		return collection.Quote{}, false, collection.ErrEquitySessionUnverified
 	}
-	q, ok, err := p.priorSessionQuote(ctx, symbol, day, day.lastClose(at), at, prices, &trades[0])
+	// 快照可能是在目标之后才更新。逐笔必须覆盖时段起点，才能确认目标前无成交。
+	coversStart := false
+	for _, tick := range trades {
+		if tick.at.Before(window.start) {
+			coversStart = true
+		}
+		if !tick.at.Before(window.start) && tick.at.Before(window.end) &&
+			!tick.at.Add(time.Second).After(at) && !tick.matches(window) {
+			return collection.Quote{}, false, collection.ErrEquitySessionUnverified
+		}
+	}
+	if !coversStart {
+		return collection.Quote{}, false, collection.ErrEquitySessionUnverified
+	}
+	q, ok, err := p.priorSessionQuote(ctx, symbol, day, day.lastClose(at), at, prices, trades, collection.EquityNoTrades)
 	if err == nil && !ok {
 		err = collection.ErrEquitySessionNoTrades
 	}
-	q.EquityFallback = collection.EquityNoTrades
 	return q, ok, err
 }
 
@@ -142,16 +147,12 @@ func (p *Provider) closedMarketQuote(ctx context.Context, symbol string, day ses
 	if err != nil {
 		return collection.Quote{}, false, err
 	}
-	q, ok, err := p.priorSessionQuote(ctx, symbol, day, closedAt, at, prices, nil)
-	q.EquityFallback = collection.EquityMarketClosed
-	return q, ok, err
+	return p.priorSessionQuote(ctx, symbol, day, closedAt, at, prices, nil, collection.EquityMarketClosed)
 }
 
-func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day sessions, closedAt, at time.Time, prices *quote.SecurityQuote, tick *sessionTick) (collection.Quote, bool, error) {
-	if closedAt.IsZero() {
-		return collection.Quote{}, false, nil
-	}
-	validBefore := day.closeValidBefore(at)
+// priorExtendedWindows lists completed extensions since the last regular close, newest first.
+func (day sessions) priorExtendedWindows(closedAt, at time.Time) []sessionWindow {
+	var windows []sessionWindow
 	nextOpen := day.nextOpen
 	if !day.open.IsZero() && at.Before(day.open) {
 		nextOpen = day.open
@@ -161,28 +162,74 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 		prevDay := nextDay.AddDate(0, 0, -1)
 		overnight := sessionWindow{collection.EquityOvernight, clockHour(prevDay, 20), clockHour(nextDay, 4), nextDay}
 		if overnightStartDay(prevDay) && overnight.start.After(closedAt) && !at.Before(overnight.end) {
-			if point, ok := priorSessionTrade(prices, overnight, at, tick); ok {
-				return extendedTradeQuote(symbol, point, overnight, validBefore), true, nil
-			}
+			windows = append(windows, overnight)
 		}
 	}
 	post := postMarketWindow(closedAt)
 	if !at.Before(post.end) {
-		if point, ok := priorSessionTrade(prices, post, at, tick); ok {
-			return extendedTradeQuote(symbol, point, post, validBefore), true, nil
+		windows = append(windows, post)
+	}
+	return windows
+}
+
+func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day sessions, closedAt, at time.Time, prices *quote.SecurityQuote, trades []sessionTick, fallback collection.EquityFallback) (collection.Quote, bool, error) {
+	if closedAt.IsZero() {
+		return collection.Quote{}, false, nil
+	}
+	validBefore := day.closeValidBefore(at)
+	needTrades := fallback == collection.EquityMarketClosed
+	var tradesErr error
+	for _, window := range day.priorExtendedWindows(closedAt, at) {
+		point, ok := priorSessionTrade(prices, window, at, trades)
+		if !ok && needTrades {
+			// 快照可能无盘后字段，或已被另一个交易日覆盖。
+			client := p.client.(extendedMarketData)
+			trades, tradesErr = client.recentTrades(ctx, symbol+".US", maxRecentTrades)
+			needTrades = false
+			point, ok = priorSessionTrade(prices, window, at, trades)
 		}
+		if ok {
+			q := extendedTradeQuote(symbol, point, window, validBefore)
+			q.EquityFallback = fallback
+			return q, true, nil
+		}
+		if client, ok := p.client.(historicalMarketData); ok && fallback == collection.EquityMarketClosed {
+			q, ok, err := historicalMinuteQuote(ctx, client, symbol, window, at, validBefore)
+			if ok {
+				q.EquityFallback = fallback
+				return q, true, nil
+			}
+			if err != nil {
+				return collection.Quote{}, false, errors.Join(tradesErr, err)
+			}
+		}
+	}
+	if tradesErr != nil {
+		return collection.Quote{}, false, tradesErr
 	}
 	q, ok, err := p.closeQuote(ctx, symbol, closedAt)
 	if ok {
-		q.ValidBefore, q.SourceSession = validBefore, collection.EquityRegular
+		q.ValidBefore, q.SourceSession, q.EquityFallback = validBefore, collection.EquityRegular, fallback
 	}
 	return q, ok, err
 }
 
-func priorSessionTrade(prices *quote.SecurityQuote, window sessionWindow, at time.Time, tick *sessionTick) (pricePoint, bool) {
+const maxRecentTrades = 1000
+
+func latestSessionTick(trades []sessionTick, window sessionWindow, at time.Time) pricePoint {
+	var latest pricePoint
+	for _, tick := range trades {
+		if tick.matches(window) && !tick.at.Add(time.Second).After(at) && tick.at.After(latest.at) {
+			latest = tick.pricePoint
+		}
+	}
+	return latest
+}
+
+func priorSessionTrade(prices *quote.SecurityQuote, window sessionWindow, at time.Time, trades []sessionTick) (pricePoint, bool) {
 	point, err := sessionTrade(prices, window, at)
-	if tick != nil && tick.matches(window) && !tick.at.Add(time.Second).After(at) && (err != nil || tick.at.After(point.at)) {
-		return tick.pricePoint, true
+	if tick := latestSessionTick(trades, window, at); !tick.at.IsZero() && (err != nil || tick.at.After(point.at)) {
+		return tick, true
 	}
 	return point, err == nil
 }
@@ -219,8 +266,9 @@ func (c *Client) extendedQuotes(ctx context.Context, symbol string) (*quote.Secu
 }
 
 var (
-	errEmptyExtendedQuote  = errors.New("Longbridge extended session empty quote")
-	errFutureExtendedTrade = errors.New("Longbridge extended trade after target")
+	errEmptyExtendedQuote       = errors.New("Longbridge extended session empty quote")
+	errUnavailableExtendedQuote = errors.New("Longbridge extended session snapshot unavailable")
+	errFutureExtendedTrade      = errors.New("Longbridge extended trade after target")
 )
 
 func sessionTrade(q *quote.SecurityQuote, window sessionWindow, at time.Time) (pricePoint, error) {
@@ -230,7 +278,7 @@ func sessionTrade(q *quote.SecurityQuote, window sessionWindow, at time.Time) (p
 		collection.EquityOvernight:  q.OverNightQuote,
 	}[window.session]
 	if point == nil || point.LastDone == nil {
-		return pricePoint{}, fmt.Errorf("%w: requested session unavailable", collection.ErrEquitySessionUnverified)
+		return pricePoint{}, errUnavailableExtendedQuote
 	}
 	if point.Timestamp == 0 && point.Volume == 0 && point.LastDone.IsZero() {
 		return pricePoint{}, errEmptyExtendedQuote
@@ -239,11 +287,11 @@ func sessionTrade(q *quote.SecurityQuote, window sessionWindow, at time.Time) (p
 		return pricePoint{}, fmt.Errorf("%w: invalid trade evidence", collection.ErrEquitySessionUnverified)
 	}
 	tradedAt := time.Unix(point.Timestamp, 0).UTC()
-	if tradedAt.Before(window.start) || !tradedAt.Before(window.end) {
-		return pricePoint{}, fmt.Errorf("%w: trade outside eligible time window", collection.ErrEquitySessionUnverified)
-	}
 	if tradedAt.Add(time.Second).After(at) {
 		return pricePoint{}, errFutureExtendedTrade
+	}
+	if tradedAt.Before(window.start) || !tradedAt.Before(window.end) {
+		return pricePoint{}, errUnavailableExtendedQuote
 	}
 	return pricePoint{price: *point.LastDone, at: tradedAt}, nil
 }

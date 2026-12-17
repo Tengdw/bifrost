@@ -1,6 +1,7 @@
 package current
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -162,10 +164,40 @@ func TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources(t *testing.T
 	}
 
 	recovered := (collection.Quote{Price: decimal.NewFromInt(13), Source: "synthetic retry", Path: "BTC/USD", PricedAt: target, ReceivedAt: target}).WithUSDBasis("synthetic")
-	if _, err := prices.Write(ctx, priceobservations.Observation{Key: key, TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Quote: &recovered}); err != nil {
-		t.Fatal(err)
+	now := svc.now
+	recoveredDuringRead := false
+	svc.now = func() time.Time {
+		if !recoveredDuringRead {
+			recoveredDuringRead = true
+			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				if _, err := priceobservations.NewStore(tx).Write(ctx, priceobservations.Observation{
+					Key: key, TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Quote: &recovered,
+				}); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET state='succeeded',reason=NULL WHERE target_at=$1 AND instrument=$2`, target, key.Instrument)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return now()
 	}
-	exec(`UPDATE bifrost.collection_price_tasks SET state='succeeded',reason=NULL WHERE target_at=$1 AND instrument=$2`, target, key.Instrument)
+	w = read(path + "&wallet=spot")
+	svc.now = now
+	if !recoveredDuringRead || w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("read across recovery: %s", w.Body)
+	}
+	for _, row := range got.Items {
+		if row.Quantity == nil || *row.Quantity != "2" {
+			continue
+		}
+		if row.PriceSnapshot.State != "failed" || row.ValueUSD != nil ||
+			row.Valuation.ValueUSD != "22" || !row.Valuation.PriceSource.TargetAt.Equal(old) || row.Coverage.Quality != "unpriced" {
+			t.Fatalf("response mixed evidence across price recovery: %s", w.Body)
+		}
+	}
 	w = read(path + "&wallet=spot")
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Items) != 3 {
 		t.Fatalf("read recovered prices: %s", w.Body)
@@ -218,6 +250,99 @@ func TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources(t *testing.T
 		row.Valuation.QuantitySource.State != "carried" || !row.Valuation.QuantitySource.SourceAt.Equal(old) {
 		t.Fatalf("wrong carried evidence for unrequested wallet: %s", w.Body)
 	}
+}
+
+func TestHoldingSnapshotRetainsQuantitiesFromOtherBatchesAndSelectedAccounts(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	ctx := t.Context()
+	target := time.Date(2026, 5, 5, 3, 30, 0, 0, time.UTC)
+	old := target.Add(-15 * time.Minute)
+	svc.now = func() time.Time { return target.Add(time.Minute) }
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := historyAccount(t, pool, old.Add(-time.Hour))
+	firstBatch, fundingSameRound := uuid(), uuid()
+	exec(`INSERT INTO bifrost.current_batches(id,requested_at,target_at,accounts,expected_scopes)
+		VALUES($1,$2,$2,to_jsonb(ARRAY[$3::text]),jsonb_build_object($3::text,jsonb_build_object('provider','binance','scopes','["spot","funding"]'::jsonb)))`, firstBatch, target, first)
+	exec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state) VALUES($1,$2,'spot','succeeded')`, firstBatch, first)
+	if err := quantity.NewStore(pool).Record(ctx, quantity.Scope{AccountID: first, Provider: "binance", Wallet: "spot"},
+		quantity.Observation{Attempt: quantity.Attempt{
+			ID: firstBatch, TargetAt: target, ObservedAt: &target, FinishedAt: &target, State: quantity.Complete,
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	fundingAsset := "FUND-" + first
+	if err := quantity.NewStore(pool).Record(ctx, quantity.Scope{AccountID: first, Provider: "binance", Wallet: "funding"},
+		quantity.Observation{
+			Attempt:  quantity.Attempt{ID: fundingSameRound, TargetAt: target, ObservedAt: &target, FinishedAt: &target, State: quantity.Complete},
+			Holdings: []quantity.Holding{{Identity: quantity.Identity{Key: fundingAsset, Asset: fundingAsset}, Class: "other", Quantity: decimal.NewFromInt(1)}},
+		}); err != nil {
+		t.Fatal(err)
+	}
+	recovered := (collection.Quote{Price: decimal.NewFromInt(13), Source: "synthetic", Path: fundingAsset + "/USD",
+		PricedAt: target, ReceivedAt: target}).WithUSDBasis("synthetic")
+	if _, err := priceobservations.NewStore(pool).Write(ctx, priceobservations.Observation{
+		Key:      priceobservations.Key{Instrument: "crypto:" + fundingAsset, Scope: priceobservations.Shared},
+		TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Quote: &recovered,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	other := historyAccount(t, pool, old.Add(-time.Hour))
+	otherBatch := uuid()
+	if err := quantity.NewStore(pool).Record(ctx, quantity.Scope{AccountID: other, Provider: "binance", Wallet: "funding"},
+		quantity.Observation{
+			Attempt:  quantity.Attempt{ID: otherBatch, TargetAt: old, ObservedAt: &old, FinishedAt: &old, State: quantity.Complete},
+			Holdings: []quantity.Holding{{Identity: quantity.Identity{Key: "USD", Asset: "USD", Kind: "cash"}, Class: "other", Quantity: decimal.NewFromInt(17)}},
+		}); err != nil {
+		t.Fatal(err)
+	}
+	svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) { return legacyAccountMetadata, nil }
+
+	var got struct {
+		Items []struct {
+			AccountID, Wallet  string
+			Quantity, ValueUSD *string
+			QuantitySnapshot   struct{ State string }
+			Valuation          struct {
+				ValueUSD       string
+				QuantitySource struct {
+					ObservationID      string
+					SourceAt, TargetAt time.Time
+				}
+			}
+		}
+		QuantitySnapshots []struct{ AccountID, Wallet, State string }
+	}
+	w := historyRequest(t, svc, "/api/v1/holdings?batchId="+firstBatch+"&accountIds="+first+"&accountIds="+other+"&snapshotStatus=true&wallet=funding")
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+		len(got.Items) != 2 || len(got.QuantitySnapshots) != 2 {
+		t.Fatalf("missing quantities used by valuation for selected accounts: %s", w.Body)
+	}
+	for _, snapshot := range got.QuantitySnapshots {
+		if snapshot.State != "not_collected" || snapshot.Wallet != "funding" {
+			t.Fatalf("wrong wallet status: %s", w.Body)
+		}
+	}
+	wantSource := map[string]struct {
+		batch, value string
+		at           time.Time
+	}{first: {fundingSameRound, "13", target}, other: {otherBatch, "17", old}}
+	for _, row := range got.Items {
+		want, ok := wantSource[row.AccountID]
+		source := row.Valuation.QuantitySource
+		if !ok || row.Wallet != "funding" || row.Quantity != nil || row.ValueUSD != nil ||
+			row.QuantitySnapshot.State != "not_collected" || row.Valuation.ValueUSD != want.value ||
+			source.ObservationID != want.batch || !source.SourceAt.Equal(want.at) || !source.TargetAt.Equal(want.at) {
+			t.Fatalf("wrong batch amount or valuation evidence: %s", w.Body)
+		}
+		delete(wantSource, row.AccountID)
+	}
+
 }
 
 func TestHoldingSnapshotPriceScopeIsSpecificToTheProvider(t *testing.T) {
