@@ -112,6 +112,13 @@ type confirmationFacts struct {
 // Record appends one wallet attempt. A repeat of the same scope and ID is a
 // no-op. A new complete observation must follow the existing confirmations.
 func (s *Store) Record(ctx context.Context, scope Scope, obs Observation) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.RecordTx(ctx, tx, scope, obs)
+	})
+}
+
+// RecordTx appends an observation in the caller's transaction.
+func (s *Store) RecordTx(ctx context.Context, tx pgx.Tx, scope Scope, obs Observation) error {
 	if scope.AccountID == "" || scope.Provider == "" || scope.Wallet == "" || obs.ID == "" || obs.TargetAt.IsZero() {
 		return errors.New("quantity record requires a scope, observation ID and target time")
 	}
@@ -124,10 +131,7 @@ func (s *Store) Record(ctx context.Context, scope Scope, obs Observation) error 
 	default:
 		return fmt.Errorf("invalid quantity state %q", obs.State)
 	}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return record(ctx, tx, scope, obs)
-	})
-	if err != nil {
+	if err := record(ctx, tx, scope, obs); err != nil {
 		return fmt.Errorf("record wallet quantity: %w", err)
 	}
 	return nil

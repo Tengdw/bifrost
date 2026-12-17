@@ -24,12 +24,13 @@ const (
 type Requester = okxapi.Requester
 
 type Collector struct {
-	Client      Requester
-	Credentials okxapi.Credentials
-	AccountID   string
-	BatchAt     time.Time
-	Valuations  *ValuationCache
-	Now         func() time.Time
+	Client       Requester
+	Credentials  okxapi.Credentials
+	AccountID    string
+	BatchAt      time.Time
+	Valuations   *ValuationCache
+	Now          func() time.Time
+	QuantityOnly bool
 }
 
 func (c Collector) Collect(ctx context.Context, wallet string, book *collection.PriceBook) (collection.Result, error) {
@@ -83,7 +84,9 @@ func (c Collector) Collect(ctx context.Context, wallet string, book *collection.
 	if wallet == "earn" {
 		c.fixedEarn(ctx, &r)
 	}
-	valueItems(&r, book)
+	if !c.QuantityOnly {
+		valueItems(&r, book)
+	}
 
 	if wallet == "trading" {
 		applyTradingMode(config, &r)

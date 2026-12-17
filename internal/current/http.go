@@ -91,6 +91,10 @@ func (s *Service) Handler() http.Handler {
 		}
 		if strings.HasPrefix(path, "/api/v1/sync/") && r.Method == "GET" {
 			id := strings.TrimPrefix(path, "/api/v1/sync/")
+			if batch, ok := strings.CutSuffix(id, "/observations"); ok {
+				s.serveObservations(w, r, batch)
+				return
+			}
 			if id == "active" {
 				tasks, err := s.ActiveStatus(r.Context())
 				if err != nil {

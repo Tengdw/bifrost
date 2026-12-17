@@ -1,6 +1,6 @@
 # 04 数量和行情独立调度及新增资产补价
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: [01 数量版本存储与钱包采集确认](./01-quantity-versions.md)、[02 独立价格快照与跨账号报价共享](./02-price-observations.md)、[03 任务隔离、超时、重试、熔断与并发控制](./03-fault-isolation.md)
 

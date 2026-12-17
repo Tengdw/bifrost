@@ -99,6 +99,7 @@ func (s *Service) runScheduler(conn *pgx.Conn) {
 }
 
 func (s *Service) scheduleLoop(lock *pgx.Conn) error {
+	var checked time.Time
 	for s.ctx.Err() == nil {
 		pingCtx, stopPing := context.WithTimeout(s.ctx, 10*time.Second)
 		pingErr := lock.Ping(pingCtx)
@@ -106,15 +107,20 @@ func (s *Service) scheduleLoop(lock *pgx.Conn) error {
 		if pingErr != nil {
 			return pingErr
 		}
-		now := time.Now()
+		now := s.now()
 		slot := now.Truncate(collectionInterval)
-		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
-		err := s.collectPeriod(ctx, slot, now)
-		cancel()
-		if err != nil && err != errPersistRefresh && s.ctx.Err() == nil {
-			slog.ErrorContext(s.ctx, "schedule collection failed", "slot", slot, "reason", applog.FailureReason(err))
+		wait := min(time.Second, slot.Add(collectionInterval).Sub(now))
+		if !checked.Equal(slot) {
+			ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+			err := s.collectPeriod(ctx, slot, now)
+			cancel()
+			if err == nil {
+				checked = slot
+			} else if err != errPersistRefresh && s.ctx.Err() == nil {
+				slog.ErrorContext(s.ctx, "schedule collection failed", "slot", slot, "reason", applog.FailureReason(err))
+			}
 		}
-		timer := time.NewTimer(time.Until(slot.Add(collectionInterval)))
+		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
 		case <-s.ctx.Done():
@@ -144,7 +150,7 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 	if err != nil {
 		return err
 	}
-	if boundary.IsZero() {
+	if boundary.IsZero() && s.independent == nil {
 		missing := make([]string, 0, len(ids))
 		for _, id := range ids {
 			var observed bool
@@ -168,7 +174,7 @@ func (s *Service) collectPeriod(ctx context.Context, slot, now time.Time) error 
 		ids = missing
 	}
 	// 如果刚列出的账号被停用或其凭据失效，允许其它账号和钱包继续采集。
-	_, err = s.startRefresh(ctx, ids, nil, expected, boundary, scheduledRefresh)
+	_, err = s.startRefresh(ctx, ids, nil, expected, boundary, scheduledRefresh, slot)
 	return err
 }
 

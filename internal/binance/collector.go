@@ -35,6 +35,7 @@ type Collector struct {
 	IgnoredAssets []string
 	Client        Requester
 	Prices        *PriceBook
+	QuantityOnly  bool
 	Now           func() time.Time
 	BStocks       map[string]bool
 	MarketOpen    func(context.Context, string, time.Time) (bool, error)
@@ -72,6 +73,9 @@ func (c Collector) Collect(ctx context.Context, wallet string) (Result, error) {
 	}
 	// 分页或重试可能跨过北京时间零点，数量观察使用读取完毕的时刻。
 	r.ObservedAt = now().UTC()
+	if c.QuantityOnly {
+		return r.Result, nil
+	}
 	for j := range r.Items {
 		i := &r.Items[j]
 		if r.blocked[i.Key] || i.Quantity.IsZero() {

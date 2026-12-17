@@ -33,7 +33,8 @@ func (i Item) displaySymbol() string {
 	return i.Asset
 }
 
-func (i Item) identity(provider string) string {
+// InstrumentKey identifies a holding across wallets and compatible quote sources.
+func (i Item) InstrumentKey(provider string) string {
 	if i.InstrumentID != "" {
 		return "instrument:" + i.InstrumentID
 	}
@@ -63,7 +64,7 @@ func Symbols(snapshots []Snapshot, total, pricedSubtotal *decimal.Decimal, asOf 
 	for _, snapshot := range snapshots {
 		missingWallets[snapshot.Account] = snapshot.missingWallets("")
 		for _, item := range snapshot.Items {
-			identity := item.identity(snapshot.Provider)
+			identity := item.InstrumentKey(snapshot.Provider)
 			if totals[identity] == nil {
 				totals[identity] = &symbolTotal{
 					value: decimal.Zero, missing: make(map[string][]string),
