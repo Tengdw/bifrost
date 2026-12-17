@@ -162,6 +162,18 @@ func verifyRun(ctx context.Context, tx pgx.Tx, ref BatchRef, r *legacyRun, repor
 		f.OriginalUSD, f.ConvertedUSD = "", ""
 		expected := legacyQuote(ref, r, i, o.ObservedAt)
 		if expected == nil {
+			if key, ok := legacyQuoteKey(r, i); ok && legacyQuoteNeedsFX(key.Scope, i.Quote.Path) {
+				got, err := prices.QuoteAtTarget(ctx, key, ref.TargetAt)
+				if err != nil {
+					return err
+				}
+				if got != nil && got.Origin == priceobservations.Legacy && (got.Quote.Basis == nil || got.Quote.Basis.FX == nil) {
+					f.Instrument, f.PriceScope, f.SavedOrigin = key.Instrument, string(key.Scope), string(got.Origin)
+					if err := difference("quote_market_time_unverified"); err != nil {
+						return err
+					}
+				}
+			}
 			if failure := legacyQuoteFailure(ref, r, i); failure != nil {
 				f.Instrument, f.PriceScope = failure.Instrument, string(failure.Scope)
 				var matched bool

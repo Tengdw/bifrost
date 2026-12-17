@@ -47,7 +47,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 			if isFresh(state, target) {
 				continue
 			}
-			// 钱包失去确认时仍可能贡献这些余额。仅这些标的有跨钱包重复计入风险。
+			// 钱包失去确认时仍可能贡献这些余额。这些标的有跨钱包重复计入风险。
 			for _, snapshot := range []*quantity.Snapshot{baseline[i], state.Confirmed} {
 				for _, version := range snapshot.Versions {
 					if !version.Quantity.IsZero() {
@@ -56,11 +56,19 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 				}
 			}
 		}
+		netChanges := make(map[assetKey]decimal.Decimal)
 		for i, state := range states {
 			for asset, change := range distributionChange(scope.Provider, baseline[i], state.Confirmed) {
 				if staleAssets[asset] && !change.IsZero() {
 					disputed[asset] = dispute{useBaseline: true}
 				}
+				netChanges[asset] = netChanges[asset].Add(change)
+			}
+		}
+		for asset, change := range netChanges {
+			// 其余钱包未确认的净减少也可能转入此前空仓的钱包。
+			if change.IsNegative() {
+				disputed[asset] = dispute{useBaseline: true}
 			}
 		}
 		return disputed

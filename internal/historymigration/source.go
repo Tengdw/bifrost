@@ -155,8 +155,10 @@ func loadPositions(ctx context.Context, tx pgx.Tx, batchID string, runs map[[2]s
 }
 
 func (r legacyRun) observation(ref BatchRef) (quantity.Observation, error) {
+	// 与独立实采共用刻钟目标，同一刻钟内按实际观察时间排列确认。
+	// 原批次请求时间仍用于批次核对和报价定位。
 	o := quantity.Observation{Attempt: quantity.Attempt{
-		ID: ref.ID, TargetAt: ref.TargetAt, ObservedAt: r.Observed, Reason: r.Reason,
+		ID: ref.ID, TargetAt: ref.TargetAt.Truncate(15 * time.Minute), ObservedAt: r.Observed, Reason: r.Reason,
 	}}
 	if o.ObservedAt == nil && !r.Metadata.ObservedAt.IsZero() {
 		o.ObservedAt = &r.Metadata.ObservedAt

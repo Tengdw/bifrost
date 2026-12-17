@@ -1069,6 +1069,7 @@ components:
         state:
           type: string
           enum: [observed, carried, unverified_distribution, backfilled, unknown, not_required]
+          description: unverified_distribution 表示跨钱包归属待核实，包括可能划入此前为空且本轮未确认的钱包。
         sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
         targetAt: {type: [string, 'null'], format: date-time}
         observationId: {type: string, format: uuid}
@@ -1078,7 +1079,7 @@ components:
         quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}
         path: {type: string}
         marketAt: {type: string, format: date-time}
-        fxMarketAt: {type: string, format: date-time}
+        fxMarketAt: {type: string, format: date-time, description: 汇率腿的市场时刻。市场和汇率两腿均受实际估值截止约束。}
         receivedAt: {type: string, format: date-time}
         attemptedAt: {type: string, format: date-time}
         tradingDay: {type: string}

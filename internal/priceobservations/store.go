@@ -108,8 +108,8 @@ func (s Store) QuoteAt(ctx context.Context, instrument, provider string, target,
 	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, target, asOf, provider == "okx", true, false)
 }
 
-// QuoteAtTarget returns the exact stored quote for reconciliation, including
-// original market times that could be after the target but before observation.
+// QuoteAtTarget returns the exact stored quote for reconciliation, including quotes
+// ineligible for valuation because a market time is later or unverified.
 func (s Store) QuoteAtTarget(ctx context.Context, key Key, at time.Time) (*Observation, error) {
 	return s.readQuote(ctx, key, at, at, false, false, true)
 }
@@ -127,6 +127,8 @@ func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, inclu
 	var fxRate *string
 	filter := `AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
 		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
+		AND NOT (origin='legacy' AND fx_market_at IS NULL AND
+			(scope='okx_usdt_fallback' OR coalesce(path,'') LIKE '% × %' OR coalesce(path,'') LIKE '% ÷ %'))
 		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
 		     OR greatest(attempted_at,received_at,fx_received_at) <= $5)
 		ORDER BY target_at DESC, ($6 AND origin <> 'backfill') DESC, (scope='shared') DESC LIMIT 1`
