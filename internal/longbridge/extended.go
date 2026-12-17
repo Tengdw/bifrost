@@ -239,6 +239,7 @@ func latestSessionTick(trades []sessionTick, window sessionWindow, at time.Time)
 	for _, tick := range trades {
 		if tick.matches(window) && !tick.at.Add(time.Second).After(at) && tick.at.After(latest.at) {
 			latest = tick.pricePoint
+			latest.fromTrades = true
 		}
 	}
 	return latest
@@ -253,11 +254,16 @@ func priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Tim
 }
 
 func extendedTradeQuote(symbol string, point pricePoint, window sessionWindow, validBefore time.Time) collection.Quote {
-	source := map[collection.EquitySession]string{
-		collection.EquityPreMarket:  "longbridge-pre-market-quote",
-		collection.EquityPostMarket: "longbridge-post-market-quote",
-		collection.EquityOvernight:  "longbridge-overnight-quote",
+	session := map[collection.EquitySession]string{
+		collection.EquityPreMarket:  "pre-market",
+		collection.EquityPostMarket: "post-market",
+		collection.EquityOvernight:  "overnight",
 	}[window.session]
+	kind := "quote"
+	if point.fromTrades {
+		kind = "trade"
+	}
+	source := "longbridge-" + session + "-" + kind
 	return collection.Quote{
 		Price: point.price, Source: source, Path: symbol + "/USD", PricedAt: point.at,
 		ReceivedAt: point.receivedAt, TradingDay: window.day.Format(time.DateOnly), SourceSession: window.session,

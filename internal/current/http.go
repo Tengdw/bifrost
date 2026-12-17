@@ -272,7 +272,7 @@ func (s *Service) Handler() http.Handler {
 				b.Accounts, excluded = b.HealthyAccounts()
 			}
 			var overview holdings.LatestOverview
-			if s.IndependentSnapshots && b.TargetAt != nil && !isolateAccounts && accountFallback != "true" {
+			if s.usesIndependentOverview(b) && !isolateAccounts && accountFallback != "true" {
 				snapshots, err := s.readHoldingSnapshots(r.Context(), b, "", false)
 				if err != nil {
 					logHoldingSnapshotError(r.Context(), err)
@@ -431,11 +431,19 @@ func (s *Service) Handler() http.Handler {
 		if snapshots != nil {
 			response["targetAt"], response["quantitySnapshots"] = snapshots.target, snapshots.wallets
 			if start == 0 && wallet == "" && class == "" && snapshots.target != nil {
-				response["overview"] = snapshots.overview(b)
+				if s.usesIndependentOverview(b) {
+					response["overview"] = snapshots.overview(b)
+				} else {
+					response["overview"] = b.Overview()
+				}
 			}
 		}
 		reply(w, 200, response)
 	})
+}
+
+func (s *Service) usesIndependentOverview(b Batch) bool {
+	return s.IndependentSnapshots && b.TargetAt != nil
 }
 
 func holdingPriceEvidence(priceUSD *decimal.Decimal, quote collection.Quote) map[string]any {

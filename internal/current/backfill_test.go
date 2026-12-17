@@ -643,3 +643,71 @@ func TestEquityClosingBackfillUpdatesAllHistoryViewsAcrossActivation(t *testing.
 			`"backfilledPriceSources":["longbridge-post-market-1m-close"]`)
 	}
 }
+
+func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	target := time.Date(1997, 7, 12, 23, 45, 0, 0, beijing)
+	now := dayStart(target).AddDate(0, 0, 1)
+	svc.now = func() time.Time { return now }
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&holdingrequest.Failure{Code: holdingrequest.PermissionDenied}, "price_source_permission_denied"},
+		{collection.ErrEquitySessionUnverified, "equity_session_unverified"},
+		{collection.ErrEquitySessionNoTrades, "equity_session_no_trades"},
+		{context.DeadlineExceeded, "price_source_timeout"},
+	}
+	failureByInstrument := make(map[string]error)
+	wantByInstrument := make(map[string]string)
+	for _, test := range cases {
+		at := target.Add(-time.Hour)
+		account := historyAccount(t, pool, at)
+		historyScope(t, pool, account, at, "spot")
+		historyWallet(t, pool, account, at, quantity.Holding{
+			Identity: quantity.Identity{Key: "EQ_MU", Asset: "EQ_MU", InstrumentID: account},
+			Class:    "us_equity", Quantity: decimal.NewFromInt(2),
+		})
+		instrument := "instrument:" + account
+		failureByInstrument[instrument] = test.err
+		wantByInstrument[instrument] = test.want
+	}
+	calls := make(map[string]int)
+	source := closingPriceFixture(func(_ context.Context, req priceobservations.Request) ([]priceobservations.Observation, error) {
+		failure, ok := failureByInstrument[req.Instrument]
+		if !ok {
+			t.Fatalf("unexpected instrument %s", req.Instrument)
+		}
+		calls[req.Instrument]++
+		return []priceobservations.Observation{{
+			Key:      priceobservations.Key{Instrument: req.Instrument, Scope: priceobservations.Shared},
+			TargetAt: req.TargetAt, Origin: priceobservations.Backfill, Reason: priceobservations.MissingEquity,
+		}}, failure
+	})
+	svc.EnableClosingPriceBackfill(source)
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	reopened := NewService(t.Context(), pool, nil)
+	reopened.IndependentSnapshots, reopened.now = true, svc.now
+	reopened.EnableClosingPriceBackfill(source)
+	if err := reopened.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	response := historyRequest(t, reopened, "/api/v1/sync/diagnostics")
+	var diagnostics collectionDiagnosis
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &diagnostics) != nil {
+		t.Fatalf("closing diagnostics: HTTP %d %s", response.Code, response.Body)
+	}
+	for _, row := range diagnostics.ClosingFailures {
+		if want, ok := wantByInstrument[row.Instrument]; ok && row.TargetAt.Equal(target) && row.Origin == "backfill" {
+			if row.Reason != want || row.AttemptAt == nil || calls[row.Instrument] != 1 {
+				t.Errorf("closing failure %s = %s, want %s; attempts=%d", row.Instrument, row.Reason, want, calls[row.Instrument])
+			}
+			delete(wantByInstrument, row.Instrument)
+		}
+	}
+	if len(wantByInstrument) != 0 {
+		t.Fatalf("missing persisted diagnostics: %v", wantByInstrument)
+	}
+}

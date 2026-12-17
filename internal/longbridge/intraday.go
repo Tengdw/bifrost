@@ -16,6 +16,7 @@ type pricePoint struct {
 	price      decimal.Decimal
 	at         time.Time
 	receivedAt time.Time
+	fromTrades bool
 }
 
 func (c *Client) Currency(ctx context.Context, symbol string) (string, error) {

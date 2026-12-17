@@ -367,9 +367,13 @@ func (s *Service) saveClosingPrice(ctx context.Context, gap closingPriceGap, req
 						if failure.RetryAt.After(next) {
 							next = failure.RetryAt
 						}
-						result.Reason = priceobservations.SourceFailed
-						if failure.Code == holdingrequest.Timeout || failure.Code == holdingrequest.WindowExpired {
+						switch {
+						case request.Class == "us_equity":
+							result.Reason = priceobservations.EquityFailureReason(scopeErr)
+						case failure.Code == holdingrequest.Timeout || failure.Code == holdingrequest.WindowExpired:
 							result.Reason = priceobservations.TimedOut
+						default:
+							result.Reason = priceobservations.SourceFailed
 						}
 					}
 					if err := store.DeferBackfill(ctx, result, next); err != nil {

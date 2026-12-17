@@ -1,6 +1,7 @@
 package current
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -798,6 +799,31 @@ func TestHoldingSnapshotPreservesRecoveredEquityEvidence(t *testing.T) {
 		first.Overview.TotalUSD == nil || first.Overview.TotalUSD.String() != "72" || len(first.Overview.Coverage.Reasons) != 0 {
 		t.Fatalf("first holdings page must carry a consistent overview: %s", page.Body)
 	}
+	t.Run("legacy first page uses the legacy overview", func(t *testing.T) {
+		svc.IndependentSnapshots = false
+		defer func() { svc.IndependentSnapshots = true }()
+		assertOverview(`null`, `"20"`)
+		overview := historyRequest(t, svc, overviewPath)
+		page := historyRequest(t, svc, holdingsPath+"&limit=1")
+		var separate holdings.LatestOverview
+		var first struct{ Overview holdings.LatestOverview }
+		if overview.Code != http.StatusOK || page.Code != http.StatusOK ||
+			json.Unmarshal(overview.Body.Bytes(), &separate) != nil || json.Unmarshal(page.Body.Bytes(), &first) != nil {
+			t.Fatalf("legacy reads failed: overview=%d %s, holdings=%d %s", overview.Code, overview.Body, page.Code, page.Body)
+		}
+		want, _ := json.Marshal(separate)
+		got, _ := json.Marshal(first.Overview)
+		if !bytes.Equal(got, want) || !strings.Contains(string(got), item.MissingReason()) {
+			t.Fatalf("legacy overview mismatch: first page=%s, separate=%s", got, want)
+		}
+		rows, _ := read(path)
+		for _, row := range rows {
+			if row.BatchMissingPriceReason != item.MissingReason() {
+				t.Errorf("original missing price evidence: %+v", row)
+			}
+		}
+	})
+
 	at = target.Add(6 * time.Minute)
 	rows, _ = read(path)
 	assertRecovered(rows)

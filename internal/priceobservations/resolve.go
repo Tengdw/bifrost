@@ -73,6 +73,24 @@ type targetEquitySource interface {
 	LiveQuoteAt(ctx context.Context, symbol string, target, asOf time.Time) (collection.Quote, bool, error)
 }
 
+// EquityFailureReason classifies unavailable equity evidence for live and closing observations.
+func EquityFailureReason(err error) Reason {
+	switch holdingrequest.Classified(err).Code {
+	case holdingrequest.Timeout, holdingrequest.WindowExpired:
+		return TimedOut
+	case holdingrequest.PermissionDenied:
+		return PermissionDenied
+	}
+	switch {
+	case errors.Is(err, collection.ErrEquitySessionUnverified):
+		return EquitySessionUnverified
+	case errors.Is(err, collection.ErrEquitySessionNoTrades):
+		return EquitySessionNoTrades
+	default:
+		return SourceFailed
+	}
+}
+
 // ResolveLive emits a shared result and, only if requested and needed, an OKX-specific result.
 // All market data is obtained through the supplied book or equity source.
 func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquitySource, r Request) ([]Observation, error) {
@@ -94,21 +112,7 @@ func ResolveLive(ctx context.Context, book *collection.PriceBook, equity EquityS
 				q, ok, err = equity.LiveQuote(ctx, r.Asset, r.AsOf)
 			}
 			if err != nil {
-				switch holdingrequest.Classified(err).Code {
-				case holdingrequest.Timeout:
-					shared.Reason = TimedOut
-				case holdingrequest.PermissionDenied:
-					shared.Reason = PermissionDenied
-				default:
-					switch {
-					case errors.Is(err, collection.ErrEquitySessionUnverified):
-						shared.Reason = EquitySessionUnverified
-					case errors.Is(err, collection.ErrEquitySessionNoTrades):
-						shared.Reason = EquitySessionNoTrades
-					default:
-						shared.Reason = SourceFailed
-					}
-				}
+				shared.Reason = EquityFailureReason(err)
 				return []Observation{shared}, nil
 			}
 		}
