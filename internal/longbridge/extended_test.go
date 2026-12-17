@@ -328,12 +328,17 @@ func TestResolveLiveKeepsRegularTargetAfterClose(t *testing.T) {
 	target := parseClientTime(t, "2026-07-08T19:45:00Z")
 	closeAt := parseClientTime(t, "2026-07-08T20:00:00Z")
 	for _, tt := range []struct {
-		name, request string
-		liveMinute    bool
+		name, request      string
+		minute, wantSource string
 	}{
-		{"at target", "2026-07-08T19:45:00Z", true},
-		{"after close", "2026-07-08T20:00:01Z", true},
-		{"next trading day", "2026-07-09T19:50:00Z", false},
+		{"at target", "2026-07-08T19:45:00Z", "target", "longbridge-intraday-minute-close"},
+		{"late in regular session", "2026-07-08T19:52:00Z", "both", "longbridge-intraday-minute-close"},
+		{"after close", "2026-07-08T20:00:01Z", "target", "longbridge-intraday-minute-close"},
+		{"queued across close", "2026-07-08T19:59:59Z", "missing", "longbridge-regular-1m-close"},
+		{"next trading day", "2026-07-09T19:50:00Z", "next", "longbridge-regular-1m-close"},
+		{"history preferred to eligible latest quote", "2026-07-08T19:45:00Z", "missing", "longbridge-regular-1m-close"},
+		{"trades recover a missing minute and late snapshot", "2026-07-08T19:52:00Z", "trades", "longbridge-regular-trade"},
+		{"future and wrong-session evidence only", "2026-07-08T19:52:00Z", "no eligible", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			asOf := parseClientTime(t, tt.request)
@@ -345,31 +350,70 @@ func TestResolveLiveKeepsRegularTargetAfterClose(t *testing.T) {
 				case "/quote/static-info":
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/intraday":
-					minute := target.Add(-time.Minute)
-					price := "103"
-					if !tt.liveMinute {
-						minute, price = minute.AddDate(0, 0, 1), "104"
+					lines := ""
+					if tt.minute == "target" || tt.minute == "both" {
+						lines = fmt.Sprintf(`{"price":"103","timestamp":%d,"volume":1}`, target.Add(-time.Minute).Unix())
 					}
-					body = fmt.Sprintf(`{"symbol":"MU.US","lines":[{"price":%q,"timestamp":%d,"volume":1}]}`, price, minute.Unix())
+					if tt.minute == "both" {
+						lines += fmt.Sprintf(`,{"price":"104","timestamp":%d,"volume":1}`, asOf.Add(-time.Minute).Unix())
+					}
+					if tt.minute == "next" {
+						lines = fmt.Sprintf(`{"price":"104","timestamp":%d,"volume":1}`, target.AddDate(0, 0, 1).Unix())
+					}
+					body = fmt.Sprintf(`{"symbol":"MU.US","lines":[%s]}`, lines)
 				case "/quote/quotes":
-					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","last_done":"104","timestamp":"%d","volume":"1","trade_status":0}]}`, asOf.Unix())
+					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","last_done":"104","timestamp":"%d","volume":"1","trade_status":0}]}`, asOf.Add(-time.Second).Unix())
 				case "/quote/history-candlesticks":
-					body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"close":"105","timestamp":"%d","volume":"1","trade_session":0},{"close":"103","timestamp":"%d","volume":"1","trade_session":0}]}`, target.Unix(), target.Add(-time.Minute).Unix())
+					minute := ""
+					if tt.minute != "trades" && tt.minute != "no eligible" {
+						minute = fmt.Sprintf(`,{"close":"103","timestamp":"%d","volume":"1","trade_session":0}`, target.Add(-time.Minute).Unix())
+					}
+					body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"close":"105","timestamp":"%d","volume":"1","trade_session":0}%s]}`, target.Unix(), minute)
+				case "/quote/trades":
+					trade := ""
+					if tt.minute == "trades" {
+						trade = fmt.Sprintf(`,{"price":"103","timestamp":"%d","volume":"1","trade_session":0}`, target.Add(-time.Second).Unix())
+					}
+					body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"105","timestamp":"%d","volume":"1","trade_session":0},{"price":"106","timestamp":"%d","volume":"1","trade_session":2}%s]}`,
+						target.Unix(), target.Add(-time.Second).Unix(), trade)
 				default:
 					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 				}
 				return http.StatusOK, `{"code":0,"data":` + body + `}`
 			})
-			result, err := priceobservations.ResolveLive(t.Context(), nil, NewProviderWithExtendedTrades(client, target), priceobservations.Request{
+			provider := NewProviderWithExtendedTrades(client, target)
+			result, err := priceobservations.ResolveLive(t.Context(), nil, provider, priceobservations.Request{
 				Asset: "MU", Instrument: "synthetic:MU", Class: "us_equity", TargetAt: target, AsOf: asOf,
 			})
 			if err != nil || len(result) != 1 {
 				t.Fatalf("resolve = %+v, %v", result, err)
 			}
-			if q := result[0].Quote; q == nil || q.Price.String() != "103" || q.SourceSession != collection.EquityRegular ||
-				!q.PricedAt.Equal(target) || !q.ValidBefore.Equal(closeAt) || q.ReceivedAt.IsZero() ||
+			if tt.wantSource == "" {
+				if result[0].Quote != nil || result[0].Reason != priceobservations.MissingEquity {
+					t.Fatalf("unverified prices must remain missing: %+v", result)
+				}
+				return
+			}
+			marketAt := target
+			if tt.minute == "trades" {
+				marketAt = marketAt.Add(-time.Second)
+			}
+			if q := result[0].Quote; q == nil || q.Price.String() != "103" || q.Source != tt.wantSource || q.SourceSession != collection.EquityRegular ||
+				!q.PricedAt.Equal(marketAt) || !q.ValidBefore.Equal(closeAt) || q.ReceivedAt.IsZero() ||
 				!result[0].AttemptedAt.Equal(asOf) || q.ApplicableEquityPrice(closeAt) {
 				t.Fatalf("wrong quote at %s: %+v, %+v", asOf, result[0], q)
+			}
+			if tt.minute != "trades" {
+				historical, ok, err := provider.HistoricalQuote(t.Context(), "MU", target)
+				if err != nil || !ok || historical.Price.String() != "103" || !historical.PricedAt.Equal(target) {
+					t.Fatalf("backfill lost verified target minute: %+v, %t, %v", historical, ok, err)
+				}
+			}
+			if tt.minute == "both" {
+				legacy, ok, err := provider.LiveQuoteAt(t.Context(), "MU", target.Add(-15*time.Minute), asOf)
+				if err != nil || !ok || legacy.Price.String() != "104" || !legacy.PricedAt.Equal(asOf) || legacy.SourceSession != "" {
+					t.Fatalf("pre-effective target lost legacy pricing: %+v, %t, %v", legacy, ok, err)
+				}
 			}
 		})
 	}

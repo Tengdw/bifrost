@@ -335,14 +335,7 @@ func (s *Service) Handler() http.Handler {
 					row["components"] = c
 				}
 				if quote, ok := run.Result.Quotes[item.Key]; ok && item.Price != nil {
-					price := map[string]any{"priceUsd": item.Price, "source": quote.Source, "pricedAt": quote.PricedAt, "path": quote.Path, "verifiedClose": quote.VerifiedClose, "tradingDay": quote.TradingDay, "bidPrice": quote.BidPrice, "askPrice": quote.AskPrice}
-					if quote.SourceSession != "" {
-						price["sourceSession"] = quote.SourceSession
-					}
-					if quote.EquityFallback != "" {
-						price["equityFallback"] = quote.EquityFallback
-					}
-					row["price"] = price
+					row["price"] = holdingPriceEvidence(item.Price, quote)
 				}
 				value := batchValue
 				if snapshots != nil {
@@ -393,7 +386,13 @@ func (s *Service) Handler() http.Handler {
 		}
 		rowVersion := ""
 		if snapshots != nil && snapshots.target != nil && path == "/api/v1/holdings" {
-			rowVersion = holdingRowVersion(rows)
+			var err error
+			rowVersion, err = holdingRowVersion(rows)
+			if err != nil {
+				logHoldingSnapshotError(r.Context(), err)
+				fail(w, 503, "read_failed")
+				return
+			}
 		}
 		if pinned != "" && cursorVersion != rowVersion {
 			fail(w, http.StatusConflict, "holding_rows_changed")
@@ -422,6 +421,20 @@ func (s *Service) Handler() http.Handler {
 		}
 		reply(w, 200, response)
 	})
+}
+
+func holdingPriceEvidence(priceUSD *decimal.Decimal, quote collection.Quote) map[string]any {
+	price := map[string]any{
+		"priceUsd": priceUSD, "source": quote.Source, "pricedAt": quote.PricedAt, "path": quote.Path,
+		"verifiedClose": quote.VerifiedClose, "tradingDay": quote.TradingDay, "bidPrice": quote.BidPrice, "askPrice": quote.AskPrice,
+	}
+	if quote.SourceSession != "" {
+		price["sourceSession"] = quote.SourceSession
+	}
+	if quote.EquityFallback != "" {
+		price["equityFallback"] = quote.EquityFallback
+	}
+	return price
 }
 
 func positionRow(p collection.Position) map[string]any {

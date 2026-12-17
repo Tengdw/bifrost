@@ -136,3 +136,23 @@ git diff --check
 - 全部 16 套正式浏览器、离线浏览器、17 项 Web 单测、正式与离线生产构建、Web lint 和格式检查均通过。
 - 合成工作区烟测通过双账号采集、混合 Binance / OKX 采集、区域绑定与密钥轮换、Passkey。一轮烟测在等待 OKX 绑定响应时超时，另起临时实例完整复跑通过。
 - `go vet`、Go 格式、OpenAPI 3.1.0 与 250 个内部引用、合成 Compose 配置和 `git diff --check` 均通过。真实数据库、账户、行情网关及权限、真实夜盘和部署环境均未参与。
+
+### 2026-12-18 第四轮审查修复复验
+
+工作分支 `codex/price-fix4` 从集成分支 `b7607a34a92e452dc208472814265e0e518eaefb` 实施。按 Testing Decisions 先用长桥 HTTP mock 和隔离库受保护 API 复现，再复验正式页面与离线示例。两份审查的共同发现合并列出。
+
+| 审查项 | 回归验证 |
+| --- | --- |
+| Standards P1 · 排队跨收盘 | `TestResolveLiveKeepsRegularTargetAfterClose` 在美东 15:45 目标、15:59:59 记录请求、分时缺失时采用已核验的 103 USD 历史分钟。对照目标当时、收盘后及次日请求，均返回目标轮合格价格。请求、取得、市场时间及常规收盘有效截止分别保留。 |
+| Spec P1 · 同一常规盘内晚发 | 同一用例验证 15:52 的 104 USD 不进入 15:45 目标轮。已结束分钟优先于常规报价，分时缺失时复用历史分钟，再检查常规报价与逐笔证据。排除目标后的分钟、同秒逐笔及错误时段逐笔。对照日终历史取同一目标的 103 USD，生效前的目标仍按旧请求时点取价。现有夜盘转盘前、盘前转常规盘、盘后跨日、次日快照覆盖和缺少快照的回归全部通过。 |
+| Standards P2 · 恢复金额随读取时钟消失 | `TestHoldingSnapshotPreservesRecoveredEquityEvidence` 用两个合成账号共享一个报价。确认 2 股的原批次同轮恢复到 13 USD 后，立即和目标后 6 分钟均读回 26 USD 与完整覆盖，动态估值独立判定该报价已过期。 |
+| Standards P2、Spec P2 · 清仓后缺少恢复证据 | 同一 API 用例确认随后清仓仍能在原批次读回 26 USD、13 USD、报价来源、常规盘时段及市场时间，原批次缺价原因仍在，动态估值为零。正式 `holding-snapshots.browser.mjs` 验证桌面与窄屏展开可见恢复单价、来源、时间及原缺价原因。 |
+| Standards P2 · 跨页混用恢复前后状态 | 同一 API 用例验证报价恢复前游标可继续读取，恢复事务提交后旧游标收到 HTTP 409 `holding_rows_changed`，第一页重读显示恢复状态。正式 `latest-holdings.browser.mjs` 验证现有 409 整页重读流程。 |
+| Spec P2 · 两腿换算的市场时间 | `TestProtectedCollectionPriceDetails` 用 08:00 UTC 的 OKX 盘口、07:56 的汇率与 08:00:03 的最后取得时间，核对价格明细及近 24 小时历史返回 07:56 的市场时间及 08:00:03 的实际取得时间。 |
+
+复验沿用本票命令。定向和全量分别用本机 PostgreSQL 18.1 完整服务端工具初始化独有实例及 Unix socket，禁用 TCP 监听。另在全量实例的独立空库单跑调度用例。正式浏览器以 `for suite in web/tests/*.browser.mjs; do node "$suite" || exit; done` 完整复跑。
+
+- `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 597 项（含子用例）和 22 个包，另有 2 个包无测试。迁移用例通过。未修改的 `TestIndependentSchedulerSharesSlotAndReusesWallets` 随全量通过，并在独立空库执行 `go test -race -count=1 ./internal/current -run '^TestIndependentSchedulerSharesSlotAndReusesWallets$'` 通过。
+- 正式浏览器 16/16、离线浏览器、17 项 Web 单测、Web lint 与格式检查、正式及离线生产构建均通过。合成工作区烟测通过双账号采集、混合 Binance / OKX 刷新、区域绑定、密钥轮换及 Passkey。
+- `go vet`、变更文件 Go 格式、OpenAPI 3.1.0 和 250 个内部引用、合成 Compose 配置及 `git diff --check` 通过。临时 PostgreSQL 均已停止。
+- 验证边界为 mock、隔离合成库和本地合成工作区。真实数据库、账户、行情权限、真实夜盘及部署环境未参与。

@@ -109,10 +109,11 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	write(priceobservations.Observation{Key: stock, TargetAt: previous, AttemptedAt: collected.Add(-time.Second), Origin: priceobservations.Live, Quote: &quote})
 	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Second), Origin: priceobservations.Live, Reason: priceobservations.SourceFailed})
 	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Hour), Origin: priceobservations.Backfill, Quote: &quote})
+	fxMarket := target.Add(-4 * time.Minute)
 	btc := priceobservations.Key{Instrument: "crypto:BTC", Scope: priceobservations.OKXFallback}
 	spot := collection.Quote{Source: "合成 OKX", Path: "BTC/USDT × USDT/USD", Basis: &collection.PriceBasis{
 		Market: "okx_spot", Currency: "USDT", Price: decimal.RequireFromString("100.000000001"), PricedAt: target, ReceivedAt: target.Add(time.Second),
-		FX: &collection.FXBasis{Currency: "USDT", Rate: decimal.RequireFromString("1.02"), Source: "fixture", Market: "binance_spot", PricedAt: target, ReceivedAt: target.Add(3 * time.Second)},
+		FX: &collection.FXBasis{Currency: "USDT", Rate: decimal.RequireFromString("1.02"), Source: "fixture", Market: "binance_spot", PricedAt: fxMarket, ReceivedAt: target.Add(3 * time.Second)},
 	}}
 	write(priceobservations.Observation{Key: btc, TargetAt: target, AttemptedAt: target, Origin: priceobservations.Live, Quote: &spot})
 
@@ -159,7 +160,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 		}
 		if btcOKX.Scope != "okx_usdt_fallback" || btcOKX.Status != "succeeded" || btcOKX.Price == nil ||
 			btcOKX.CollectedAt == nil || !btcOKX.CollectedAt.Equal(target.Add(3*time.Second)) ||
-			!btcOKX.Price.CollectedAt.Equal(target.Add(3*time.Second)) || btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.Price.EquityFallback != nil || btcOKX.PreviousSuccess != nil {
+			!btcOKX.Price.CollectedAt.Equal(target.Add(3*time.Second)) || !btcOKX.Price.MarketAt.Equal(fxMarket) || btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.Price.EquityFallback != nil || btcOKX.PreviousSuccess != nil {
 			t.Fatalf("OKX live price: %+v", btcOKX)
 		}
 		if sol.Status != "running" || sol.Price != nil || sol.RetryCount != nil {
@@ -254,6 +255,12 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 		if len(fallback) != 1 || fallback[0].Scope != "okx_usdt_fallback" || !fallback[0].TargetAt.Equal(asOf) {
 			t.Fatalf("isolated fallback: %+v", fallback)
 		}
+		okxHistory := readHistory("price-history?instrument=crypto%3ABTC&scope=okx_usdt_fallback")
+		if len(okxHistory) != 1 || okxHistory[0].Price == nil ||
+			!okxHistory[0].Price.MarketAt.Equal(fxMarket) || !okxHistory[0].Price.CollectedAt.Equal(target.Add(3*time.Second)) {
+			t.Fatalf("OKX history lost conversion times: %+v", okxHistory)
+		}
+
 		if empty := readHistory("price-history?instrument=crypto%3AEMPTY&scope=shared"); len(empty) != 0 {
 			t.Fatalf("empty instrument: %+v", empty)
 		}

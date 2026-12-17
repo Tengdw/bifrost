@@ -46,8 +46,9 @@ type securityDay struct {
 }
 
 type snapshotKey struct {
-	symbol string
-	at     time.Time
+	symbol      string
+	at          time.Time
+	targetAware bool
 }
 
 func NewProvider(client MarketData) *Provider {
@@ -85,13 +86,13 @@ func (p *Provider) LiveQuote(ctx context.Context, symbol string, at time.Time) (
 // continues to use the actual collection time for independent snapshots.
 func (p *Provider) LiveQuoteAt(ctx context.Context, symbol string, target, asOf time.Time) (collection.Quote, bool, error) {
 	if p.ExtendedTradesAt(target) {
-		q, ok, err := p.quote(ctx, symbol, target, asOf, true, true)
+		q, ok, err := p.quote(ctx, symbol, target, true, true)
 		if ok && q.SelectedAt.IsZero() {
 			q.SelectedAt = target
 		}
 		return q, ok, err
 	}
-	return p.quote(ctx, symbol, asOf, asOf, true, false)
+	return p.quote(ctx, symbol, asOf, true, false)
 }
 
 // ExtendedTradesAt reports whether the target uses the extended-hours policy.
@@ -101,11 +102,11 @@ func (p *Provider) ExtendedTradesAt(target time.Time) bool {
 
 // CloseQuote 在常规时段以外返回截至 at 最近一个交易日的已核验收盘价。
 func (p *Provider) CloseQuote(ctx context.Context, symbol string, at time.Time) (collection.Quote, bool) {
-	q, ok, _ := p.quote(ctx, symbol, at, at, false, false)
+	q, ok, _ := p.quote(ctx, symbol, at, false, false)
 	return q, ok
 }
 
-func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time, allowIntraday, extended bool) (collection.Quote, bool, error) {
+func (p *Provider) quote(ctx context.Context, symbol string, at time.Time, allowIntraday, extended bool) (collection.Quote, bool, error) {
 	if p == nil || p.client == nil || p.newYork == nil || symbol == "" || at.IsZero() {
 		return collection.Quote{}, false, nil
 	}
@@ -136,24 +137,10 @@ func (p *Provider) quote(ctx context.Context, symbol string, at, asOf time.Time,
 			if !allowIntraday || !ok {
 				return collection.Quote{}, false, nil
 			}
-			// 仅在目标和实际请求都处于同一常规盘时，继续按实际时刻执行五分钟规则。
-			if extended && !asOf.Before(at) && asOf.Before(day.close) {
-				at = asOf.In(p.newYork)
-			}
-			key := snapshotKey{symbol: symbol, at: at.UTC()}
+			key := snapshotKey{symbol: symbol, at: at.UTC(), targetAware: extended}
 			q, ok, err := p.intraday.get(ctx, key, func() (collection.Quote, bool, error) {
-				return p.intradayQuote(ctx, client, symbol, day, at)
+				return p.intradayQuote(ctx, client, symbol, day, at, extended)
 			})
-			if extended && !ok && !asOf.Before(day.close) {
-				if history, supportsHistory := p.client.(historicalMarketData); supportsHistory {
-					historical, found, historyErr := historicalEquityQuote(ctx, history, symbol, day, at)
-					if found {
-						q, ok, err = historical, true, nil
-					} else {
-						err = errors.Join(err, historyErr)
-					}
-				}
-			}
 			if ok && extended {
 				q.SourceSession = collection.EquityRegular
 				q.SelectedAt = at
@@ -201,7 +188,7 @@ func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.
 	})
 }
 
-func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, day sessions, at time.Time) (collection.Quote, bool, error) {
+func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, day sessions, at time.Time, targetAware bool) (collection.Quote, bool, error) {
 	openedAt := day.open
 	key := securityDay{symbol: symbol + ".US", day: openedAt.Format(time.DateOnly)}
 	currency, ok, err := p.currencies.get(ctx, key, func() (string, bool, error) {
@@ -232,16 +219,34 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 		}
 	}
 	if best.at.IsZero() {
+		window := sessionWindow{collection.EquityRegular, day.open, day.close, midnight(at)}
+		// 分时可能缺少原目标分钟。先查同一时段的已结束历史分钟，再尝试逐笔级证据。
+		if history, ok := p.client.(historicalMarketData); targetAware && ok {
+			q, found, historyErr := historicalMinuteQuote(ctx, history, symbol, window, at, day.close)
+			if found {
+				return q, true, nil
+			}
+			intradayErr = errors.Join(intradayErr, historyErr)
+		}
 		source = "longbridge-regular-quote"
 		best, err = client.LatestPrice(ctx, key.symbol)
 		receivedAt = time.Now().UTC()
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))
-			return collection.Quote{}, false, errors.Join(intradayErr, err)
 		}
 		// 报价只精确到秒，同秒内无法确认成交先于快照。
-		if best.at.Add(time.Second).After(at) || !validIntradayPrice(best.price, best.at, openedAt, at) {
-			return collection.Quote{}, false, intradayErr
+		if err != nil || best.at.Add(time.Second).After(at) || !validIntradayPrice(best.price, best.at, openedAt, at) {
+			intradayErr = errors.Join(intradayErr, err)
+			ticks, ok := p.client.(extendedMarketData)
+			if !targetAware || !ok {
+				return collection.Quote{}, false, intradayErr
+			}
+			trades, tradeErr := ticks.recentTrades(ctx, key.symbol, maxRecentTrades)
+			best = latestSessionTick(trades, window, at)
+			if tradeErr != nil || !validIntradayPrice(best.price, best.at, openedAt, at) {
+				return collection.Quote{}, false, errors.Join(intradayErr, tradeErr)
+			}
+			source, receivedAt = "longbridge-regular-trade", time.Now().UTC()
 		}
 	}
 	return collection.Quote{

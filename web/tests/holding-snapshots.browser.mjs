@@ -73,7 +73,20 @@ const items = [
   }),
   row(b, "spot", "ZERO", "0", "0", "succeeded", "not_required"),
   {
-    ...row(b, "spot", "FRESH", "3", "9", "succeeded", "succeeded"),
+    ...row(b, "spot", "FRESH", "3", "9", "succeeded", "succeeded", {
+      quantity: "0",
+      valueUsd: "0",
+      priceUsd: null,
+      quantitySource: source("observed", targetAt),
+      priceSource: source("not_required", null),
+    }),
+    price: {
+      priceUsd: "3",
+      source: "合成恢复报价",
+      path: "FRESH/USD",
+      pricedAt: targetAt,
+      sourceSession: "regular",
+    },
     batchMissingPriceReason: "FRESH 3 单位缺价",
     coverage: { quality: "complete", reasons: [] },
   },
@@ -193,6 +206,9 @@ try {
     await fresh.getByRole("button", { name: "展开 FRESH 持仓" }).click();
     await table.getByText("原批次缺价", { exact: true }).waitFor();
     await table.getByText("FRESH 3 单位缺价", { exact: true }).waitFor();
+    await table
+      .getByText(/3\.00 USD.*合成恢复报价.*14:30.*FRESH\/USD.*常规盘/)
+      .waitFor();
     async function visibility(action) {
       await page.goto(origin + "/");
       await page.getByRole("button", { name: action + "金额和数量" }).click();

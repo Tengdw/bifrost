@@ -647,3 +647,132 @@ func TestHoldingSnapshotRetainsFrozenCryptoActual(t *testing.T) {
 		})
 	}
 }
+
+func TestHoldingSnapshotPreservesRecoveredEquityEvidence(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	ctx := t.Context()
+	target := time.Date(2026, 5, 5, 15, 15, 0, 0, time.UTC)
+	at := target.Add(2 * time.Minute)
+	svc.now = func() time.Time { return at }
+	accounts := []string{historyAccount(t, pool, target.Add(-time.Hour)), historyAccount(t, pool, target.Add(-time.Hour))}
+	batch := uuid()
+	item := holdings.Item{Key: "EQ_MU", Asset: "EQ_MU", Class: "us_equity", InstrumentID: "synthetic-recovery-" + batch, Quantity: decimal.NewFromInt(2)}
+	key := priceobservations.Key{Instrument: item.InstrumentKey("binance"), Scope: priceobservations.Shared}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(account, id string, observed time.Time, items ...quantity.Holding) {
+		t.Helper()
+		scope := quantity.Scope{AccountID: account, Provider: "binance", Wallet: "funding"}
+		err := quantity.NewStore(pool).Record(ctx, scope, quantity.Observation{
+			Attempt:  quantity.Attempt{ID: id, TargetAt: target, ObservedAt: &observed, FinishedAt: &observed, State: quantity.Complete},
+			Holdings: items,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO bifrost.current_batches(id,requested_at,target_at,accounts,expected_scopes)
+		VALUES($1,$2,$2,jsonb_build_array($3::text,$4::text),jsonb_build_object($3::text,$5::jsonb,$4::text,$5::jsonb))`,
+		batch, target, accounts[0], accounts[1], `{"provider":"binance","scopes":["funding"]}`)
+	for _, account := range accounts {
+		exec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state) VALUES($1,$2,'funding','running')`, batch, account)
+		record(account, batch, target, quantity.Holding{
+			Identity: quantity.Identity{Key: item.Key, Asset: item.Asset, InstrumentID: item.InstrumentID},
+			Class:    item.Class, Quantity: item.Quantity,
+		})
+		result := collection.Result{ObservedAt: target, Complete: true, Items: []holdings.Item{item}}
+		result.MissingPrice(item.Asset)
+		if err := svc.saveResult(ctx, Task{Batch: batch, Account: account, Wallet: "funding"}, "succeeded", "", result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO bifrost.collection_price_tasks(target_at,instrument,started_at,finished_at,state,reason)
+		VALUES($1,$2,$1,$1,'failed','price_source_timeout')`, target, key.Instrument)
+
+	path := "/api/v1/holdings?snapshotStatus=true&batchId=" + batch + "&accountIds=" + strings.Join(accounts, "&accountIds=")
+	type holding struct {
+		AccountID, BatchMissingPriceReason string
+		ValueUSD                           *string
+		Coverage                           holdings.Coverage
+		PriceSnapshot                      struct{ State string }
+		Price                              *struct {
+			PriceUSD, Source, SourceSession string
+			PricedAt                        time.Time
+		}
+		Valuation struct{ Quantity, PriceUSD, ValueUSD *string }
+	}
+	read := func(path string) ([]holding, string) {
+		t.Helper()
+		w := historyRequest(t, svc, path)
+		var page struct {
+			Items      []holding
+			NextCursor string
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) == 0 {
+			t.Fatalf("read holdings: %d %s", w.Code, w.Body)
+		}
+		return page.Items, page.NextCursor
+	}
+	before, cursor := read(path + "&limit=1")
+	if cursor == "" || before[0].ValueUSD != nil || before[0].PriceSnapshot.State != "failed" {
+		t.Fatalf("first page before recovery = %+v, %q", before, cursor)
+	}
+	read(path + "&limit=1&cursor=" + cursor)
+	q := (collection.Quote{
+		Price: decimal.NewFromInt(13), Source: "synthetic regular minute", Path: "MU/USD",
+		PricedAt: target, ReceivedAt: target.Add(time.Minute), ValidBefore: target.Add(3 * time.Hour),
+		TradingDay: "2026-05-05", MarketOpen: true, SourceSession: collection.EquityRegular,
+	}).WithUSDBasis("us_equity")
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := priceobservations.NewStore(tx).Write(ctx, priceobservations.Observation{
+			Key: key, TargetAt: target, AttemptedAt: target.Add(time.Minute), Origin: priceobservations.Live, Quote: &q,
+		}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET state='succeeded',reason=NULL
+			WHERE target_at=$1 AND instrument=$2`, target, key.Instrument)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := historyRequest(t, svc, path+"&limit=1&cursor="+cursor)
+	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), "holding_rows_changed") {
+		t.Errorf("quote recovery must invalidate outstanding page: HTTP %d %s", stale.Code, stale.Body)
+	}
+	assertRecovered := func(rows []holding) {
+		t.Helper()
+		for _, row := range rows {
+			if row.ValueUSD == nil || *row.ValueUSD != "26" || row.Coverage.Quality != "complete" ||
+				row.PriceSnapshot.State != "succeeded" || row.BatchMissingPriceReason != item.MissingReason() {
+				t.Errorf("lost recovered actual: %+v", row)
+			}
+			if row.Price == nil || row.Price.PriceUSD != "13" || row.Price.Source != q.Source ||
+				!row.Price.PricedAt.Equal(target) || row.Price.SourceSession != string(collection.EquityRegular) {
+				t.Errorf("lost recovered quote evidence: %+v", row.Price)
+			}
+		}
+	}
+	rows, _ := read(path)
+	assertRecovered(rows)
+	at = target.Add(6 * time.Minute)
+	rows, _ = read(path)
+	assertRecovered(rows)
+	for _, row := range rows {
+		if row.Valuation.PriceUSD != nil {
+			t.Errorf("expired price remained in dynamic valuation: %+v", row)
+		}
+	}
+	record(accounts[0], uuid(), at)
+	rows, _ = read(path)
+	assertRecovered(rows)
+	for _, row := range rows {
+		if row.AccountID == accounts[0] && (row.Valuation.ValueUSD == nil || *row.Valuation.ValueUSD != "0") {
+			t.Errorf("clearing must remain visible in dynamic valuation: %+v", row)
+		}
+	}
+}
