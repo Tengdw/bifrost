@@ -1096,7 +1096,7 @@ components:
         state:
           type: string
           enum: [observed, carried, unverified_distribution, backfilled, unknown, not_required]
-          description: unverified_distribution 表示普通可划转余额的跨钱包归属待核实，包括可能划入此前为空且本轮未确认的钱包。币安合约权益、OKX 交易净权益和币安直接美股的数量来源按各自钱包最近完整实采判断。仍有效的休市收盘价显示 observed，历史回补的收盘价显示 backfilled，均不触发价格过期告警。较早目标轮的收盘观察仍保留原时间且不计为本轮严格实采。
+          description: unverified_distribution 表示可划转余额的跨钱包归属待核实，适用于币安单资产模式的分币种保证金权益与 OKX 分币种交易净权益，也包括可能划入此前为空且本轮未确认的钱包。无同币种划转风险时采用各钱包最近完整实采。币安多资产模式的汇总美元权益与资金钱包直接美股独立采用各自钱包最近完整实采。仍有效的休市收盘价显示 observed，历史回补的收盘价显示 backfilled，均不触发价格过期告警。较早目标轮的收盘观察仍保留原时间且不计为本轮严格实采。
         sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
         targetAt: {type: [string, 'null'], format: date-time}
         observationId: {type: string, format: uuid}

@@ -98,6 +98,59 @@ func TestIndependentCalendarUsesConfirmedContractEquityAfterEarnFailure(t *testi
 	assertHistoryJSON(t, response, `"openingUsd":"1000"`, `"closingUsd":"800"`, `"pnlUsd":"-200"`, `"returnRate":"-0.2"`, `"netFlowUsd":null`)
 }
 
+func TestIndependentCalendarPreservesEquityOnPartialWalletTransfers(t *testing.T) {
+	for _, wallet := range []struct {
+		provider, equity, liquid, unit, mode string
+	}{
+		{"okx", "trading", "funding", "USDT", "2"},
+		{"binance", "usdm", "spot", "", "single_asset"},
+	} {
+		for _, direction := range [][2]string{{wallet.liquid, wallet.equity}, {wallet.equity, wallet.liquid}} {
+			from, to := direction[0], direction[1]
+			for _, failedWallet := range direction {
+				t.Run(wallet.provider+"/"+from+"_to_"+to+"/"+failedWallet+"_fails", func(t *testing.T) {
+					svc, pool := independentHistoryFixture(t)
+					day := time.Date(2024, 5, 9, 0, 0, 0, 0, beijing)
+					account := historyProviderAccount(t, pool, wallet.provider, day)
+					historyProviderScope(t, pool, account, wallet.provider, day, from, to)
+					store := quantity.NewStore(pool)
+					for round := range 4 {
+						date := day.AddDate(0, 0, round)
+						at := date.Add(23*time.Hour + 45*time.Minute)
+						id := uuid()
+						historyAssetQuote(t, pool, account, "USDT", at, "1.02")
+						for _, name := range direction {
+							observation := quantity.Observation{Attempt: quantity.Attempt{
+								ID: id, TargetAt: at, ObservedAt: &at, FinishedAt: &at, State: quantity.Complete,
+							}}
+							if name == wallet.equity {
+								observation.Facts.Mode = wallet.mode
+							}
+							if (round == 1 || round == 2) && name == failedWallet {
+								observation.State, observation.ObservedAt = quantity.Failed, nil
+								observation.Reason = "synthetic wallet failure"
+							} else if (round == 0 && name == from) || (round != 0 && name == to) {
+								observation.Holdings = []quantity.Holding{{
+									Identity: quantity.Identity{Key: "USDT", Asset: "USDT", InstrumentID: account, Unit: wallet.unit},
+									Quantity: decimal.NewFromInt(100), Class: "other",
+								}}
+							}
+							scope := quantity.Scope{AccountID: account, Provider: wallet.provider, Wallet: name}
+							if err := store.Record(t.Context(), scope, observation); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if round != 0 {
+							response := historyRequest(t, svc, "/api/v1/calendar/"+date.Format(dateLayout)+"?accountIds="+account)
+							assertHistoryJSON(t, response, `"openingUsd":"102"`, `"closingUsd":"102"`, `"pnlUsd":"0"`, `"returnRate":"0"`)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestIndependentHistoryPinsTodayAndComparesPeriodEndpoints(t *testing.T) {
 	svc, pool := independentHistoryFixture(t)
 	today := dayStart(time.Now())
@@ -321,9 +374,14 @@ func TestLatestIndependentValuationAnchorsHistoryToServerClock(t *testing.T) {
 
 func historyScope(t *testing.T, pool *pgxpool.Pool, id string, at time.Time, wallets ...string) {
 	t.Helper()
+	historyProviderScope(t, pool, id, "binance", at, wallets...)
+}
+
+func historyProviderScope(t *testing.T, pool *pgxpool.Pool, id, provider string, at time.Time, wallets ...string) {
+	t.Helper()
 	if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes)
-		VALUES($1,$2,to_jsonb(ARRAY[$3::text]),jsonb_build_object($3::text,jsonb_build_object('provider','binance','scopes',to_jsonb($4::text[]))))`,
-		uuid(), at, id, wallets); err != nil {
+		VALUES($1,$2,to_jsonb(ARRAY[$3::text]),jsonb_build_object($3::text,jsonb_build_object('provider',$4::text,'scopes',to_jsonb($5::text[]))))`,
+		uuid(), at, id, provider, wallets); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -349,9 +407,14 @@ func independentHistoryFixture(t *testing.T) (*Service, *pgxpool.Pool) {
 
 func historyAccount(t *testing.T, pool *pgxpool.Pool, enabled time.Time) string {
 	t.Helper()
+	return historyProviderAccount(t, pool, "binance", enabled)
+}
+
+func historyProviderAccount(t *testing.T, pool *pgxpool.Pool, provider string, enabled time.Time) string {
+	t.Helper()
 	id := uuid()
 	if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
-		VALUES($1,'binance',$2,'synthetic history',$3)`, id, id, enabled); err != nil {
+		VALUES($1,$2,$3,'synthetic history',$4)`, id, provider, id, enabled); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -366,7 +429,13 @@ func historyCash(t *testing.T, pool *pgxpool.Pool, account string, at time.Time,
 
 func historyQuote(t *testing.T, pool *pgxpool.Pool, instrument string, at time.Time, value string) {
 	t.Helper()
-	quote := collection.Quote{Price: decimal.RequireFromString(value), Source: "synthetic", Path: "BTC/USD", PricedAt: at, ReceivedAt: at}
+	historyAssetQuote(t, pool, instrument, "BTC", at, value)
+}
+
+func historyAssetQuote(t *testing.T, pool *pgxpool.Pool, instrument, asset string, at time.Time, value string) {
+	t.Helper()
+	t.Helper()
+	quote := collection.Quote{Price: decimal.RequireFromString(value), Source: "synthetic", Path: asset + "/USD", PricedAt: at, ReceivedAt: at}
 	quote = quote.WithUSDBasis("synthetic")
 	_, err := priceobservations.NewStore(pool).Write(t.Context(), priceobservations.Observation{
 		Key:      priceobservations.Key{Instrument: "instrument:" + instrument, Scope: priceobservations.Shared},

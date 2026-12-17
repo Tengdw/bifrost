@@ -21,23 +21,19 @@ type dispute struct {
 type distributionDisputes map[assetKey]dispute
 
 func (d distributionDisputes) forHolding(provider, wallet string, h Holding) dispute {
-	if !participatesInDistribution(provider, wallet, h.Class) {
+	if !participatesInDistribution(provider, wallet, h.Asset, h.Class) {
 		return dispute{}
 	}
 	return d[h.assetKey()]
 }
 
-func participatesInDistribution(provider, wallet, class string) bool {
-	switch provider {
-	case "binance":
-		// 合约保证金权益含损益。直接美股只由资金钱包承载。
-		return wallet != "usdm" && (wallet != "funding" || class != "us_equity")
-	case "okx":
-		// 交易账户按币种保存的是已含损益的净权益。
-		return wallet != "trading"
-	default:
+func participatesInDistribution(provider, wallet, asset, class string) bool {
+	if provider != "binance" {
 		return true
 	}
+	// U 本位钱包的 USD 项代表多资产模式的汇总权益。单币保证金和 OKX 分币种权益都可涉及划转。
+	// 币安直接美股只由资金钱包承载。
+	return !(wallet == "usdm" && asset == "USD" || wallet == "funding" && class == "us_equity")
 }
 
 func distributionAttempt(states []quantity.WalletState) *quantity.Attempt {
@@ -82,7 +78,9 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 		return disputed
 	}
 	if baseline[0] != nil {
-		staleAssets := make(map[assetKey]bool)
+		// 同一笔旧余额不能作为自身可能划转的另一端。-1 表示有多个未确认钱包持有同一标的。
+		const multipleWallets = -1
+		staleWallets := make(map[assetKey]int)
 		for i, state := range states {
 			if inDistribution(state, attempt) {
 				continue
@@ -90,8 +88,13 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 			// 钱包失去确认时仍可能贡献这些余额。这些标的有跨钱包重复计入风险。
 			for _, snapshot := range []*quantity.Snapshot{baseline[i], state.Confirmed} {
 				for _, version := range snapshot.Versions {
-					if !version.Quantity.IsZero() && participatesInDistribution(scope.Provider, scope.Wallets[i], version.Class) {
-						staleAssets[holdingFrom(version, scope.Provider).assetKey()] = true
+					if !version.Quantity.IsZero() && participatesInDistribution(scope.Provider, scope.Wallets[i], version.Asset, version.Class) {
+						asset := holdingFrom(version, scope.Provider).assetKey()
+						if wallet, exists := staleWallets[asset]; exists && wallet != i {
+							staleWallets[asset] = multipleWallets
+						} else {
+							staleWallets[asset] = i
+						}
 					}
 				}
 			}
@@ -99,7 +102,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 		netChanges := make(map[assetKey]decimal.Decimal)
 		for i, state := range states {
 			for asset, change := range distributionChange(scope.Provider, scope.Wallets[i], baseline[i], state.Confirmed) {
-				if staleAssets[asset] && !change.IsZero() {
+				if wallet, exists := staleWallets[asset]; exists && wallet != i && !change.IsZero() {
 					disputed[asset] = dispute{useBaseline: true}
 				}
 				netChanges[asset] = netChanges[asset].Add(change)
@@ -120,7 +123,7 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 		at := attemptTime(&state.Confirmed.Observation)
 		for _, version := range state.Confirmed.Versions {
 			asset := holdingFrom(version, scope.Provider).assetKey()
-			if version.Present && participatesInDistribution(scope.Provider, scope.Wallets[i], version.Class) && at.After(disputed[asset].latest) {
+			if version.Present && participatesInDistribution(scope.Provider, scope.Wallets[i], version.Asset, version.Class) && at.After(disputed[asset].latest) {
 				disputed[asset] = dispute{latest: at}
 			}
 		}
@@ -131,14 +134,14 @@ func disputedAssets(scope AccountScope, states []quantity.WalletState, baseline 
 func distributionChange(provider, wallet string, before, after *quantity.Snapshot) map[assetKey]decimal.Decimal {
 	changes := make(map[assetKey]decimal.Decimal)
 	for _, v := range before.Versions {
-		if !participatesInDistribution(provider, wallet, v.Class) {
+		if !participatesInDistribution(provider, wallet, v.Asset, v.Class) {
 			continue
 		}
 		key := holdingFrom(v, provider).assetKey()
 		changes[key] = changes[key].Sub(v.Quantity)
 	}
 	for _, v := range after.Versions {
-		if !participatesInDistribution(provider, wallet, v.Class) {
+		if !participatesInDistribution(provider, wallet, v.Asset, v.Class) {
 			continue
 		}
 		key := holdingFrom(v, provider).assetKey()
