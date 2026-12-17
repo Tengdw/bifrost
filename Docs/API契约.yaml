@@ -866,6 +866,10 @@ paths:
           minItems: 1
           uniqueItems: true
           items: {type: string, format: uuid}
+      - name: includePriceDetails
+        in: query
+        description: 设为 true 时同时返回整个工作区价格轮次的明细。明细与价格计数使用同一次读取。
+        schema: {type: boolean, default: false}
       responses:
         '200':
           description: 无任务的一侧返回空目标时点与全零计数。
@@ -2038,6 +2042,43 @@ components:
               okxFallback:
                 description: 仅包含实际触发的 OKX 回退任务。
                 $ref: '#/components/schemas/CollectionProgressCounts'
+              details:
+                type: array
+                description: 仅在 includePriceDetails=true 时返回。每个标的、报价口径一行，无实采任务时为空数组。
+                items: {$ref: '#/components/schemas/CollectionPriceDetail'}
+    CollectionPriceDetail:
+      type: object
+      required: [instrument, scope, status, collectedAt, price, previousSuccess, reason, retryReason, retryCount, nextRetryAt]
+      properties:
+        instrument: {type: string, description: 工作区标的标识。}
+        scope: {enum: [shared, okx_usdt_fallback]}
+        status: {enum: [succeeded, failed, running, waitingRetry, queued, interrupted, other]}
+        collectedAt:
+          $ref: '#/components/schemas/DiagnosticTime'
+          description: 本轮实采证据的实际取得或失败观察时间。
+        price:
+          description: 本轮实采成功的报价。失败和未知报价返回 null。
+          anyOf:
+          - $ref: '#/components/schemas/CollectionTaskPrice'
+          - type: 'null'
+        previousSuccess:
+          description: 本轮失败或中断时，严格早于本轮目标的同标的同口径最近成功实采报价。仅供参考，无记录返回 null。
+          anyOf:
+          - $ref: '#/components/schemas/CollectionTaskPrice'
+          - type: 'null'
+        reason: {type: string, description: 脱敏任务原因分类码。空字符串表示无已知原因。}
+        retryReason: {type: string, description: 脱敏重试原因分类码。空字符串表示无已知重试原因。}
+        retryCount: {type: [integer, 'null'], minimum: 0}
+        nextRetryAt: {$ref: '#/components/schemas/DiagnosticTime'}
+    CollectionTaskPrice:
+      type: object
+      required: [priceUsd, source, sourceSession, marketAt, collectedAt]
+      properties:
+        priceUsd: {$ref: '#/components/schemas/Decimal'}
+        source: {type: [string, 'null']}
+        sourceSession: {enum: [regular, pre_market, post_market, overnight, null]}
+        marketAt: {$ref: '#/components/schemas/DiagnosticTime'}
+        collectedAt: {$ref: '#/components/schemas/DiagnosticTime'}
     CollectionRoundProgress:
       allOf:
       - $ref: '#/components/schemas/CollectionProgressCounts'

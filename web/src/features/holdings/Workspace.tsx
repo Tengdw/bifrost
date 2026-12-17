@@ -16,7 +16,9 @@ import {
   scopeLabel,
 } from "../../shared/accountScopes";
 import { Latest } from "./Latest";
-import { LiveCollectionProgress } from "./LiveCollectionProgress";
+import { useCollectionProgress } from "./useCollectionProgress";
+import { CollectionProgress } from "./CollectionProgress";
+import { CollectionPriceDetails } from "./CollectionPriceDetails";
 import { LiveCollectionDiagnostics } from "./LiveCollectionDiagnostics";
 import { Replay } from "../replay/Replay";
 import {
@@ -49,6 +51,7 @@ function workspaceTabs(mode: CollectionMode, accountId: string | null) {
     .filter(
       ({ page }) =>
         page === "holdings" ||
+        (page === "prices" && mode !== "snapshot") ||
         (page === "positions" && mode !== "snapshot") ||
         mode === "readonly",
     )
@@ -506,6 +509,13 @@ export function Workspace({
       ))}
     </CollectionTable>
   );
+  const progress = useCollectionProgress({
+    enabled: managed,
+    includePriceDetails: tab === "prices",
+    selected,
+    revision: version + progressRevision,
+    onUnauthorized,
+  });
   const controls = managed && (
     <CollectionToolbar
       label="采集范围"
@@ -566,10 +576,8 @@ export function Workspace({
         </>
       }
     >
-      <LiveCollectionProgress
-        selected={selected}
-        revision={version + progressRevision}
-        onUnauthorized={onUnauthorized}
+      <CollectionProgress
+        {...progress}
         quantityUnavailable={linkedAccountUnavailable}
       />
       {activeStatuses.length > 0 && (
@@ -640,6 +648,14 @@ export function Workspace({
             selected={selected}
             revision={version}
             onUnauthorized={onUnauthorized}
+          />
+        )
+      }
+      priceDetails={
+        tab === "prices" && (
+          <CollectionPriceDetails
+            round={progress.prices}
+            error={progress.error}
           />
         )
       }
