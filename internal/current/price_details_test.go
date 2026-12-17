@@ -50,11 +50,12 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	if signedIn.Code != http.StatusNoContent {
 		t.Fatalf("login: HTTP %d %s", signedIn.Code, signedIn.Body)
 	}
-	app := authentication.Require(NewService(ctx, pool, nil).Handler())
+	service := NewService(ctx, pool, nil)
+	app := authentication.Require(service.Handler())
 	get := func(query string, signed bool, status int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/sync/progress"+query, nil)
+		r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/sync/"+query, nil)
 		if signed {
 			for _, cookie := range signedIn.Result().Cookies() {
 				r.AddCookie(cookie)
@@ -67,12 +68,12 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 		return w.Body.String()
 	}
 
-	const details = "?includePriceDetails=true"
+	const details = "progress?includePriceDetails=true"
 	get(details, false, http.StatusUnauthorized)
 	if body := get(details, true, http.StatusOK); !strings.Contains(body, `"details":[]`) || !strings.Contains(body, `"targetAt":null`) {
 		t.Fatalf("empty round: %s", body)
 	}
-	get("?includePriceDetails=true&includePriceDetails=false", true, http.StatusBadRequest)
+	get("progress?includePriceDetails=true&includePriceDetails=false", true, http.StatusBadRequest)
 	target := time.Date(2199, 12, 1, 8, 0, 0, 0, time.UTC)
 	previous := target.Add(-15 * time.Minute)
 	oldMarket := previous.Add(-time.Minute)
@@ -171,8 +172,91 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 			t.Fatalf("failure with prior successful price: %+v (previous %+v)", mu, p)
 		}
 	}
-	if body := get("", true, http.StatusOK); strings.Contains(body, `"details"`) {
+	if body := get("progress", true, http.StatusOK); strings.Contains(body, `"details"`) {
 		t.Fatalf("unsolicited price details: %s", body)
+	}
+	{
+		const shared = "price-history?instrument=legacy%3Aus_equity%3AMU&scope=shared"
+		asOf := time.Date(2199, 12, 1, 9, 0, 0, 0, time.UTC)
+		service.now = func() time.Time { return asOf }
+		get(shared, false, http.StatusUnauthorized)
+		get(shared+"&accountIds="+uuid(), true, http.StatusBadRequest)
+		get(shared+"&scope=shared", true, http.StatusBadRequest)
+		get("price-history?instrument=unsafe&scope=other", true, http.StatusBadRequest)
+
+		edge := asOf.Add(-24 * time.Hour)
+		outside, future := edge.Add(-15*time.Minute), asOf.Add(time.Minute)
+		exec(`INSERT INTO bifrost.collection_price_tasks
+			(target_at,instrument,started_at,state,okx_fallback_state)
+			VALUES ($1,'legacy:us_equity:MU',$1,'succeeded',NULL),
+				($2,'legacy:us_equity:MU',$2,'succeeded',NULL),
+				($3,'legacy:us_equity:MU',$3,'succeeded',NULL),
+				($4,'legacy:us_equity:MU',$4,'failed','failed'),
+				($4,'fixture unsupported symbol',$4,'failed',NULL)`, edge, outside, future, asOf)
+		t.Cleanup(func() {
+			for _, table := range []string{"collection_price_tasks", "price_observations"} {
+				if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost."+table+" WHERE target_at IN ($1,$2,$3,$4) AND instrument IN ($5,'fixture unsupported symbol')", edge, outside, future, asOf, stock.Instrument); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		edgeQuote := quote
+		edgeQuote.PricedAt, edgeQuote.ReceivedAt = edge.Add(-time.Minute), edge.Add(time.Second)
+		edgeQuote = edgeQuote.WithUSDBasis("us_equity")
+		write(priceobservations.Observation{Key: stock, TargetAt: edge, AttemptedAt: edgeQuote.ReceivedAt, Origin: priceobservations.Live, Quote: &edgeQuote})
+
+		type historyRow struct {
+			detail
+			TargetAt time.Time
+		}
+		readHistory := func(path string) []historyRow {
+			t.Helper()
+			body := get(path, true, http.StatusOK)
+			var response struct {
+				AsOf time.Time
+				Rows []historyRow
+			}
+			if err := json.Unmarshal([]byte(body), &response); err != nil {
+				t.Fatal(err)
+			}
+			if !response.AsOf.Equal(asOf) || response.Rows == nil || strings.Contains(body, "synthetic-unsafe") {
+				t.Fatalf("history response: %s", body)
+			}
+			return response.Rows
+		}
+		rows := readHistory(shared)
+		if len(rows) != 4 {
+			t.Fatalf("want four rounds (including both window boundaries), got %+v", rows)
+		}
+		for i, want := range []time.Time{asOf, target, previous, edge} {
+			if !rows[i].TargetAt.Equal(want) || rows[i].Scope != "shared" {
+				t.Fatalf("history row %d: %+v", i, rows[i])
+			}
+		}
+		if failed := rows[1]; failed.Status != "failed" || failed.Price != nil ||
+			failed.Reason != "price_source_failed" || failed.RetryCount == nil || *failed.RetryCount != 2 ||
+			failed.RetryReason != "timeout" || failed.CollectedAt == nil || !failed.CollectedAt.Equal(target.Add(time.Second)) {
+			t.Fatalf("original failure after backfill: %+v", failed)
+		}
+		for i, expectedMarket := range []time.Time{oldMarket, edgeQuote.PricedAt} {
+			p := rows[i+2].Price
+			if p == nil || p.PriceUSD != "103.000000001" || p.Source != "合成长桥盘后" ||
+				!p.MarketAt.Equal(expectedMarket) || !p.CollectedAt.Equal(expectedMarket.Add(time.Minute+time.Second)) {
+				t.Fatalf("same-price observation with distinct times: %+v", p)
+			}
+		}
+		fallback := readHistory(strings.Replace(shared, "scope=shared", "scope=okx_usdt_fallback", 1))
+		if len(fallback) != 1 || fallback[0].Scope != "okx_usdt_fallback" || !fallback[0].TargetAt.Equal(asOf) {
+			t.Fatalf("isolated fallback: %+v", fallback)
+		}
+		if empty := readHistory("price-history?instrument=crypto%3AEMPTY&scope=shared"); len(empty) != 0 {
+			t.Fatalf("empty instrument: %+v", empty)
+		}
+		const masked = "unknown_instrument:838e8050f1470e4a"
+		hidden := readHistory("price-history?instrument=" + masked + "&scope=shared")
+		if len(hidden) != 1 || hidden[0].Instrument != masked || hidden[0].Status != "failed" {
+			t.Fatalf("redacted instrument: %+v", hidden)
+		}
 	}
 	closedPool, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -181,4 +265,5 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	closedPool.Close()
 	app = authentication.Require(NewService(ctx, closedPool, nil).Handler())
 	get(details, true, http.StatusServiceUnavailable)
+	get("price-history?instrument=crypto%3ABTC&scope=shared", true, http.StatusServiceUnavailable)
 }

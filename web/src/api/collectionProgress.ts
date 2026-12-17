@@ -22,7 +22,7 @@ const taskPrice = z.object({
   marketAt: time,
   collectedAt: time,
 });
-const priceDetail = z.object({
+const priceEvidence = z.object({
   instrument: z.string(),
   scope: z.enum(["shared", "okx_usdt_fallback"]),
   status: z.enum([
@@ -36,11 +36,19 @@ const priceDetail = z.object({
   ]),
   collectedAt: time,
   price: taskPrice.nullable(),
-  previousSuccess: taskPrice.nullable(),
   reason: z.string(),
   retryReason: z.string(),
   retryCount: count.nullable(),
   nextRetryAt: time,
+});
+
+const priceDetail = priceEvidence.extend({
+  previousSuccess: taskPrice.nullable(),
+});
+const dateTime = z.iso.datetime({ offset: true });
+const priceHistory = z.object({
+  asOf: dateTime,
+  rows: z.array(priceEvidence.extend({ targetAt: dateTime })),
 });
 
 const round = counts.extend({
@@ -61,4 +69,15 @@ export type CollectionProgressData = z.infer<typeof progress>;
 
 export function readCollectionProgress(query: string, signal: AbortSignal) {
   return get("sync/progress" + (query ? "?" + query : ""), signal, progress);
+}
+
+export type CollectionPriceHistory = z.infer<typeof priceHistory>;
+
+export function readCollectionPriceHistory(
+  instrument: string,
+  scope: CollectionPriceDetail["scope"],
+  signal: AbortSignal,
+) {
+  const query = new URLSearchParams({ instrument, scope });
+  return get("sync/price-history?" + query, signal, priceHistory);
 }

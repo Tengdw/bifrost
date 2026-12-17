@@ -21,9 +21,9 @@ import type { ReplayEventRow } from "../../web/src/features/replay/ReplayResultV
 import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
-import type { CollectionCounts } from "../../web/src/api/collectionProgress";
+import type { CollectionCounts, readCollectionPriceHistory } from "../../web/src/api/collectionProgress";
 import { CollectionPriceDetails } from "../../web/src/features/holdings/CollectionPriceDetails";
-import { previewPrices } from "./CollectionPriceDetailsExample";
+import { previewPriceHistory, previewPrices } from "./CollectionPriceDetailsExample";
 import { CollectionProgress } from "../../web/src/features/holdings/CollectionProgress";
 import { CollectionDiagnosticsExample } from "./CollectionDiagnosticsExample";
 
@@ -66,6 +66,8 @@ const initialBatch: Batch = { accounts: [0, 1], wallets: allWallets };
 const tabs = collectionTabs.map((tab) => ({ ...tab, href: "#/" + tab.page }));
 const startReplayDate = "2026-11-06";
 const initialObservation = Date.parse(latestDate + "T14:30:00+08:00");
+const readPreviewPriceHistory: typeof readCollectionPriceHistory =
+  async (instrument, scope) => previewPriceHistory(initialObservation, instrument, scope);
 const observationClock = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Shanghai",
   dateStyle: "short",
@@ -329,7 +331,11 @@ export function Collection({
         />
       )}
       {page === "prices" ? (
-        <CollectionPriceDetails round={prices} error={scenario === "error"} />
+        <CollectionPriceDetails
+          round={prices}
+          error={scenario === "error"}
+          loadHistory={readPreviewPriceHistory}
+        />
       ) : added || scenario === "empty" ? (
         <section className="panel blank-state">
           <h2>暂无采集快照</h2>

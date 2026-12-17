@@ -656,6 +656,7 @@ export function Workspace({
           <CollectionPriceDetails
             round={progress.prices}
             error={progress.error}
+            onUnauthorized={onUnauthorized}
           />
         )
       }

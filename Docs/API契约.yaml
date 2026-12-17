@@ -885,6 +885,32 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
+  "/sync/price-history":
+    get:
+      operationId: getCollectionPriceHistory
+      summary: 查看单个工作区标的及报价口径最近 24 小时的实采任务
+      description: 受工作区会话保护，响应不缓存。以服务端 asOf 为截止，按目标时点倒序返回闭区间 [asOf 减 24 小时, asOf] 内的任务。相同价格的不同轮次分别保留。同轮重试合并到任务的状态与重试字段，日终回补单独保存。
+      parameters:
+      - name: instrument
+        in: query
+        required: true
+        description: 价格明细行返回的 instrument，包含可能脱敏的标识。
+        schema: {type: string}
+      - name: scope
+        in: query
+        required: true
+        schema: {type: string, enum: [shared, okx_usdt_fallback]}
+      responses:
+        '200':
+          description: 指定标的及口径的实采记录。窗口内没有任务时 rows 为空数组。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CollectionPriceHistory'}
+        default:
+          description: 400 参数无效，401/403 未授权，503 读取失败。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
   "/sync/diagnostics":
     get:
       operationId: getCollectionDiagnostics
@@ -2085,9 +2111,34 @@ components:
                 type: array
                 description: 仅在 includePriceDetails=true 时返回。每个标的、报价口径一行，无实采任务时为空数组。
                 items: {$ref: '#/components/schemas/CollectionPriceDetail'}
-    CollectionPriceDetail:
+    CollectionPriceHistory:
       type: object
-      required: [instrument, scope, status, collectedAt, price, previousSuccess, reason, retryReason, retryCount, nextRetryAt]
+      required: [asOf, rows]
+      properties:
+        asOf: {type: string, format: date-time, description: 服务端读取历史时的窗口截止时间。}
+        rows:
+          type: array
+          items:
+            allOf:
+            - $ref: '#/components/schemas/CollectionPriceEvidence'
+            - type: object
+              required: [targetAt]
+              properties:
+                targetAt: {type: string, format: date-time, description: 本轮的采集目标时点。}
+    CollectionPriceDetail:
+      allOf:
+      - $ref: '#/components/schemas/CollectionPriceEvidence'
+      - type: object
+        required: [previousSuccess]
+        properties:
+          previousSuccess:
+            description: 本轮失败或中断时，严格早于本轮目标的同标的同口径最近成功实采报价。仅供参考，无记录返回 null。
+            anyOf:
+            - $ref: '#/components/schemas/CollectionTaskPrice'
+            - type: 'null'
+    CollectionPriceEvidence:
+      type: object
+      required: [instrument, scope, status, collectedAt, price, reason, retryReason, retryCount, nextRetryAt]
       properties:
         instrument: {type: string, description: 工作区标的标识。}
         scope: {enum: [shared, okx_usdt_fallback]}
@@ -2097,11 +2148,6 @@ components:
           description: 本轮实采证据的实际取得或失败观察时间。
         price:
           description: 本轮实采成功的报价。失败和未知报价返回 null。
-          anyOf:
-          - $ref: '#/components/schemas/CollectionTaskPrice'
-          - type: 'null'
-        previousSuccess:
-          description: 本轮失败或中断时，严格早于本轮目标的同标的同口径最近成功实采报价。仅供参考，无记录返回 null。
           anyOf:
           - $ref: '#/components/schemas/CollectionTaskPrice'
           - type: 'null'
