@@ -134,9 +134,12 @@ func TestReadonlySnapshotCutover(t *testing.T) {
 	stop := start("legacy")
 	request("GET", "/api/v1/capabilities", "", 401)
 	request("GET", "/api/v1/sync/progress", "", 401)
+	const priceHistory = "/api/v1/sync/price-history?instrument=crypto%3ABTC&scope=shared"
+	request("GET", priceHistory, "", 401)
 	cookies = request("POST", "/api/v1/auth/login", `{"username":"cutover","password":"`+password+`"}`, 204).Result().Cookies()
 	request("GET", "/api/v1/capabilities", "", 200, `"independentSnapshots":false`)
 	request("GET", "/api/v1/sync/progress", "", 200, `"quantity":{"targetAt":null,"total":0`, `"prices":{"targetAt":null,"total":0`)
+	request("GET", priceHistory, "", 200, `"rows":[]`)
 	request("GET", "/api/v1/sync/progress?accountIds=invalid", "", 400, `"invalid_account"`)
 	request("GET", "/api/v1/sync/progress?wallet=spot", "", 400, `"invalid_query"`)
 	request("GET", "/api/v1/valuation?basis=latest", "", 404)

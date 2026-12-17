@@ -100,6 +100,10 @@ func (s *Service) Handler() http.Handler {
 				s.serveCollectionProgress(w, r)
 				return
 			}
+			if id == "price-history" {
+				s.servePriceHistory(w, r)
+				return
+			}
 			if id == "diagnostics" {
 				s.serveDiagnostics(w, r)
 				return
