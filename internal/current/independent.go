@@ -385,8 +385,11 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 		if item.Asset == "USD" && item.Class != "us_equity" {
 			quote, ok = (*collection.PriceBook)(nil).Resolve("USD", item.Class, result.ObservedAt)
 		}
-		futureFX := quote.Basis != nil && quote.Basis.FX != nil && quote.Basis.FX.PricedAt.After(result.ObservedAt)
-		if !ok || quote.PricedAt.After(result.ObservedAt) || futureFX {
+		// 合成报价时点取两腿较早者，旧批次仍须分别核对盘口与汇率。
+		basis := quote.Basis
+		futureBasis := basis != nil && (basis.PricedAt.After(result.ObservedAt) ||
+			(basis.FX != nil && basis.FX.PricedAt.After(result.ObservedAt)))
+		if !ok || quote.PricedAt.After(result.ObservedAt) || futureBasis {
 			result.MissingPrice(item.Asset)
 			continue
 		}

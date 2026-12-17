@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 
 const { outputFiles } = await build({
-  entryPoints: ["src/api/dashboard.ts"],
+  stdin: {
+    contents:
+      'export * from "./src/api/dashboard.ts"; export * from "./src/api/valuation.ts";',
+    resolveDir: process.cwd(),
+  },
   bundle: true,
   platform: "node",
   format: "esm",
@@ -22,6 +26,7 @@ test("performance, calendar and date detail use the same server valuation anchor
   const anchor = {
     targetAt: "2026-05-10T09:45:00+08:00",
     asOf: "2026-05-10T09:46:00+08:00",
+    valuationId: "00000000-0000-4000-8000-000000000011",
   };
   const coverage = { quality: "partial", reasons: ["部分资产未计入"] };
   const comparison = {
@@ -63,6 +68,18 @@ test("performance, calendar and date detail use the same server valuation anchor
   globalThis.fetch = async (input) => {
     const url = new URL(input, "https://bifrost.test");
     requests.push(url);
+    if (url.pathname.endsWith("/valuation")) {
+      return Response.json({
+        ...anchor,
+        strictTotalUsd: null,
+        availableTotalUsd: null,
+        pricedSubtotalUsd: "160",
+        quality: "partial",
+        estimated: true,
+        accounts: [],
+        distribution: { accounts: [], wallets: [], classes: [], symbols: [] },
+      });
+    }
     if (url.pathname.endsWith("/performance")) {
       return Response.json({
         ...config,
@@ -87,14 +104,20 @@ test("performance, calendar and date detail use the same server valuation anchor
   try {
     const signal = new AbortController().signal;
     const ids = [included, excluded];
+    const overview = await api.latestValuation(signal, ids, new Map());
+    const latest = requests.shift();
+    assert.equal(latest.searchParams.get("basis"), "latest");
+    assert.equal(latest.searchParams.has("targetAt"), false);
+    assert.equal(latest.searchParams.has("asOf"), false);
     const responses = await Promise.all([
-      api.historyWindow(signal, ids, 7, batch, anchor),
-      api.historyCalendar(signal, ids, "2026-05", batch, anchor),
-      api.historyDay(signal, ids, date, batch, anchor),
+      api.historyWindow(signal, ids, 7, batch, overview.independent),
+      api.historyCalendar(signal, ids, "2026-05", batch, overview.independent),
+      api.historyDay(signal, ids, date, batch, overview.independent),
     ]);
     for (const request of requests) {
       assert.equal(request.searchParams.get("targetAt"), anchor.targetAt);
       assert.equal(request.searchParams.get("asOf"), anchor.asOf);
+      assert.equal(request.searchParams.get("valuationId"), anchor.valuationId);
       assert.equal(request.searchParams.get("basis"), "latest");
       assert.equal(request.searchParams.has("batchId"), false);
       assert.deepEqual(request.searchParams.getAll("accountIds"), ids);

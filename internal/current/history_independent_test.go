@@ -177,6 +177,109 @@ func TestIndependentHistoryUsesLatestValuationScopeAndTimes(t *testing.T) {
 	}
 }
 
+func TestIndependentHistoryReusesEquityAcrossLateCommit(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	today := dayStart(time.Now())
+	yesterday := today.AddDate(0, 0, -1)
+	account := historyAccount(t, pool, yesterday)
+	historyScope(t, pool, account, yesterday, "spot")
+	historyCash(t, pool, account, yesterday, "100")
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	scope := quantity.Scope{AccountID: account, Wallet: "spot", Provider: "binance"}
+	observation := quantity.Observation{
+		Attempt: quantity.Attempt{ID: uuid(), TargetAt: today, ObservedAt: &today, FinishedAt: &today, State: quantity.Complete},
+		Holdings: []quantity.Holding{{
+			Identity: quantity.Identity{Key: "USD", Asset: "USD", Kind: "cash"},
+			Quantity: decimal.NewFromInt(110), Class: "other",
+		}},
+	}
+	if err := quantity.NewStore(pool).RecordTx(t.Context(), tx, scope, observation); err != nil {
+		t.Fatal(err)
+	}
+
+	query := url.Values{"accountIds": {account}, "basis": {"latest"},
+		"targetAt": {today.Format(time.RFC3339)}, "asOf": {today.Format(time.RFC3339)}}
+	card := historyRequest(t, svc, "/api/v1/valuation?"+query.Encode())
+	assertHistoryJSON(t, card, `"availableTotalUsd":"100"`)
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	dayPath := "/api/v1/calendar/" + today.Format(dateLayout)
+	assertHistoryJSON(t, historyRequest(t, svc, dayPath+"?"+query.Encode()),
+		`"closingUsd":"100"`, `"pnlUsd":"0"`)
+	var anchor struct {
+		ID string `json:"valuationId"`
+	}
+	if err := json.Unmarshal(card.Body.Bytes(), &anchor); err != nil {
+		t.Fatal(err)
+	}
+	query.Set("valuationId", anchor.ID)
+	for _, path := range []string{
+		dayPath + "?",
+		"/api/v1/performance?days=7&",
+		"/api/v1/calendar?month=" + today.Format("2006-01") + "&",
+	} {
+		assertHistoryJSON(t, historyRequest(t, svc, path+query.Encode()), `"closingUsd":"100"`, `"pnlUsd":"0"`)
+	}
+
+	fresh := historyRequest(t, svc, "/api/v1/valuation?basis=latest&accountIds="+account)
+	assertHistoryJSON(t, fresh, `"availableTotalUsd":"110"`)
+}
+
+func TestLatestIndependentValuationAnchorsHistoryToServerClock(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	today := time.Date(2026, 11, 30, 0, 0, 0, 0, beijing)
+	now := today.Add(23*time.Hour + 59*time.Minute)
+	target := now.Truncate(15 * time.Minute)
+	svc.now = func() time.Time { return now }
+
+	yesterday := today.AddDate(0, 0, -1)
+	account := historyAccount(t, pool, yesterday)
+	historyScope(t, pool, account, yesterday, "spot")
+	historyCash(t, pool, account, yesterday, "100")
+	historyCash(t, pool, account, target, "110")
+
+	query := url.Values{"accountIds": {account}, "basis": {"latest"}}
+	card := historyRequest(t, svc, "/api/v1/valuation?"+query.Encode())
+	assertHistoryJSON(t, card, `"availableTotalUsd":"110"`)
+	var anchor struct {
+		historyAnchor
+		ID string `json:"valuationId"`
+	}
+	if err := json.Unmarshal(card.Body.Bytes(), &anchor); err != nil {
+		t.Fatal(err)
+	}
+	if !anchor.TargetAt.Equal(target) || !anchor.AsOf.Equal(now) || anchor.ID == "" {
+		t.Fatalf("latest valuation returned %+v, want server slot %s and cutoff %s with valuationId", anchor, target, now)
+	}
+	query.Set("targetAt", anchor.TargetAt.Format(time.RFC3339Nano))
+	query.Set("asOf", anchor.AsOf.Format(time.RFC3339Nano))
+	query.Set("valuationId", anchor.ID)
+	assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/performance?days=7&"+query.Encode()), `"closingUsd":"110"`, `"pnlUsd":"10"`)
+	assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/calendar?month=2026-11&"+query.Encode()), `"closingUsd":"110"`, `"pnlUsd":"10"`)
+	dayPath := "/api/v1/calendar/" + today.Format(dateLayout)
+	assertHistoryJSON(t, historyRequest(t, svc, dayPath+"?"+query.Encode()), `"closingUsd":"110"`, `"pnlUsd":"10"`)
+
+	// 其他账号范围和已经跨日的锚点都不能改用另一次今日读数。
+	query.Del("accountIds")
+	rec := historyRequest(t, svc, dayPath+"?"+query.Encode())
+	if rec.Code != 409 {
+		t.Fatalf("mismatched scope status = %d: %s", rec.Code, rec.Body)
+	}
+	query.Set("accountIds", account)
+	now = now.Add(2 * time.Minute)
+	rec = historyRequest(t, svc, dayPath+"?"+query.Encode())
+	if rec.Code != 409 {
+		t.Fatalf("expired anchor status = %d: %s", rec.Code, rec.Body)
+	}
+}
+
 func historyScope(t *testing.T, pool *pgxpool.Pool, id string, at time.Time, wallet string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes)

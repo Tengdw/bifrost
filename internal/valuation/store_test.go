@@ -287,3 +287,36 @@ func TestHistoryUsesEligibleBackfillAndKeepsQuantityCarry(t *testing.T) {
 		t.Fatalf("backfill erased quantity diagnostics or lost its receipt time: %+v", row)
 	}
 }
+
+func TestCarryDistributionWhenPreviouslyEmptyWalletCannotConfirmTransfer(t *testing.T) {
+	f := setup(t, "spot", "earn")
+	f.wallet(t, 0, "spot", quantity.Complete, f.holding("BTC", "1"))
+	f.wallet(t, 0, "earn", quantity.Complete)
+	for _, step := range []int{1, 2} {
+		f.wallet(t, step, "spot", quantity.Complete)
+		f.wallet(t, step, "earn", quantity.Failed)
+	}
+	f.quote(t, 1, "BTC", "110")
+
+	for _, step := range []int{1, 2} {
+		result := f.read(t, step)
+		wantUSD(t, result.AvailableUSD, "110")
+		wantUSD(t, result.SubtotalUSD, "110")
+		spot := result.Accounts[0].Wallets[0]
+		if result.StrictUSD != nil || len(spot.Holdings) != 1 ||
+			spot.Holdings[0].QuantitySource.State != valuation.Unverified ||
+			spot.Holdings[0].QuantitySource.Reason != "cross_wallet_distribution_unverified" {
+			t.Fatalf("step %d treated a possible transfer as confirmed: %+v", step, result)
+		}
+	}
+
+	f.wallet(t, 3, "spot", quantity.Complete)
+	f.wallet(t, 3, "earn", quantity.Complete, f.holding("BTC", "1"))
+	f.quote(t, 3, "BTC", "120")
+	result := f.read(t, 3)
+	wantUSD(t, result.StrictUSD, "120")
+	earn := result.Accounts[0].Wallets[1]
+	if len(earn.Holdings) != 1 || earn.Holdings[0].QuantitySource.State != valuation.Observed {
+		t.Fatalf("confirmed distribution did not replace the baseline: %+v", earn)
+	}
+}

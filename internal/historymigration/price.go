@@ -21,31 +21,43 @@ func legacyQuote(ref BatchRef, run *legacyRun, item legacyItem, observed *time.T
 		return nil
 	}
 	q.Price = *item.Price
-	instrument := instrumentKey(run.Scope.Provider, item)
-	if instrument == "" {
+	key, ok := legacyQuoteKey(run, item)
+	if !ok {
 		return nil
 	}
-
-	scope := priceobservations.Shared
-	if strings.HasPrefix(q.Source, "OKX Spot book midpoint") {
-		if run.Scope.Provider != "okx" || q.Path != item.Asset+"/USDT × USDT/USD" {
+	if legacyQuoteNeedsFX(key.Scope, q.Path) {
+		q.Basis = legacyFXBasis(item, q, key.Scope, *observed)
+		if q.Basis == nil {
 			return nil
 		}
-		scope = priceobservations.OKXFallback
-	} else if strings.Contains(strings.ToLower(q.Source), "okx") {
-		// 旧记录没有足够依据时，不把机构受限的价格推广到共享口径。
-		return nil
-	}
-	if scope == priceobservations.Shared && item.Currency == "USD" &&
-		item.LocalPrice != nil && item.LocalPrice.Equal(q.Price) {
+	} else if item.Currency == "USD" && item.LocalPrice != nil && item.LocalPrice.Equal(q.Price) {
 		q.Basis = &collection.PriceBasis{Currency: "USD", Price: q.Price, PricedAt: q.PricedAt}
-	} else if b := legacyFXBasis(item, q, scope, *observed); b != nil {
-		q.Basis = b
 	}
 	return &priceobservations.Observation{
-		Key:      priceobservations.Key{Instrument: instrument, Scope: scope},
-		TargetAt: ref.TargetAt, Origin: priceobservations.Legacy, Quote: &q,
+		Key: key, TargetAt: ref.TargetAt, Origin: priceobservations.Legacy, Quote: &q,
 	}
+}
+
+func legacyQuoteKey(run *legacyRun, item legacyItem) (priceobservations.Key, bool) {
+	key := priceobservations.Key{Instrument: instrumentKey(run.Scope.Provider, item), Scope: priceobservations.Shared}
+	if item.Quote == nil || key.Instrument == "" {
+		return key, false
+	}
+	q := item.Quote
+	if strings.HasPrefix(q.Source, "OKX Spot book midpoint") {
+		if run.Scope.Provider != "okx" || q.Path != item.Asset+"/USDT × USDT/USD" {
+			return key, false
+		}
+		key.Scope = priceobservations.OKXFallback
+	} else if strings.Contains(strings.ToLower(q.Source), "okx") {
+		// 旧记录没有足够依据时，不把机构受限的价格推广到共享口径。
+		return key, false
+	}
+	return key, true
+}
+
+func legacyQuoteNeedsFX(scope priceobservations.Scope, path string) bool {
+	return scope == priceobservations.OKXFallback || strings.Contains(path, " × ") || strings.Contains(path, " ÷ ")
 }
 
 func instrumentKey(provider string, item legacyItem) string {

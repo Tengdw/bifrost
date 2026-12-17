@@ -42,6 +42,7 @@ type Service struct {
 	execution        *holdingrequest.Executor
 	requestGate      *holdingrequest.Gate
 	requestProgress  sync.Map
+	valuationAnchors valuationAnchors
 	independent      *independentSnapshots
 	backfill         *closingBackfill
 	now              func() time.Time

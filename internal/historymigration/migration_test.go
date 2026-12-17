@@ -16,6 +16,7 @@ import (
 	"bifrost/internal/quantity"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 )
 
 func TestInterruptedMigrationResumesIntoLaterObservations(t *testing.T) {
@@ -255,4 +256,156 @@ func TestMigrationReconcilesSharedPricesFailuresAndOriginalHistory(t *testing.T)
 	if err != nil || !conflict || !delta || !unknown || !unobserved {
 		t.Fatalf("report conflict=%t amount=%t unknown=%t unobserved=%t: %v", conflict, delta, unknown, unobserved, err)
 	}
+}
+
+func addLegacyWallet(t *testing.T, ctx context.Context, pool *pgxpool.Pool, provider, wallet string, requested, observed time.Time) (string, string) {
+	t.Helper()
+	var account string
+	if err := pool.QueryRow(ctx, `INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
+		SELECT id,$1,id::text,'synthetic migration',$2 FROM (SELECT gen_random_uuid() id) a RETURNING id::text`,
+		provider, requested.Add(-time.Hour)).Scan(&account); err != nil {
+		t.Fatal(err)
+	}
+	return account, addLegacyWalletBatch(t, ctx, pool, account, provider, wallet, requested, observed)
+}
+
+func addLegacyWalletBatch(t *testing.T, ctx context.Context, pool *pgxpool.Pool, account, provider, wallet string, requested, observed time.Time) string {
+	t.Helper()
+	var batch string
+	plan := map[string]current.AccountMetadata{account: {Provider: provider, Scopes: []string{wallet}}}
+	if err := pool.QueryRow(ctx, `INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes)
+		VALUES(gen_random_uuid(),$1,$2,$3) RETURNING id::text`, requested, []string{account}, plan).Scan(&batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state,observed_at,quantity_complete)
+		VALUES($1,$2,$3,'succeeded',$4,true)`, batch, account, wallet, observed); err != nil {
+		t.Fatal(err)
+	}
+	return batch
+}
+
+func TestMigrationAndLiveQuantityShareTheSameSlot(t *testing.T) {
+	for _, name := range []string{"migration-first", "live-first"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, pool := openMigrationDB(t)
+			slot := time.Date(2026, 2, 1, 2, 0, 0, 0, time.UTC)
+			requested := slot.Add(5 * time.Minute)
+			observed := requested.Add(time.Second)
+			liveAt := slot.Add(6 * time.Minute)
+			account, batch := addLegacyWallet(t, ctx, pool, "binance", "spot", requested, observed)
+			if _, err := pool.Exec(ctx, `INSERT INTO bifrost.current_items
+				(batch_id,account_id,wallet,item_key,asset,asset_class,quantity)
+				VALUES($1,$2,'spot','USD','USD','other',1)`, batch, account); err != nil {
+				t.Fatal(err)
+			}
+			store := historymigration.New(pool)
+			migrate := func() {
+				t.Helper()
+				if _, err := store.Migrate(ctx, requested, 0, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if name == "migration-first" {
+				migrate()
+			}
+			if err := quantity.NewStore(pool).Record(ctx, quantity.Scope{AccountID: account, Provider: "binance", Wallet: "spot"},
+				quantity.Observation{Attempt: quantity.Attempt{
+					ID: "11111111-0000-4000-8000-000000000021", State: quantity.Complete, TargetAt: slot, ObservedAt: &liveAt,
+				}, Holdings: []quantity.Holding{{
+					Identity: quantity.Identity{Key: "USD", Asset: "USD"}, Class: "other", Quantity: decimal.NewFromInt(2),
+				}}}); err != nil {
+				t.Fatal(err)
+			}
+			if name == "live-first" {
+				migrate()
+			}
+			service := current.NewService(ctx, pool, nil)
+			for _, tc := range []struct {
+				at   time.Time
+				want string
+			}{{requested, "null"}, {observed, `"1"`}, {slot.Add(15 * time.Minute), `"2"`}} {
+				w := httptest.NewRecorder()
+				service.Handler().ServeHTTP(w, httptest.NewRequest("GET",
+					"/api/v1/valuation?accountIds="+account+"&targetAt="+tc.at.Format(time.RFC3339), nil))
+				if w.Code != 200 || !strings.Contains(w.Body.String(), `"availableTotalUsd":`+tc.want) {
+					t.Fatalf("valuation at %s: want %s, got %d %s", tc.at, tc.want, w.Code, w.Body)
+				}
+			}
+			_, err := store.Verify(ctx, requested, func(f historymigration.Finding) error {
+				if f.ID == batch && f.Code != "quote_basis_unknown" {
+					t.Errorf("unexpected verification finding: %+v", f)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestMigrationExcludesOKXBookWithoutProvableMarketTime(t *testing.T) {
+	ctx, pool := openMigrationDB(t)
+	closeAt := time.Date(2026, 2, 1, 15, 45, 0, 0, time.UTC)
+	before := closeAt.Add(-15 * time.Minute)
+	lateRequest := closeAt.Add(-10 * time.Second)
+	account, first := addLegacyWallet(t, ctx, pool, "okx", "funding", before, before.Add(3*time.Second))
+	late := addLegacyWalletBatch(t, ctx, pool, account, "okx", "funding", lateRequest, closeAt.Add(6*time.Second))
+	asset := "FIXTURE" + account[:8]
+	path := asset + "/USDT × USDT/USD"
+	source := "OKX Spot book midpoint × Binance.com Spot USDT/USD"
+	for _, data := range []struct {
+		id           string
+		price        int
+		earliest, fx time.Time
+	}{{first, 99, before, before.Add(time.Second)}, {late, 110, closeAt.Add(-6 * time.Second), closeAt.Add(-6 * time.Second)}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO bifrost.current_items
+			(batch_id,account_id,wallet,item_key,asset,asset_class,quantity,price_usd,usd_value,
+			 quote_currency,price_local,usd_exchange_rate,fx_source,fx_priced_at,quote_info)
+			VALUES($1,$2,'funding',$3,$3,'other',1,$4,$4,'USDT',$4,1,'Binance.com Spot USDT/USD',$5,
+			 jsonb_build_object('source',$6::text,'path',$7::text,'pricedAt',$8::timestamptz))`,
+			data.id, account, asset, data.price, data.fx, source, path, data.earliest); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := historymigration.New(pool)
+	if _, err := store.Migrate(ctx, closeAt, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertClose := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		current.NewService(ctx, pool, nil).Handler().ServeHTTP(w, httptest.NewRequest("GET",
+			"/api/v1/valuation?accountIds="+account+"&targetAt="+closeAt.Format(time.RFC3339), nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"availableTotalUsd":"99"`) {
+			t.Fatalf("close should use the prior eligible quote: %d %s", w.Code, w.Body)
+		}
+	}
+	assertClose()
+	assertVerification := func(wantUnsafe bool) {
+		t.Helper()
+		var unknown, unsafe bool
+		_, err := store.Verify(ctx, closeAt, func(f historymigration.Finding) error {
+			if f.ID == late {
+				unknown = unknown || (f.Code == "quote_basis_unknown" && f.OriginalUSD == "110")
+				unsafe = unsafe || f.Code == "quote_market_time_unverified"
+			}
+			return nil
+		})
+		if err != nil || !unknown || unsafe != wantUnsafe {
+			t.Fatalf("verification unknown=%t unsafe=%t, want unknown=true unsafe=%t: %v", unknown, unsafe, wantUnsafe, err)
+		}
+	}
+	assertVerification(false)
+
+	// 模拟旧版本已经转换了这条报价。核对仍须可见，截止读取须忽略。
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.price_observations
+		(instrument,scope,target_at,origin,source,path,reference_price,market_at,inverse,market_open,verified_close)
+		VALUES($1,'okx_usdt_fallback',$2,'legacy',$3,$4,110,$5,false,false,false)`,
+		"crypto:"+asset, lateRequest, source, path, closeAt.Add(-6*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	assertClose()
+	assertVerification(true)
 }

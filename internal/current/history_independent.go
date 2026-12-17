@@ -65,7 +65,7 @@ type independentHistory struct {
 	today  time.Time
 }
 
-func (s *Service) loadIndependentHistory(ctx context.Context, from, to, today time.Time, anchor *historyAnchor, selected []string, overview bool) (independentHistory, error) {
+func (s *Service) loadIndependentHistory(ctx context.Context, from, to, today time.Time, anchor *historyAnchor, pinned *valuation.Result, selected []string, overview bool) (independentHistory, error) {
 	h := independentHistory{points: make(map[string]independentPoint), today: today}
 	if s.pool == nil {
 		return h, nil
@@ -90,11 +90,14 @@ func (s *Service) loadIndependentHistory(ctx context.Context, from, to, today ti
 	}
 	if anchor != nil && !today.Before(from) && !today.After(to) {
 		request := valuation.Request{TargetAt: anchor.TargetAt, AsOf: anchor.AsOf, AccountIDs: selected, CurrentScope: true}
-		point, err := s.readIndependentPoint(ctx, request, nil, false)
-		if err != nil {
-			return h, err
+		if pinned == nil {
+			result, err := s.ValuationAt(ctx, request)
+			if err != nil {
+				return h, err
+			}
+			pinned = &result
 		}
-		h.points[today.Format(dateLayout)] = point
+		h.points[today.Format(dateLayout)] = independentPointFrom(*pinned, true, nil, false)
 	}
 	return h, nil
 }
@@ -154,9 +157,13 @@ func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Re
 	if err != nil {
 		return independentPoint{}, err
 	}
+	return independentPointFrom(result, request.CurrentScope, manual, withOverview), nil
+}
+
+func independentPointFrom(result valuation.Result, currentScope bool, manual map[string]manualHistoryEstimate, withOverview bool) independentPoint {
 	anchor := historyAnchor{TargetAt: result.TargetAt, AsOf: result.AsOf}
 	stalenessAt := anchor.TargetAt
-	if request.CurrentScope {
+	if currentScope {
 		stalenessAt = anchor.AsOf
 	}
 	point := independentPoint{valuationPoint: valuationPoint{historyAnchor: anchor, Totals: result.Totals},
@@ -209,7 +216,7 @@ func (s *Service) readIndependentPoint(ctx context.Context, request valuation.Re
 			clearHistoryShares(point.overview.Classes)
 		}
 	}
-	return point, nil
+	return point
 }
 
 func valuationAccountScope(account valuation.Account) AccountMetadata {

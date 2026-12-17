@@ -54,6 +54,7 @@ const group = totals.extend({ key: z.string(), share: amount });
 const valuation = totals.extend({
   targetAt: dateTime,
   asOf: dateTime,
+  valuationId: z.uuid().optional(),
   accounts: z.array(accountValuation),
   distribution: z.object({
     accounts: z.array(group),
@@ -81,16 +82,15 @@ export async function latestValuation(
   signal: AbortSignal,
   ids: string[],
   names: ReadonlyMap<string, string>,
-  asOf = new Date(),
 ): Promise<Overview> {
-  const interval = 15 * 60 * 1000;
-  const targetAt = new Date(Math.floor(asOf.getTime() / interval) * interval);
   const query = selection(ids);
   query.set("basis", "latest");
-  query.set("targetAt", targetAt.toISOString());
-  query.set("asOf", asOf.toISOString());
   return valuationOverview(
-    await get("valuation?" + query, signal, valuation),
+    await get(
+      "valuation?" + query,
+      signal,
+      valuation.required({ valuationId: true }),
+    ),
     names,
   );
 }

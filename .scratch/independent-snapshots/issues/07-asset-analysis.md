@@ -29,5 +29,5 @@ Blocked by: [06 沿用估值与跨钱包重复计算防护](./06-valuation.md)
 ## 下游接口
 
 - `GET /api/v1/valuation` 保留 06 的 `targetAt`、`asOf`、`accountIds` 与严格、可用和小计字段，新增按账号、钱包、类别、标的分组的 `distribution`。`share` 共用组合已估值小计作为分母。持仓的 `present` 区分仍存在的持仓和保留供追溯的清仓版本。
-- 08 从 `Overview.independent` 取得本次返回的 `targetAt` 与 `asOf`，可把同一对时间传给今天的历史读取。07 加载资产分析时固定请求时刻和该时刻所在的北京时间 15 分钟目标。当前资产分析传 `basis=latest`，按 `asOf` 确定账号范围，以纳入本刻钟内首次失败的账号。历史净值、收益指标及其走势和月历由 08 接线。
+- 08 从 `Overview.independent` 取得 `valuationId`、`targetAt` 和 `asOf`，以复用主卡已读到的今日估值。最新资产分析由服务端确定请求时刻和该时刻所在的北京时间 15 分钟目标。当前资产分析传 `basis=latest`，按 `asOf` 确定账号范围，以纳入本刻钟内首次失败的账号。历史净值、收益指标及其走势和月历由 08 接线。
 - 正式客户端仅读取受保护 `GET /api/v1/capabilities` 返回的布尔开关 `independentSnapshots`。服务端目前返回 `false`，供 12 票在完整验收后负责切换。关闭开关继续使用原 `/overview` 路径。
