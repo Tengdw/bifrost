@@ -869,7 +869,7 @@ paths:
         in: query
         style: form
         explode: true
-        description: 重复传参选择账号，省略时包含全部账号。
+        description: 重复传参选择账号。省略时取当前启用账号。显式传入停用账号时，读取该账号已保存的数量轮次。
         schema:
           type: array
           minItems: 1

@@ -198,3 +198,20 @@ git diff --check
 - Web lint、格式检查、17 项 Web 单测、正式与离线构建、16 套正式浏览器、离线浏览器全部通过。合成工作区烟测通过双账号、混合 Binance / OKX、区域绑定与密钥轮换、Passkey 和三种视口。
 - `go vet`、变更 Go 文件格式、OpenAPI 3.1.0 的 251 个内部引用、合成 Compose 配置及 `git diff --check` 通过。
 - 所有验证使用合成数据和 mock。真实数据库、账户、行情权限、真实夜盘及生产规模性能未纳入本轮验收。
+
+### 2026-12-18 第七轮审查修复复验
+
+从 `codex/price-collection` 的 `df1c1734ac4aa2834a964d6156edcf7b5b67c40c` 开始。按专项 Testing Decisions 使用长桥 HTTP mock、隔离 PostgreSQL 和受保护 API。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1、Spec P1 · 单来源耗尽行情预算 | `TestTargetQuoteRetainsEvidenceWhenASourceTimesOut` 在默认 60 秒预算和单请求名额下覆盖常规盘、盘后与休市。挂起的来源实际等待请求上下文截止。快照或分时超时时，实采及历史入口仍取合格分钟 103 USD。分钟超时时，两入口保留已取到的 103 USD。1 秒退避可重试，53 秒退避超过来源截止时立即让出，保留共享重试上限、执行器的请求启动余量和落库时间。上游取消后不再发起分钟查询。另用真实计时器和缩短的执行器配置验证休市双入口。`TestSharedEquityCollectionThroughProtectedAPI` 验证休市快照耗时达到请求截止后，两账号共享的合格逐笔仍落库，刷新历史及重开服务后均读到 103.000000001 USD 与逐笔来源。 |
+| Standards P2 · 旧读总览与首屏不一致 | `TestHoldingSnapshotPreservesRecoveredEquityEvidence` 对照同批和同账号范围。独立模式两处总额都是 72 USD。切回旧读后两处完整总额均为 `null`，小计均为 20 USD，覆盖和原缺价一致。持仓展开仍可核对原批缺价。 |
+| Spec P2 · 日终诊断合并失败分类 | `TestClosingBackfillReportsEquityFailureAndRetainsRetry` 对照权限不足、时段未核验、无成交和超时。重启后诊断仍返回四种各自的分类码，退避期间的重复检查未再次请求。 |
+| Spec P2 · 逐笔误标为快照 | `TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence` 验证快照 403、分钟为空时，两个入口采用 103 USD 盘后逐笔并返回 `longbridge-post-market-trade`。快照成功时仍返回该时段的快照来源。 |
+| Standards P3 · 数量进度默认账号范围 | OpenAPI 说明省略 `accountIds` 时取当前启用账号，显式传入停用账号时读取已有数量轮次。`TestCollectionProgressCountsOnlyLatestPriceRound` 复验这两条读取路径。 |
+
+- 定向回归与全量各用新建的 PostgreSQL 18.1 实例及独有 Unix socket，均禁用 TCP。沿用本票复验命令执行 `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...`，22 个包共通过 666 项（含子用例），另有 2 个包无测试。空库单跑原样的 `TestIndependentSchedulerSharesSlotAndReusesWallets` 通过。停止全量实例后，指定 `BIFROST_UPGRADE_PGBIN` 单独执行 `go test -race -count=1 -json ./db/migrations`，3 项迁移通过，合计 669 项。临时服务器均已停止。
+- Web lint、格式检查、17 项单测、正式与离线生产构建、16 套正式浏览器及离线浏览器全部通过。合成工作区烟测通过双账号采集、混合 Binance / OKX、区域绑定、密钥轮换、Passkey 和三种视口。
+- `go vet`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、合成 Compose 配置及 `git diff --check` 均通过。
+- 复验仅使用 mock 和合成数据。真实行情权限、真实限流、真实夜盘、真实账户、生产规模、部署和历史删除均不在本轮验证范围。

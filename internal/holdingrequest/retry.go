@@ -239,7 +239,20 @@ func (w *Wallet) latestStart(ctx context.Context, retry bool) time.Time {
 	if deadline.IsZero() {
 		return time.Time{}
 	}
-	return deadline.Add(-min(requestReserve, w.requestTimeout/2))
+	return deadline.Add(-requestStartReserve(w.requestTimeout))
+}
+
+func requestStartReserve(timeout time.Duration) time.Duration {
+	return min(requestReserve, timeout/2)
+}
+
+// RequestWindow returns the HTTP attempt timeout and the executor's latest-start reserve.
+func RequestWindow(ctx context.Context) (attempt, reserve time.Duration) {
+	attempt = defaultRequestTimeout
+	if w, _ := ctx.Value(walletKey{}).(*Wallet); w != nil {
+		attempt = w.requestTimeout
+	}
+	return attempt, requestStartReserve(attempt)
 }
 
 func withLatestStart(ctx context.Context, latest time.Time) (context.Context, context.CancelFunc) {

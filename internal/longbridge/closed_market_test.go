@@ -59,7 +59,7 @@ func TestEmptyExtendedSessionUsesVerifiedPreviousTrade(t *testing.T) {
 	}{
 		{"Sunday overnight before its first trade", "2026-11-30T02:00:00Z", "", "103", "longbridge-post-market-quote", true, true, true},
 		{"new overnight trade", "2026-11-30T02:15:00Z", "2026-11-30T02:07:00Z", "104", "longbridge-overnight-quote", true, true, true},
-		{"previous trade available only from ticks", "2026-11-30T02:00:00Z", "", "103", "longbridge-post-market-quote", false, true, true},
+		{"previous trade available only from ticks", "2026-11-30T02:00:00Z", "", "103", "longbridge-post-market-trade", false, true, true},
 		{"no verified prior extension", "2026-11-30T02:00:00Z", "", "100", "longbridge-daily-close", false, true, false},
 		{"no verified price", "2026-11-30T02:00:00Z", "", "", "", false, false, false},
 	} {
@@ -168,7 +168,7 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 		wantPrice        string
 	}{
 		{"live ticks and historical candles", "MU.US", 2, 0, true, "", "", "103"},
-		{"only verified ticks", "MU.US", 2, 0, false, "", "", "103"},
+		{"denied snapshot uses verified ticks", "MU.US", 2, 0, false, "", "denied", "103"},
 		{"only verified snapshot", "MU.US", 0, -4 * time.Hour, false, "103", "", "103"},
 		{"tick newer than snapshot", "MU.US", 2, 0, false, "101", "", "103"},
 		{"minute newer than snapshot and ticks", "MU.US", 2, -5 * time.Minute, true, "101", "", "103"},
@@ -235,6 +235,16 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 			}
 			if tt.name == "live ticks and historical candles" && (!live.PricedAt.Equal(trade) || live.SourceSession != "post_market") {
 				t.Fatalf("missing original trade evidence: %+v", live)
+			}
+			switch tt.name {
+			case "denied snapshot uses verified ticks", "live ticks and historical candles":
+				if live.Source != "longbridge-post-market-trade" {
+					t.Fatalf("actual source of selected trade = %q", live.Source)
+				}
+			case "only verified snapshot":
+				if live.Source != "longbridge-post-market-quote" {
+					t.Fatalf("actual source of selected snapshot = %q", live.Source)
+				}
 			}
 			history, ok, err := NewProviderWithExtendedTrades(client, target).HistoricalQuote(t.Context(), "MU", target)
 			if err != nil || !ok || !history.Price.Equal(live.Price) || history.SourceSession != live.SourceSession ||

@@ -98,6 +98,9 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 	if p.client == nil || p.newYork == nil || symbol == "" || target.IsZero() {
 		return collection.Quote{}, false, nil
 	}
+	parent := ctx
+	ctx, budget, cancel := targetRequestBudget(ctx)
+	defer cancel()
 	at := target.In(p.newYork)
 	day, ok, err := p.sessionsAt(ctx, at)
 	if !ok {
@@ -110,8 +113,12 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 	var q collection.Quote
 	switch window := day.extendedWindow(at); {
 	case window.session.IsExtended():
+		// Static info, snapshot, trades, active minute, prior minutes and daily close.
+		budget.remaining = 5 + len(day.priorExtendedWindows(day.lastClose(at), at))
 		q, ok, err = p.extendedQuote(ctx, symbol, day, window, at)
 	case day.regularAt(at):
+		// Static info, intraday, historical minute, snapshot and trades.
+		budget.remaining = 5
 		client, supportsIntraday := p.client.(intradayMarketData)
 		if !supportsIntraday {
 			return collection.Quote{}, false, nil
@@ -121,7 +128,13 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 			q.SourceSession = collection.EquityRegular
 		}
 	default:
-		q, ok, err = p.closedMarketQuote(ctx, symbol, day, day.lastClose(at), at)
+		closedAt := day.lastClose(at)
+		// Static info, snapshot, trades, prior minutes and daily close.
+		budget.remaining = 4 + len(day.priorExtendedWindows(closedAt, at))
+		q, ok, err = p.closedMarketQuote(ctx, symbol, day, closedAt, at)
+	}
+	if expired := parent.Err(); expired != nil {
+		return collection.Quote{}, false, expired
 	}
 	if ok {
 		q.SelectedAt = target

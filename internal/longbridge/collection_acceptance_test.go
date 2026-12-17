@@ -94,6 +94,10 @@ func TestSharedEquityCollectionThroughProtectedAPI(t *testing.T) {
 				data = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103.000000001","timestamp":"%d","volume":"1","trade_session":2}]}`, previousTrade.Unix())
 			case "/quote/quotes":
 				requestNumber := quoteRequests.Add(1)
+				if phase.Load() == 0 {
+					<-req.Context().Done()
+					return http.StatusRequestTimeout, "{}"
+				}
 				if phase.Load() == 2 || (phase.Load() == 3 && requestNumber == 1) {
 					return http.StatusRequestTimeout, `{"code":301604,"message":"private synthetic upstream detail"}`
 				}
@@ -148,8 +152,8 @@ func TestSharedEquityCollectionThroughProtectedAPI(t *testing.T) {
 		request(history, false, http.StatusUnauthorized, nil)
 
 		type price struct {
-			PriceUSD, EquityFallback, SourceSession string
-			MarketAt                                time.Time
+			PriceUSD, EquityFallback, SourceSession, Source string
+			MarketAt                                        time.Time
 		}
 		type detail struct {
 			TargetAt                   time.Time
@@ -224,6 +228,9 @@ func TestSharedEquityCollectionThroughProtectedAPI(t *testing.T) {
 					mu.Price.EquityFallback != round.fallback || mu.Price.SourceSession != session || !mu.Price.MarketAt.Equal(market) {
 					t.Fatalf("round %s actual price: %+v (%+v)", round.at, mu, mu.Price)
 				}
+				if i == 0 && mu.Price.Source != "longbridge-post-market-trade" {
+					t.Fatalf("timed-out snapshot hid the persisted source: %+v", mu.Price)
+				}
 				if i == 3 && (mu.RetryCount == nil || *mu.RetryCount != 1) {
 					t.Fatalf("recovered request lost its retry evidence: %+v", mu)
 				}
@@ -275,7 +282,7 @@ func TestSharedEquityCollectionThroughProtectedAPI(t *testing.T) {
 		if len(readback.Rows) != 4 || readback.Rows[0].Price == nil || readback.Rows[0].Price.PriceUSD != "104" ||
 			readback.Rows[1].Status != "failed" || readback.Rows[1].Reason != "price_source_timeout" || readback.Rows[1].Price != nil ||
 			readback.Rows[2].Price == nil || readback.Rows[2].Price.EquityFallback != "session_no_trades" ||
-			readback.Rows[3].Price == nil || readback.Rows[3].Price.EquityFallback != "market_closed" {
+			readback.Rows[3].Price == nil || readback.Rows[3].Price.EquityFallback != "market_closed" || readback.Rows[3].Price.Source != "longbridge-post-market-trade" {
 			t.Fatalf("history after service recreation: %+v", readback.Rows)
 		}
 	})

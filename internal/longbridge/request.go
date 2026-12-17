@@ -14,6 +14,11 @@ import (
 )
 
 func marketRequest[T any](ctx context.Context, path string, send func(context.Context) (T, error)) (T, error) {
+	if budget, _ := ctx.Value(targetBudgetKey{}).(*marketBudget); budget != nil {
+		bounded, cancel := budget.source(ctx, path)
+		defer cancel()
+		ctx = bounded
+	}
 	if !holdingrequest.Active(ctx) {
 		ctx, cancel := context.WithTimeout(ctx, lbhttp.DefaultTimeout)
 		defer cancel()
