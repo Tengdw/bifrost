@@ -168,13 +168,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [mode]
+                required: [mode, independentSnapshots]
                 properties:
                   mode: {type: string, enum: [snapshot, synthetic, readonly]}
                   independentSnapshots:
                     type: boolean
-                    default: false
-                    description: 为 true 时启用独立快照看板读取。切换验收前保持 false。
+                    description: 正式只读工作区在全库旧批次核对通过后默认返回 true。显式旧读回退以及非正式示例模式返回 false。
   "/accounts/providers":
     get:
       operationId: listProviders
@@ -344,7 +343,7 @@ paths:
     get:
       operationId: getTimePointValuation
       summary: 按时点读取独立数量与行情估值
-      description: 账号、钱包与持仓共享一次来源选择。缺价或首次失败时保留部分结果。
+      description: 账号、钱包与持仓共享一次来源选择。缺价或首次失败时保留部分结果。正式只读工作区显式回退到旧读时返回 404。
       parameters:
       - name: basis
         in: query
@@ -373,6 +372,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TimePointValuation'}
+        '404':
+          description: 正式工作区处于旧读回退模式。
         default:
           description: 参数无效、会话失效或数据读取失败。
           content:

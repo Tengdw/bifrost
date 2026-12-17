@@ -44,12 +44,21 @@ type Summary struct {
 // Verify compares each source run with the exact migrated attempt and compares
 // prices at their target, with a consistent read-only database snapshot.
 func (s *Store) Verify(ctx context.Context, through time.Time, emit func(Finding) error) (Summary, error) {
-	var report Summary
 	if through.IsZero() {
-		return report, errors.New("verification requires a cutoff")
+		return Summary{}, errors.New("verification requires a cutoff")
 	}
+	return s.verify(ctx, &through, emit)
+}
+
+// VerifyAll covers every legacy batch, regardless of the source clock.
+func (s *Store) VerifyAll(ctx context.Context) (Summary, error) {
+	return s.verify(ctx, nil, nil)
+}
+
+func (s *Store) verify(ctx context.Context, through *time.Time, emit func(Finding) error) (Summary, error) {
+	var report Summary
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM bifrost.historical_estimates WHERE estimated_at <= $1`,
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM bifrost.historical_estimates WHERE ($1::timestamptz IS NULL OR estimated_at <= $1)`,
 			through).Scan(&report.ManualEstimates); err != nil {
 			return err
 		}

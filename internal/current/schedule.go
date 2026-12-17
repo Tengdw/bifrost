@@ -26,9 +26,21 @@ func dayStart(at time.Time) time.Time {
 
 // StartScheduler 用独立连接持有单实例锁，旧进程退出时由数据库释放。
 func (s *Service) StartScheduler(ctx context.Context, enabled bool) error {
+	return s.StartSchedulerWithCheck(ctx, enabled, nil)
+}
+
+// StartSchedulerWithCheck holds the workspace lock through the startup check
+// and only starts collection after the check succeeds.
+func (s *Service) StartSchedulerWithCheck(ctx context.Context, enabled bool, check func(context.Context) error) error {
 	conn, err := s.acquireSchedulerLock(ctx)
 	if err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(ctx); err != nil {
+			_ = conn.Close(context.Background())
+			return err
+		}
 	}
 	if s.requestGate != nil {
 		if err := s.requestGate.Restore(ctx); err != nil {

@@ -7,14 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 
+	"bifrost/internal/applog"
 	"bifrost/internal/binance"
 	"bifrost/internal/collection"
 	"bifrost/internal/current"
 	"bifrost/internal/exchange"
+	"bifrost/internal/historymigration"
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/httpapi"
 	"bifrost/internal/longbridge"
@@ -36,12 +39,28 @@ func readSecret(path string) (string, error) {
 }
 
 func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handler, error) {
+	independentReads := false
+	var checkHistory func(context.Context) error
+	if mode == "readonly" {
+		switch os.Getenv("BIFROST_SNAPSHOT_READ_MODE") {
+		case "", "independent":
+			independentReads = true
+			checkHistory = func(ctx context.Context) error { return verifySnapshotHistory(ctx, pool) }
+		case "legacy":
+		default:
+			return nil, errors.New("BIFROST_SNAPSHOT_READ_MODE must be independent or legacy")
+		}
+	}
 	mux := http.NewServeMux()
+	if mode == "readonly" && !independentReads {
+		mux.Handle("GET /api/v1/valuation", http.NotFoundHandler())
+	}
 	displayRules := precision.Store{Pool: pool}
 	mux.Handle("GET /api/v1/display-precision", httpapi.DisplayPrecision(displayRules.Config))
 	mux.HandleFunc("GET /api/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"mode": mode, "independentSnapshots": false})
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": mode, "independentSnapshots": independentReads})
 	})
 	if mode == "snapshot" {
 		mux.Handle("/api/", httpapi.New(postgres.Store{Pool: pool}))
@@ -100,6 +119,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 		srv := registry.currentService(ctx, pool, a)
 		srv.SetRequestGate(requestGate)
 		srv.EnableIndependentSnapshots(liveEquities)
+		srv.IndependentSnapshots = independentReads
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
 		configurePublicPrices(srv, client, mode == "synthetic")
 		srv.AllAccounts = func(ctx context.Context) ([]string, error) {
@@ -143,8 +163,11 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			if automatic {
 				a.OnBound = srv.CollectBound
 			}
-			if err := srv.StartScheduler(ctx, automatic); err != nil {
+			if err := srv.StartSchedulerWithCheck(ctx, automatic, checkHistory); err != nil {
 				return nil, err
+			}
+			if !independentReads {
+				slog.InfoContext(ctx, "workspace snapshot reads use legacy mode")
 			}
 			if automatic {
 				for provider, adapter := range registry {
@@ -178,4 +201,19 @@ func configurePublicPrices(srv *current.Service, client *http.Client, synthetic 
 			return okx.LoadUSDTQuotes(ctx, client)
 		}
 	}
+}
+
+func verifySnapshotHistory(ctx context.Context, pool *pgxpool.Pool) error {
+	summary, err := historymigration.New(pool).VerifyAll(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify snapshot history (%s); inspect with bifrost-history verify", applog.FailureReason(err))
+	}
+	if summary.Pending != 0 || summary.Differences != 0 {
+		return fmt.Errorf("independent snapshot reads blocked: pending=%d differences=%d; inspect with bifrost-history verify",
+			summary.Pending, summary.Differences)
+	}
+	slog.InfoContext(ctx, "snapshot history verified",
+		"legacy_batches", summary.Batches, "confirmations", summary.Confirmations, "quoted_items", summary.QuotedItems,
+		"unknown_quotes", summary.UnknownQuotes, "unobserved_scopes", summary.UnobservedScopes, "manual_estimates", summary.ManualEstimates)
+	return nil
 }
