@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"bifrost/internal/holdingrequest"
 	openapi "github.com/longbridge/openapi-go"
 	"github.com/longbridge/openapi-go/config"
 	lbhttp "github.com/longbridge/openapi-go/http"
@@ -80,7 +81,15 @@ func (c *Client) quoteContext(ctx context.Context) (*quoteAPI, error) {
 			},
 		}
 	}
-	httpClient, err := lbhttp.NewFromCfg(c.config)
+	sdkConfig := *c.config
+	client := *c.config.Client
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client.Transport = managedQuoteTransport{next: base}
+	sdkConfig.Client = &client
+	httpClient, err := lbhttp.NewFromCfg(&sdkConfig)
 	if err != nil {
 		return nil, errors.New("initialize longbridge HTTP client")
 	}
@@ -117,7 +126,9 @@ func (c *Client) TradingDays(ctx context.Context, start, end time.Time) (map[str
 		if last.After(end) {
 			last = end
 		}
-		days, err := quotes.TradingDays(ctx, openapi.MarketUS, &begin, &last)
+		days, err := marketRequest(ctx, "/quote/markets/trading-days", func(ctx context.Context) (*quote.MarketTradingDay, error) {
+			return quotes.TradingDays(ctx, openapi.MarketUS, &begin, &last)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("longbridge trading days: %w", safeQuoteError(err))
 		}
@@ -154,8 +165,10 @@ func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (
 		return decimal.Zero, err
 	}
 
-	bars, err := quotes.HistoryCandlesticksByDate(ctx, symbol, quote.PeriodDay, quote.AdjustTypeNo, &day, &day,
-		quote.CandlestickRequestTradeSession(quote.CandlestickTradeSessionNormal))
+	bars, err := marketRequest(ctx, "/quote/history-candlesticks", func(ctx context.Context) ([]*quote.Candlestick, error) {
+		return quotes.HistoryCandlesticksByDate(ctx, symbol, quote.PeriodDay, quote.AdjustTypeNo, &day, &day,
+			quote.CandlestickRequestTradeSession(quote.CandlestickTradeSessionNormal))
+	})
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("longbridge daily close: %w", safeQuoteError(err))
 	}
@@ -180,6 +193,10 @@ func safeQuoteError(err error) error {
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
+	}
+	var requestFailure *holdingrequest.Failure
+	if errors.As(err, &requestFailure) {
+		return requestFailure
 	}
 	var apiErr *lbhttp.ApiError
 	if errors.As(err, &apiErr) {

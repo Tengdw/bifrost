@@ -9,20 +9,33 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
+	"bifrost/internal/okxapi"
 	"github.com/shopspring/decimal"
 )
 
 // LoadUSDTQuotes reads one unsigned spot ticker snapshot for the batch.
 func LoadUSDTQuotes(ctx context.Context, client *http.Client) (map[string]collection.Quote, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	if !holdingrequest.Active(ctx) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	public := *client
 	public.Jar = nil
 	public.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var tickers []struct {
 		InstType, InstID, BidPx, AskPx, BidSz, AskSz, Ts string
 	}
-	if err := readPublicData(ctx, &public, "/api/v5/market/tickers", url.Values{"instType": {"SPOT"}}, &tickers); err != nil {
+	const path = "/api/v5/market/tickers"
+	scope := holdingrequest.OKXScope(strings.TrimPrefix(okxapi.DefaultBaseURL, "https://"))
+	ctx = holdingrequest.WithEndpoint(ctx, path, "")
+	ctx = holdingrequest.WithQuotas(ctx, holdingrequest.Quota{
+		Key: "ip:" + path, Window: 2 * time.Second, Limit: 10, Reserved: 4, Cost: 1,
+	})
+	if err := holdingrequest.Do(ctx, scope, path, nil, func(ctx context.Context) error {
+		return readPublicData(ctx, &public, path, url.Values{"instType": {"SPOT"}}, &tickers)
+	}); err != nil {
 		return nil, err
 	}
 	quotes := make(map[string]collection.Quote)

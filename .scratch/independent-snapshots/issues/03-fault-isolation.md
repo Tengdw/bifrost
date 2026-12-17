@@ -1,6 +1,6 @@
 # 03 任务隔离、超时、重试、熔断与并发控制
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: None (can start immediately)
 

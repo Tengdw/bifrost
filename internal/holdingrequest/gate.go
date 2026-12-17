@@ -30,6 +30,8 @@ type scopeGate struct {
 	probe      chan struct{}
 	persisting chan struct{}
 	rates      map[string]time.Time
+	circuits   map[endpoint]*circuit
+	quotas     map[string]quotaUsage
 }
 
 type ban struct {
@@ -126,6 +128,18 @@ func (g *Gate) claimForBatch(scope, rateKey string, latest, batchStarted time.Ti
 	return s.ban, blocked{}
 }
 
+// abandonProbe releases an exchange probe that did not send a request.
+func (g *Gate) abandonProbe(scope string, probe *ban) {
+	if probe == nil {
+		return
+	}
+	s := g.scope(scope)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.probe)
+	s.probe = nil
+}
+
 func (g *Gate) finish(ctx context.Context, scope, rateKey string, probe *ban, failure *Failure) error {
 	if persist := g.publishFinish(scope, rateKey, probe, failure); persist != nil {
 		return persist(ctx)
@@ -175,8 +189,14 @@ func (g *Gate) publishFinish(scope, rateKey string, probe *ban, failure *Failure
 	case probe != nil && s.ban == probe:
 		if failure != nil {
 			switch failure.Code {
-			case Timeout, ConnectionInterrupted, UpstreamUnavailable, RequestFailed:
-				s.ban = &ban{until: now.Add(time.Minute)}
+			case Canceled:
+				return nil
+			case RateLimited, Timeout, ConnectionInterrupted, UpstreamUnavailable, RequestFailed, Panicked:
+				until := now.Add(time.Minute)
+				if failure.RetryAt.After(until) {
+					until = failure.RetryAt
+				}
+				s.ban = &ban{until: until}
 				return s.queueBanWrite(g.store, scope, false)
 			}
 		}
@@ -203,12 +223,12 @@ func (s *scopeGate) queueBanWrite(store BanStore, scope string, clear bool) func
 		}
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		var err error
-		if clear {
-			err = store.ClearBan(persist, scope)
-		} else {
-			err = store.SaveBan(persist, scope, entry.until)
-		}
+		err := protect(persist, func(ctx context.Context) error {
+			if clear {
+				return store.ClearBan(ctx, scope)
+			}
+			return store.SaveBan(ctx, scope, entry.until)
+		})
 
 		s.mu.Lock()
 		if clear && s.ban == entry {
@@ -280,7 +300,11 @@ func (t protectedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 		return nil, wait.failure
 	}
-	resp, err := t.next.RoundTrip(req)
+	var resp *http.Response
+	err := protect(req.Context(), func(context.Context) (err error) {
+		resp, err = t.next.RoundTrip(req)
+		return err
+	})
 	var failure *Failure
 	switch {
 	case err != nil:

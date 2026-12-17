@@ -1594,7 +1594,7 @@ components:
       properties:
         requestPhase: {type: [string, 'null'], enum: [queued, requesting, waiting, null]}
         retryCount: {type: integer, minimum: 0, maximum: 2, description: 本次钱包任务已经发出的额外请求次数。}
-        retryReason: {type: [string, 'null'], description: 最近一次失败的脱敏分类，成功恢复后保留。}
+        retryReason: {type: [string, 'null'], description: 最近一次失败的脱敏分类，例如 timeout、panic、circuit_open、rate_limited。成功恢复后保留。}
         retryStage: {type: [string, 'null'], description: 固定的请求阶段标识，例如 earn_locked 表示定期赚币持仓。}
         retryPage: {type: [integer, 'null'], minimum: 1, description: 分页请求失败时记录从 1 开始的页码。}
         nextRetryAt: {type: [string, 'null'], format: date-time, description: 运行中任务等待再次发起请求的预计时间。}

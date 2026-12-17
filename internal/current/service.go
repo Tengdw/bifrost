@@ -39,7 +39,7 @@ type Service struct {
 	AllAccounts      func(context.Context) ([]string, error)
 	LookupAccount    func(context.Context, string) (AccountMetadata, error)
 	OnWalletRecorded func(accountID, wallet string)
-	slots            chan struct{}
+	execution        *holdingrequest.Executor
 	requestGate      *holdingrequest.Gate
 	requestProgress  sync.Map
 }
@@ -76,12 +76,24 @@ type Task struct {
 }
 
 func NewService(ctx context.Context, pool *pgxpool.Pool, collect CollectFunc) *Service {
-	return &Service{pool: pool, collect: collect, ctx: ctx, running: map[string]string{}, slots: make(chan struct{}, 4)}
+	svc := &Service{pool: pool, collect: collect, ctx: ctx, running: map[string]string{}}
+	svc.SetRequestGate(nil)
+	return svc
 }
 
 // SetRequestGate installs the workspace gate before the scheduler starts.
 func (s *Service) SetRequestGate(gate *holdingrequest.Gate) {
 	s.requestGate = gate
+	connections := 4
+	if s.pool != nil {
+		connections = int(s.pool.Config().MaxConns)
+	}
+	s.SetExecutor(holdingrequest.NewExecutor(holdingrequest.DefaultTimeouts(), gate, 4, connections))
+}
+
+// SetExecutor is called before accepting refresh or starting the scheduler.
+func (s *Service) SetExecutor(execution *holdingrequest.Executor) {
+	s.execution = execution
 }
 func uuid() string {
 	b := make([]byte, 16)
@@ -261,11 +273,26 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 		deadline = boundary.Add(observationWindow)
 	}
 	batchCtx := holdingrequest.WithBatch(context.WithValue(s.ctx, batchTimeKey{}, started), started)
-	ctx, cancel := context.WithDeadline(batchCtx, deadline)
+	executionDeadline := started.Add(s.execution.Timeouts.Round)
+	if !boundary.IsZero() {
+		executionDeadline = boundary.Add(s.execution.Timeouts.Round)
+	}
+	ctx, cancel := context.WithDeadline(batchCtx, executionDeadline)
 	defer cancel()
 	var prices *collection.PriceBook
 	if s.LoadPrices != nil {
-		prices = s.LoadPrices(ctx, includesOKX)
+		priceCtx, stop := context.WithTimeout(ctx, s.execution.Timeouts.Price)
+		defer stop()
+		if s.requestGate != nil {
+			priceCtx, _ = s.execution.Requests(priceCtx, holdingrequest.Normal, nil)
+		}
+		if err := holdingrequest.Run(priceCtx, func(ctx context.Context) error {
+			prices = s.LoadPrices(ctx, includesOKX)
+			return nil
+		}); err != nil {
+			prices = nil
+			slog.WarnContext(ctx, "load batch quotes failed", "batch_id", tasks[0].Batch, "reason", holdingrequest.Classified(err).Code)
+		}
 	}
 	var workers sync.WaitGroup
 	states := make([]string, len(tasks))
@@ -283,21 +310,36 @@ func (s *Service) runBatch(tasks []Task, started, boundary time.Time, source str
 }
 
 func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, prices *collection.PriceBook) string {
-	defer func() { s.mu.Lock(); delete(s.running, t.Account+"/"+t.Wallet); s.mu.Unlock() }()
+	defer func() {
+		s.mu.Lock()
+		if key := t.Account + "/" + t.Wallet; s.running[key] == t.Batch {
+			delete(s.running, key)
+		}
+		s.mu.Unlock()
+	}()
 	key := t.progressKey()
 	defer s.requestProgress.Delete(key)
 	var r collection.Result
+	walletCtx, stop := context.WithTimeout(ctx, s.execution.Timeouts.Wallet)
+	defer stop()
+	collect := func(ctx context.Context) (err error) {
+		r, err = s.collect(holdingrequest.WithAccount(ctx, t.Account), t.Account, t.Wallet, prices)
+		if err == nil {
+			prepareValues(&r)
+		}
+		return err
+	}
 	var err error
 	if s.requestGate != nil {
 		recordedRetries := 0
-		walletCtx, wallet := holdingrequest.WithWallet(ctx, s.requestGate, s.slots, func(progress holdingrequest.Progress) {
+		walletCtx, wallet := s.execution.Requests(walletCtx, holdingrequest.Normal, func(progress holdingrequest.Progress) {
 			s.requestProgress.Store(key, progress)
 			if progress.RetryCount <= recordedRetries {
 				return
 			}
 			// 只在开始额外请求时记录，重启后仍能说明中断前已尝试多少次。
 			recordedRetries = progress.RetryCount
-			recordCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			recordCtx, cancel := context.WithTimeout(walletCtx, 500*time.Millisecond)
 			defer cancel()
 			_, err := s.pool.Exec(recordCtx, `UPDATE bifrost.current_runs SET retry_count=$4, retry_reason=$5, retry_stage=$6, retry_page=$7
 				WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 AND state='running'`,
@@ -306,20 +348,14 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 				slog.WarnContext(ctx, "record wallet retry failed", "batch_id", t.Batch, "wallet", t.Wallet, "reason", applog.FailureReason(err))
 			}
 		})
-		r, err = s.collect(walletCtx, t.Account, t.Wallet, prices)
+		err = holdingrequest.Run(walletCtx, collect)
 		err = wallet.CollectionError(err)
 		t.Progress = wallet.Finish(err)
 	} else {
 		t.Progress = holdingrequest.Progress{}
-		select {
-		case s.slots <- struct{}{}:
-			phase := holdingrequest.Requesting
-			s.requestProgress.Store(key, holdingrequest.Progress{RequestPhase: &phase})
-			r, err = s.collect(ctx, t.Account, t.Wallet, prices)
-			<-s.slots
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
+		phase := holdingrequest.Requesting
+		s.requestProgress.Store(key, holdingrequest.Progress{RequestPhase: &phase})
+		err = s.execution.WithRequest(walletCtx, holdingrequest.Normal, collect)
 	}
 	state := "succeeded"
 	reason := ""
@@ -328,12 +364,11 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 		state = "failed"
 		reason = "采集失败，请检查只读权限和网络"
 		var requestFailure *holdingrequest.Failure
-		if errors.As(err, &requestFailure) {
-			reason = requestFailure.Error()
+		if errors.As(err, &requestFailure) || (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			reason = holdingrequest.Classified(err).Error()
 		}
 		r = collection.Result{}
 	} else {
-		prepareValues(&r)
 		if !r.Complete {
 			state = "partial"
 			reason = joinReasons(r.Reasons)
@@ -348,10 +383,12 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 	// 调用方断开连接不取消共享刷新；服务关闭后的持久化仍给予短暂独立窗口。
 	persist, cancelPersist := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 	defer cancelPersist()
-	if err := s.saveResult(persist, t, state, reason, r); err != nil {
+	if err := s.execution.WithDatabase(persist, holdingrequest.Normal, func(ctx context.Context) error {
+		return s.saveResult(ctx, t, state, reason, r)
+	}); err != nil {
 		slog.ErrorContext(persist, "persist current wallet result failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(err))
 		_, markErr := s.pool.Exec(persist, `UPDATE bifrost.current_runs SET state='failed',reason='结果保存失败',
-			retry_count=$4,retry_reason=$5,retry_stage=$6,retry_page=$7 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3`,
+			retry_count=$4,retry_reason=$5,retry_stage=$6,retry_page=$7 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 AND state='running'`,
 			t.Batch, t.Account, t.Wallet, t.RetryCount, t.RetryReason, t.RetryStage, t.RetryPage)
 		if markErr != nil {
 			slog.ErrorContext(persist, "record wallet failure state failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(markErr))
@@ -359,7 +396,12 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 		return "failed"
 	}
 	if s.OnWalletRecorded != nil {
-		s.OnWalletRecorded(t.Account, t.Wallet)
+		if err := holdingrequest.Run(persist, func(context.Context) error {
+			s.OnWalletRecorded(t.Account, t.Wallet)
+			return nil
+		}); holdingrequest.Classified(err).Code == holdingrequest.Panicked {
+			slog.WarnContext(persist, "wallet completion callback failed", "batch_id", t.Batch, "wallet", t.Wallet, "reason", holdingrequest.Panicked)
+		}
 	}
 	return state
 }

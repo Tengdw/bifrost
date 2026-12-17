@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+
+	"bifrost/internal/holdingrequest"
 	"time"
 )
 
@@ -170,4 +173,22 @@ func clientWithHTTP(t *testing.T, respond func(*http.Request) (int, string)) *Cl
 	})}
 	t.Cleanup(client.Close)
 	return client
+}
+
+func TestManagedQuoteDoesNotUseSDKRateLimitRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+			calls++
+			return http.StatusOK, `{"code":459101,"message":"synthetic throttle"}`
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		executor := holdingrequest.NewExecutor(holdingrequest.DefaultTimeouts(), nil, 4, 4)
+		ctx, _ = executor.Requests(ctx, holdingrequest.Normal, nil)
+		_, err := client.DailyClose(ctx, "MU.US", parseClientTime(t, "2026-11-27T05:00:00Z"))
+		if holdingrequest.Classified(err).Code != holdingrequest.RateLimited || calls != 1 {
+			t.Fatalf("managed rate limit: calls=%d err=%v", calls, err)
+		}
+	})
 }

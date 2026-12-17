@@ -87,10 +87,13 @@ func (s *Service) saveResult(ctx context.Context, t Task, state, reason string, 
 		if !r.ObservedAt.IsZero() {
 			observedAt = r.ObservedAt
 		}
-		_, err = tx.Exec(ctx, `UPDATE bifrost.current_runs SET state=$4,reason=$5,observed_at=$6,payload=$7,
-			quantity_complete=$8,retry_count=$9,retry_reason=$10,retry_stage=$11,retry_page=$12 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3`,
+		tag, err := tx.Exec(ctx, `UPDATE bifrost.current_runs SET state=$4,reason=$5,observed_at=$6,payload=$7,
+			quantity_complete=$8,retry_count=$9,retry_reason=$10,retry_stage=$11,retry_page=$12 WHERE batch_id=$1 AND account_id=$2 AND wallet=$3 AND state='running'`,
 			t.Batch, t.Account, t.Wallet, state, reason, observedAt, payload, usableQuantity(state, reason, r),
 			t.RetryCount, t.RetryReason, t.RetryStage, t.RetryPage)
+		if err == nil && tag.RowsAffected() == 0 {
+			return errors.New("wallet run is no longer active")
+		}
 		return err
 	})
 }
