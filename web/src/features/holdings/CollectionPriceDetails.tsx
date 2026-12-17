@@ -7,6 +7,10 @@ import {
   type CollectionProgressData,
 } from "../../api/collectionProgress";
 import { RequestError } from "../../api/snapshots";
+import {
+  equityFallbackLabels,
+  equitySessionLabels,
+} from "../../shared/assetLabels";
 import { displayTime } from "../../shared/displayTime";
 import { Panel } from "../../shared/ui/components";
 import { reasonLabel } from "./CollectionDiagnostics";
@@ -19,12 +23,6 @@ type PriceEvidence = CollectionPriceHistory["rows"][number];
 type LoadHistory = typeof readCollectionPriceHistory;
 
 const statusLabels = new Map(collectionStates);
-const sessionLabels = {
-  regular: "常规盘",
-  pre_market: "盘前",
-  post_market: "盘后",
-  overnight: "夜盘",
-};
 
 function abnormal({ status }: Pick<PriceEvidence, "status">) {
   return (
@@ -81,8 +79,15 @@ function PriceEvidenceFields({
         <PriceValue label="USD 单价">{price?.priceUsd ?? "—"}</PriceValue>
         <PriceValue label="行情来源">{price?.source ?? "—"}</PriceValue>
         <PriceValue label="行情时段">
-          {price?.sourceSession ? sessionLabels[price.sourceSession] : "—"}
+          {price?.sourceSession
+            ? equitySessionLabels[price.sourceSession]
+            : "—"}
         </PriceValue>
+        {price?.equityFallback && (
+          <PriceValue label="取价依据">
+            {equityFallbackLabels[price.equityFallback]}
+          </PriceValue>
+        )}
         <PriceValue label="行情时间">
           <PriceTime at={price?.marketAt ?? null} />
         </PriceValue>
@@ -226,7 +231,12 @@ function PriceDetail({
             )}
             {previousSuccess.sourceSession && (
               <PriceValue label="行情时段">
-                {sessionLabels[previousSuccess.sourceSession]}
+                {equitySessionLabels[previousSuccess.sourceSession]}
+              </PriceValue>
+            )}
+            {previousSuccess.equityFallback && (
+              <PriceValue label="取价依据">
+                {equityFallbackLabels[previousSuccess.equityFallback]}
               </PriceValue>
             )}
             <PriceValue label="行情时间">

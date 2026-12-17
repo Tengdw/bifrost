@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { equityFallback, equityQuoteSession } from "./equityQuote";
 import { get } from "./snapshots";
 
 const count = z.number().int().nonnegative();
@@ -16,9 +17,8 @@ const time = z.iso.datetime({ offset: true }).nullable();
 const taskPrice = z.object({
   priceUsd: z.string().regex(/^\d+(?:\.\d+)?$/),
   source: z.string().nullable(),
-  sourceSession: z
-    .enum(["regular", "pre_market", "post_market", "overnight"])
-    .nullable(),
+  sourceSession: equityQuoteSession.nullable(),
+  equityFallback: equityFallback.nullish(),
   marketAt: time,
   collectedAt: time,
 });

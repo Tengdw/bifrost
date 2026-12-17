@@ -32,7 +32,8 @@ export const minMonth = firstDate.slice(0, 7);
 const missingPriceDates = [latestDate, "2026-11-12"];
 const missingFlowDates = [latestDate, "2026-11-05"];
 const stockShares = 2;
-const stockValueCents = stockShares * 10_000;
+export const stockPriceUSD = 103;
+const stockValueCents = stockShares * stockPriceUSD * 100;
 const missingStockReason = `主账号美股 ${stockShares} 股缺价`;
 const missingFlowReason = "策略账号外部资金流水缺失";
 

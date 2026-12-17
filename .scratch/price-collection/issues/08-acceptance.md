@@ -4,12 +4,68 @@
 
 **Blocked by:** [04 持仓数量与价格双状态](04-holding-status.md)、[06 标的最近 24 小时采集记录](06-history.md)、[07 跨页面估值与日终回补](07-valuation.md)
 
-**Status:** ready-for-agent
+**Status:** done
 
 [实施规格](../spec.md) · 用户故事 1–20
 
-- [ ] 模拟长桥和隔离 PostgreSQL 覆盖跨账号共用报价、混合轮次、失败重试恢复及历史保护。
-- [ ] 核对扩展时段、休市、无成交、权限不足及回补在双进度、明细、持仓与分析中的证据一致性。
-- [ ] 桌面与窄屏验证正式和离线共享交互，检查鉴权、脱敏、空值、精度、显隐及原有诊断。
-- [ ] 执行项目要求的 Go、前端检查和构建。对照规格逐项记录结果及未验证边界，不以模拟结果声称真实夜盘可用。
-- [ ] 使用隔离合成数据验证可观察结果，记录验证命令与结果。涉及接口时同步 OpenAPI 和鉴权测试，涉及页面时验证正式与离线共享组件。
+- [x] 模拟长桥和隔离 PostgreSQL 覆盖跨账号共用报价、混合轮次、失败重试恢复及历史保护。
+- [x] 核对扩展时段、休市、无成交、权限不足及回补在双进度、明细、持仓与分析中的证据一致性。
+- [x] 桌面与窄屏验证正式和离线共享交互，检查鉴权、脱敏、空值、精度、显隐及原有诊断。
+- [x] 执行项目要求的 Go、前端检查和构建。对照规格逐项记录结果及未验证边界，不以模拟结果声称真实夜盘可用。
+- [x] 使用隔离合成数据验证可观察结果，记录验证命令与结果。涉及接口时同步 OpenAPI 和鉴权测试，涉及页面时验证正式与离线共享组件。
+
+## 联合验收记录
+
+基线为 `codex/price-collection` 的 `3b5b4f32b30584f42ba494bbe9ad429606c4d1d3`，01–07 均已完成。测试接缝采用[专项规格的 Testing Decisions](../spec.md#testing-decisions)。
+
+| 验收范围 | 合成输入及可观察结果 |
+| --- | --- |
+| 共享采集、重试与历史 | `TestSharedEquityCollectionThroughProtectedAPI` 通过模拟长桥 HTTP、实际 Go 采集和 PostgreSQL，验证两个币安合成账号的两条数量任务共用一个 MU 行情任务，单选账号只影响数量计数。休市盘后价 103.000000001 USD 在确认夜盘无成交时继续有效。随后超时轮当前价为空，区分最近成功报价及估值沿用。下一轮一次重试恢复到 104 USD，发现 USD 持仓后增加一条报价任务。重新创建服务后，历史保留四轮及原超时，同时保留两个回退依据、原行情时段和市场时刻。 |
+| 数据与访问契约 | `TestProtectedCollectionPriceDetails` 先复现迁移 046 已落库的依据在 API 丢失。修复后读取本轮、最近成功及 24 小时历史，精确保留十进制字符串、原时段、行情时间和取得时间。普通报价和无报价的字段分别按 OpenAPI 表示。覆盖 24 小时边界、同价多轮、回补后原失败、401、503、脱敏和 `no-store`。 |
+| 历史与日终 | `TestExtendedQuoteEvidenceSurvivesServiceRestart`、`TestEquityFallbackEvidenceAfterReopen` 和长桥固定日历用例覆盖上线时间两侧、冬夏令时、半日收盘、跨日夜盘、错误标的、未来成交、权限拒绝、不可用、五分钟边界和全部缺价。`TestEquityClosingBackfillUpdatesAllHistoryViewsAcrossActivation` 对照日历、日期详情、走势及估算收益。回补 103.125 USD × 2 股得到 206.25 USD，保留旧实采 200 USD、原失败和补取时间，重复扫描无重复写入。 |
+| 正式页面与离线示例 | 浏览器先复现价格明细、持仓和分析遗漏回退依据。修复后于 1440 / 390 px 验证休市和无成交文案、双进度、账号筛选、异常筛选、展开历史、旧响应、加载失败和空态、持仓证据及金额显隐。补跑原有最新采集和诊断交互。 |
+| 正式调用路径 | 静态核对 `cmd/bifrost/main.go` 的鉴权包装、`workspace.go` 的只读模式注入和固定生效时点、Go 任务的落库与读取、历史回补接线。仓库 Compose 模板已传入生效时间，使用合成值执行 `docker compose config` 校验映射。已有 Compose 安装需合并此环境映射。 |
+
+真实行情网关、实际行情权限、真实夜盘和已有部署环境均未验证。验收未访问真实服务、数据库、账户，未部署或删除历史。
+
+Go 竞态回归通过 557 项（含子用例）和 22 个包，`go vet`、正式前端 lint、格式检查、17 项前端单测、正式和离线生产构建、OpenAPI YAML 与 Compose 配置检查均通过。合成端到端烟测首次在整刻 5 分钟后暴露报价过期，修复后使用独立合成库及 localhost origin 复验，双账号采集、混合 Binance / OKX 刷新、Passkey 注册与注销均通过。
+
+### 复验命令
+
+在隔离测试机准备 PostgreSQL 18.1 完整工具目录 `PG_BIN`。每次复验初始化新的实例和独有 Unix socket。所有库初始为空，Go 用例自行迁移，长桥请求由测试内 HTTP transport 模拟。
+
+```sh
+test_dir=$(mktemp -d /private/tmp/bifrost-08.XXXXXX)
+mkdir "$test_dir/s"
+"$PG_BIN/initdb" -D "$test_dir/db" --no-locale --encoding=UTF8 -U synthetic -A trust
+for db in joint cutover history auth details acceptance; do
+  printf 'CREATE DATABASE %s;\n' "$db"
+done | "$PG_BIN/postgres" --single -D "$test_dir/db" postgres
+"$PG_BIN/pg_ctl" -D "$test_dir/db" -l "$test_dir/postgres.log"   -o "-c listen_addresses='' -k $test_dir/s -p 54708" -w start
+trap '"$PG_BIN/pg_ctl" -D "$test_dir/db" -m fast -w stop' EXIT
+dsn() { printf 'postgresql://synthetic@/%s?host=%s/s&port=54708&sslmode=disable' "$1" "$test_dir"; }
+export BIFROST_TEST_DATABASE_URL="$(dsn joint)"
+export BIFROST_CUTOVER_TEST_DATABASE_URL="$(dsn cutover)"
+export BIFROST_HISTORY_TEST_DATABASE_URL="$(dsn history)"
+export BIFROST_AUTH_TEST_DATABASE_URL="$(dsn auth)"
+export BIFROST_PRICE_DETAILS_TEST_DATABASE_URL="$(dsn details)"
+export BIFROST_PRICE_ACCEPTANCE_TEST_DATABASE_URL="$(dsn acceptance)"
+export BIFROST_UPGRADE_PGBIN="$PG_BIN"
+go test -p 1 -race -count=1 ./cmd/... ./db/... ./internal/...
+go vet ./cmd/... ./db/... ./internal/...
+npm --prefix web run lint
+npm --prefix web run format:check
+npm --prefix web test
+npm --prefix web run build
+npm --prefix ui-preview run build
+node web/tests/collection-price-details.browser.mjs
+node web/tests/holding-snapshots.browser.mjs
+node web/tests/independent-valuation.browser.mjs
+node web/tests/latest-holdings.browser.mjs
+npm --prefix web run test:browser:dashboard
+npm --prefix ui-preview run test:browser
+PGBIN="$PG_BIN" BIFROST_PORT=54808 bash scripts/workspace-demo.sh verify-browser
+git diff --check
+```
+
+浏览器使用本机 Chromium，需自定义路径时设置 `CHROME_BIN`。正式页面的 mock 在浏览器内完成，离线示例直接读取本次构建的单文件。

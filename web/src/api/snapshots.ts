@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { equityFallback, equityQuoteSession } from "./equityQuote";
 import { binanceScopes } from "../shared/accountScopes";
 export const decimal = z.string().regex(/^-?[0-9]+(\.[0-9]+)?$/);
 export const coverage = z.object({
@@ -81,6 +82,8 @@ const holdingSnapshot = z.object({
 const holdingValuationSource = z.object({
   observationId: z.string().optional(),
   marketAt: z.string().optional(),
+  sourceSession: equityQuoteSession.optional(),
+  equityFallback: equityFallback.optional(),
   state: z.string(),
   sourceAt: z.string().nullable(),
   targetAt: z.string().nullable(),
@@ -118,6 +121,8 @@ const holding = assetMetadata.extend({
       pricedAt: z.string(),
       path: z.string(),
       tradingDay: z.string().optional(),
+      sourceSession: equityQuoteSession.optional(),
+      equityFallback: equityFallback.optional(),
       verifiedClose: z.boolean().optional(),
       bidPrice: decimal.nullish(),
       askPrice: decimal.nullish(),

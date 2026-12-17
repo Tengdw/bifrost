@@ -1,6 +1,11 @@
 import { useId, useState } from "react";
 import type { ValuationSource } from "../../api/valuation";
-import { assetClassLabel, quantityUnitLabel } from "../../shared/assetLabels";
+import {
+  assetClassLabel,
+  equityFallbackLabels,
+  equitySessionLabels,
+  quantityUnitLabel,
+} from "../../shared/assetLabels";
 import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
 import { MASKED_AMOUNT, useAmountsHidden } from "../../shared/amountPrivacy";
 import { useProviderAmountFormatters } from "../../shared/AmountFormattersContext";
@@ -24,6 +29,9 @@ const reasons = new Map([
   ["no_eligible_equity_quote", "缺少符合交易时段的美股行情"],
   ["price_source_failed", "行情读取失败"],
   ["price_source_timeout", "行情读取超时"],
+  ["price_source_permission_denied", "行情权限不足"],
+  ["equity_session_unverified", "无法核实行情时段"],
+  ["equity_session_no_trades", "本时段尚无成交"],
 ]);
 
 function sourceStatus(source: ValuationSource, at: string) {
@@ -263,6 +271,22 @@ export function ValuationDetails({
                                   row.asset === "USD" ? "USD" : null,
                                 )}
                               </span>
+                              {row.priceSource.equityFallback && (
+                                <span className="muted">
+                                  {[
+                                    row.priceSource.sourceSession &&
+                                      equitySessionLabels[
+                                        row.priceSource.sourceSession
+                                      ],
+                                    equityFallbackLabels[
+                                      row.priceSource.equityFallback
+                                    ],
+                                    displayTime(row.priceSource.sourceAt),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </span>
+                              )}
                               <SourceHint
                                 source={row.priceSource}
                                 at={at}

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { equityFallback, equityQuoteSession } from "./equityQuote";
 import { decimal, get, selection, wallet } from "./snapshots";
 import type { Overview } from "../features/dashboard/model";
 import { valuationOverview } from "../features/dashboard/valuationOverview";
@@ -27,6 +28,8 @@ const source = z.object({
   failureReasons: z.array(z.string()).optional(),
   receivedAt: dateTime.optional(),
   verifiedClose: z.boolean().optional(),
+  sourceSession: equityQuoteSession.optional(),
+  equityFallback: equityFallback.optional(),
 });
 const holding = z.object({
   key: z.string(),

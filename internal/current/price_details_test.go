@@ -105,7 +105,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	}
 	stock := priceobservations.Key{Instrument: "legacy:us_equity:MU", Scope: priceobservations.Shared}
 	quote := collection.Quote{Price: decimal.RequireFromString("103.000000001"), Source: "合成长桥盘后", Path: "MU/USD",
-		PricedAt: oldMarket, ReceivedAt: collected, TradingDay: "2199-11-30", ValidBefore: target.Add(time.Hour), SourceSession: "post_market"}.WithUSDBasis("us_equity")
+		PricedAt: oldMarket, ReceivedAt: collected, TradingDay: "2199-11-30", ValidBefore: target.Add(time.Hour), SourceSession: "post_market", EquityFallback: collection.EquityMarketClosed}.WithUSDBasis("us_equity")
 	write(priceobservations.Observation{Key: stock, TargetAt: previous, AttemptedAt: collected, Origin: priceobservations.Live, Quote: &quote})
 	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Second), Origin: priceobservations.Live, Reason: priceobservations.SourceFailed})
 	write(priceobservations.Observation{Key: stock, TargetAt: target, AttemptedAt: target.Add(time.Hour), Origin: priceobservations.Backfill, Quote: &quote})
@@ -120,6 +120,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 		PriceUSD              string
 		Source                string
 		SourceSession         *string
+		EquityFallback        *string
 		MarketAt, CollectedAt time.Time
 	}
 	type detail struct {
@@ -157,7 +158,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 			t.Fatalf("never successful: %+v", btcShared)
 		}
 		if btcOKX.Scope != "okx_usdt_fallback" || btcOKX.Status != "succeeded" || btcOKX.Price == nil ||
-			btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.PreviousSuccess != nil {
+			btcOKX.Price.PriceUSD != "102.00000000102" || btcOKX.Price.SourceSession != nil || btcOKX.Price.EquityFallback != nil || btcOKX.PreviousSuccess != nil {
 			t.Fatalf("OKX live price: %+v", btcOKX)
 		}
 		if sol.Status != "running" || sol.Price != nil || sol.RetryCount != nil {
@@ -168,7 +169,8 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 			mu.Reason != "price_source_failed" || mu.RetryCount == nil || *mu.RetryCount != 2 || mu.RetryReason != "timeout" ||
 			mu.CollectedAt == nil || !mu.CollectedAt.Equal(target.Add(time.Second)) ||
 			p == nil || p.PriceUSD != "103.000000001" || p.Source != "合成长桥盘后" ||
-			p.SourceSession == nil || *p.SourceSession != "post_market" || !p.MarketAt.Equal(oldMarket) || !p.CollectedAt.Equal(collected) {
+			p.SourceSession == nil || *p.SourceSession != "post_market" ||
+			p.EquityFallback == nil || *p.EquityFallback != "market_closed" || !p.MarketAt.Equal(oldMarket) || !p.CollectedAt.Equal(collected) {
 			t.Fatalf("failure with prior successful price: %+v (previous %+v)", mu, p)
 		}
 	}
@@ -201,6 +203,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 			}
 		})
 		edgeQuote := quote
+		edgeQuote.EquityFallback = collection.EquityNoTrades
 		edgeQuote.PricedAt, edgeQuote.ReceivedAt = edge.Add(-time.Minute), edge.Add(time.Second)
 		edgeQuote = edgeQuote.WithUSDBasis("us_equity")
 		write(priceobservations.Observation{Key: stock, TargetAt: edge, AttemptedAt: edgeQuote.ReceivedAt, Origin: priceobservations.Live, Quote: &edgeQuote})
@@ -241,6 +244,7 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 		for i, expectedMarket := range []time.Time{oldMarket, edgeQuote.PricedAt} {
 			p := rows[i+2].Price
 			if p == nil || p.PriceUSD != "103.000000001" || p.Source != "合成长桥盘后" ||
+				p.EquityFallback == nil || *p.EquityFallback != []string{"market_closed", "session_no_trades"}[i] ||
 				!p.MarketAt.Equal(expectedMarket) || !p.CollectedAt.Equal(expectedMarket.Add(time.Minute+time.Second)) {
 				t.Fatalf("same-price observation with distinct times: %+v", p)
 			}

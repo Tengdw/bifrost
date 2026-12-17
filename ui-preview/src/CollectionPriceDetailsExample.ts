@@ -5,6 +5,8 @@ import type {
   CollectionProgressData,
 } from "../../web/src/api/collectionProgress";
 
+import { stockPriceUSD } from "./data";
+
 export function previewPrices(
   observation: number,
   empty: boolean,
@@ -30,10 +32,11 @@ export function previewPrices(
           status: "succeeded",
           collectedAt: targetAt,
           price: {
-            priceUsd: "103",
+            priceUsd: String(stockPriceUSD),
             source: "示例长桥",
             sourceSession: "post_market",
-            marketAt: targetAt,
+            equityFallback: "market_closed",
+            marketAt: previousAt,
             collectedAt: targetAt,
           },
         },
@@ -49,6 +52,7 @@ export function previewPrices(
             priceUsd: "60000",
             source: "示例币安现货",
             sourceSession: null,
+            equityFallback: null,
             marketAt: previousAt,
             collectedAt: previousAt,
           },

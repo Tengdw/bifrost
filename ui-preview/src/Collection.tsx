@@ -21,10 +21,12 @@ import type { ReplayEventRow } from "../../web/src/features/replay/ReplayResultV
 import { accounts, latestDate, positions } from "./data";
 import type { PreviewScenario } from "./data";
 import "./collection.css";
-import type { CollectionCounts, readCollectionPriceHistory } from "../../web/src/api/collectionProgress";
+import type { CollectionCounts, CollectionPriceDetail, readCollectionPriceHistory } from "../../web/src/api/collectionProgress";
 import { CollectionPriceDetails } from "../../web/src/features/holdings/CollectionPriceDetails";
 import { previewPriceHistory, previewPrices } from "./CollectionPriceDetailsExample";
 import { CollectionProgress } from "../../web/src/features/holdings/CollectionProgress";
+import { equityFallbackLabels, equitySessionLabels } from "../../web/src/shared/assetLabels";
+import { displayTime } from "../../web/src/shared/displayTime";
 import { CollectionDiagnosticsExample } from "./CollectionDiagnosticsExample";
 
 type Page = "holdings" | "prices" | "positions" | "replay";
@@ -374,6 +376,7 @@ export function Collection({
           scenario={scenario}
           amount={formatAmount}
           distribution={distribution}
+          stockPrice={prices.details?.find((row) => row.instrument === "legacy:us_equity:MU")?.price}
           onDistribution={setDistribution}
         />
       )}
@@ -529,6 +532,7 @@ function Holdings({
   scenario,
   amount,
   distribution,
+  stockPrice,
   onDistribution,
 }: {
   indices: AccountIndex[];
@@ -537,6 +541,7 @@ function Holdings({
   scenario: Exclude<Scenario, "error">;
   amount: FormatAmount;
   distribution: "wallet" | "category";
+  stockPrice?: CollectionPriceDetail["price"];
   onDistribution: (distribution: "wallet" | "category") => void;
 }) {
   const rows: Holding[] =
@@ -713,7 +718,15 @@ function Holdings({
           evidence: (
             <dl className="bf-holding-evidence">
               <div><dt>观察时间</dt><dd>{observationTime}</dd></div>
-              {row.symbol === "MU" && <div><dt>价格证据</dt><dd>{row.cents === null ? "缺少有效美股行情" : "合成美股报价"}</dd></div>}
+              {row.symbol === "MU" && <div><dt>价格证据</dt><dd>{row.cents === null || !stockPrice
+                ? "缺少有效美股行情"
+                : [
+                    stockPrice.priceUsd + " USD",
+                    stockPrice.source,
+                    displayTime(stockPrice.marketAt),
+                    stockPrice.sourceSession && equitySessionLabels[stockPrice.sourceSession],
+                    stockPrice.equityFallback && equityFallbackLabels[stockPrice.equityFallback],
+                  ].filter(Boolean).join(" · ")}</dd></div>}
             </dl>
           ),
         }))}

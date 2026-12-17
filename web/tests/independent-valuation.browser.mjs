@@ -93,6 +93,10 @@ async function checkDetails(
     await dialog.getByRole("button", { name: /^MU单价来源/ }).count(),
     0,
   );
+  await dialog
+    .getByText(/盘后.*休市沿用/)
+    .last()
+    .waitFor({ timeout: 5000 });
   const source = dialog.locator(
     '[id="' + (await orange.getAttribute("aria-controls")) + '"]',
   );
@@ -186,7 +190,9 @@ async function mockFormal(
       );
       for (const account of valuation.accounts) {
         for (const wallet of account.wallets) {
-          const btc = wallet.holdings.find((holding) => holding.asset === "BTC");
+          const btc = wallet.holdings.find(
+            (holding) => holding.asset === "BTC",
+          );
           if (btc?.quantitySource.failureReason === "timeout") {
             btc.quantitySource.failureReasons = [
               "timeout",

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"bifrost/internal/applog"
 	"bifrost/internal/binance"
@@ -128,7 +129,8 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			srv.EnableIndependentSnapshots(nil)
 		}
 		srv.IndependentSnapshots = independentReads
-		srv.PrefetchLegacyPrices = mode == "readonly" && !independentReads
+		// 旧读模式先取行情，合成工作区也按实际取价时间与余额观察时间核对。
+		srv.PrefetchLegacyPrices = !independentReads
 		srv.SetExecutor(holdingrequest.NewExecutor(timeouts, requestGate, 4, int(pool.Config().MaxConns)))
 		configurePublicPrices(srv, client, mode == "synthetic")
 		srv.AllAccounts = func(ctx context.Context) ([]string, error) {
@@ -201,7 +203,7 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 func configurePublicPrices(srv *current.Service, client *http.Client, synthetic bool) {
 	srv.LoadPrices = func(ctx context.Context, _ bool) (*collection.PriceBook, error) {
 		if synthetic {
-			return exchange.Synthetic{}.Prices(current.BatchTime(ctx)), nil
+			return exchange.Synthetic{}.Prices(time.Now()), nil
 		}
 		return exchange.LoadPrices(ctx, client)
 	}
