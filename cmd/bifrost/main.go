@@ -69,7 +69,15 @@ func run() error {
 			defer closeLog()
 		}
 	}
-	pool, err := pgxpool.New(ctx, url)
+	config, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return fmt.Errorf("invalid demo database configuration")
+	}
+	if *migrate {
+		// Preflight and workspace registration run outside the DDL transaction.
+		config.ConnConfig.RuntimeParams["lock_timeout"] = "5s"
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return fmt.Errorf("invalid demo database configuration")
 	}
@@ -98,7 +106,9 @@ func run() error {
 			return errors.New("workspace migration failed")
 		}
 		var actual string
-		if err := pool.QueryRow(ctx, "insert into bifrost.workspace_config(singleton,mode) values(true,$1) on conflict(singleton) do update set mode=bifrost.workspace_config.mode returning mode", *mode).Scan(&actual); err != nil || actual != *mode {
+		if err := pool.QueryRow(ctx, "insert into bifrost.workspace_config(singleton,mode) values(true,$1) on conflict(singleton) do update set mode=bifrost.workspace_config.mode returning mode", *mode).Scan(&actual); err != nil {
+			return errors.New("cannot register workspace mode")
+		} else if actual != *mode {
 			return errors.New("workspace database initialized for a different mode")
 		}
 		return nil
