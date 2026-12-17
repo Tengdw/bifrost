@@ -405,7 +405,7 @@ paths:
       - name: basis
         in: query
         required: false
-        description: 资产分析选择 latest，以最新采集批次为锚点，展示金额按账号选择完整快照。
+        description: latest 以最新采集批次为锚点。独立快照模式的最新采集总览计入同目标合格的恢复报价。
         schema:
           type: string
           enum:
@@ -2357,6 +2357,9 @@ components:
       - items
       - nextCursor
       properties:
+        overview:
+          $ref: '#/components/schemas/Overview'
+          description: snapshotStatus=true 且没有钱包或类别过滤时，首屏返回同一读取快照的批次总览。
         targetAt:
           type: [string, 'null']
           format: date-time

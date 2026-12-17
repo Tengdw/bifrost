@@ -46,7 +46,8 @@ func (p *HistoricalPrices) ExtendedTradesAt(target time.Time) bool {
 	return ok && source.ExtendedTradesAt(target)
 }
 
-// ClosingPrices uses only historical market endpoints and reuses the live USD conversion rules.
+// ClosingPrices retrieves market evidence at the historical target and reuses
+// the live USD conversion rules.
 func (p *HistoricalPrices) ClosingPrices(ctx context.Context, r priceobservations.Request) ([]priceobservations.Observation, error) {
 	at := r.TargetAt.UTC()
 	if r.Instrument == "" || r.Asset == "" || r.TargetAt.IsZero() ||

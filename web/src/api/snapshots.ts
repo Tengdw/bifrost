@@ -133,6 +133,7 @@ const holding = assetMetadata.extend({
 });
 type Holding = z.infer<typeof holding>;
 const pageSchema = z.object({
+  overview: overviewSchema.omit({ staleWallets: true }).optional(),
   items: z.array(holding),
   targetAt: z.string().nullish(),
   quantitySnapshots: z
@@ -179,7 +180,7 @@ export async function get<T>(
 export async function latest(signal: AbortSignal, accountIds: string[] = []) {
   const query = selection(accountIds);
   query.set("basis", "latest");
-  const overview = await get("overview?" + query, signal, overviewSchema);
+  let overview = await get("overview?" + query, signal, overviewSchema);
   const items: Holding[] = [];
   const q = selection(accountIds);
   q.set("batchId", overview.batchId);
@@ -191,6 +192,7 @@ export async function latest(signal: AbortSignal, accountIds: string[] = []) {
     try {
       const page = await get("holdings?" + q, signal, pageSchema);
       if (!q.has("cursor")) {
+        if (page.overview) overview = { ...overview, ...page.overview };
         targetAt = page.targetAt;
         quantitySnapshots = page.quantitySnapshots;
       }

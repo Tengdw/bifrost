@@ -1,6 +1,7 @@
 package longbridge
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -102,13 +103,14 @@ func TestExtendedQuoteUsesNewYorkSessions(t *testing.T) {
 					}
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, tt.field, parseClientTime(t, tt.trade).Unix())
 				case "/quote/trades":
-					if tt.field != "" {
-						t.Fatal("open extended session already supplied a verified quote")
-					}
 					body = `{"symbol":"MU.US","trades":[]}`
 				case "/quote/history-candlesticks":
-					if tt.field != "" {
-						t.Fatal("open extended session queried a daily close")
+					var args struct{ Period string }
+					if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+						t.Fatal(err)
+					}
+					if tt.field != "" && args.Period != "ONE_MINUTE" {
+						t.Fatalf("open extended session requested %s", args.Period)
 					}
 					body = `{"symbol":"MU.US","candlesticks":[]}`
 				default:
@@ -173,6 +175,8 @@ func TestExtendedQuoteRejectsUnverifiedTrades(t *testing.T) {
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":%q,"trade_status":0,"over_night_quote":%s}]}`, or(tt.symbol, "MU.US"), point)
 				case "/quote/trades":
 					body = `{"symbol":"MU.US","trades":[]}`
+				case "/quote/history-candlesticks":
+					body = `{"symbol":"MU.US","candlesticks":[]}`
 				default:
 					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 				}
@@ -196,6 +200,10 @@ func TestHistoricalQuoteKeepsPreActivationCloseOnly(t *testing.T) {
 			body = `{"trade_day":["20261125","20261127"],"half_trade_day":["20261127"]}`
 		case "/quote/static-info":
 			body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+		case "/quote/quotes":
+			body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+		case "/quote/trades":
+			body = `{"symbol":"MU.US","trades":[]}`
 		case "/quote/history-candlesticks":
 			body = `{"symbol":"MU.US","candlesticks":[{"timestamp":"1795755600","close":"100","volume":"7"}]}`
 		default:
@@ -207,7 +215,7 @@ func TestHistoricalQuoteKeepsPreActivationCloseOnly(t *testing.T) {
 	if q, ok, err := p.HistoricalQuote(t.Context(), "MU", target.Add(-15*time.Minute)); err != nil || !ok || !q.VerifiedClose {
 		t.Fatalf("legacy backfill = %+v, ok = %v, err = %v", q, ok, err)
 	}
-	if q, ok, err := p.HistoricalQuote(t.Context(), "MU", target); err != nil || ok {
+	if q, ok, err := p.HistoricalQuote(t.Context(), "MU", target); !errors.Is(err, collection.ErrEquitySessionUnverified) || ok {
 		t.Fatalf("historical extended target has no eligible trade: %+v, ok = %v, err = %v", q, ok, err)
 	}
 }
@@ -241,6 +249,8 @@ func TestFutureExtendedQuoteUsesLatestEligibleTick(t *testing.T) {
 						older = fmt.Sprintf(`,{"price":"101","timestamp":"%d","volume":"1","trade_session":1}`, eligible.Add(-time.Second).Unix())
 					}
 					body = fmt.Sprintf(`{"symbol":%q,"trades":[{"price":"104","timestamp":"%d","volume":"1","trade_session":1}%s,{"price":"103","timestamp":"%d","volume":"1","trade_session":%d}]}`, tc.symbol, latest.Unix(), older, eligible.Unix(), tc.session)
+				case "/quote/history-candlesticks":
+					body = `{"symbol":"MU.US","candlesticks":[]}`
 				default:
 					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 				}
@@ -276,29 +286,47 @@ func TestResolveLiveRetainsTargetSessionAcrossRequestBoundary(t *testing.T) {
 		{"postmarket to next trading day", "2026-07-08T23:45:00Z", "2026-07-09T04:01:00Z", "post_market_quote", "post_market", "", 2},
 		{"postmarket snapshot replaced the next day", "2026-07-08T23:45:00Z", "2026-07-09T23:50:00Z", "post_market_quote", "post_market", "2026-07-09T23:48:00Z", 2},
 		{"overnight snapshot missing after midnight", "2026-07-08T03:45:00Z", "2026-07-08T04:01:00Z", "over_night_quote", "overnight", "missing", 3},
+		{"overnight recoverable only from minutes after midnight", "2026-07-08T03:45:00Z", "2026-07-08T04:01:00Z", "over_night_quote", "overnight", "minute only", 3},
+		{"half-day postmarket recoverable only from minutes the next day", "2026-11-27T21:45:00Z", "2026-11-28T15:45:00Z", "post_market_quote", "post_market", "minute only", 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			target, asOf := parseClientTime(t, tt.target), parseClientTime(t, tt.asOf)
 			trade := target.Add(-time.Second)
 			for _, requestAt := range []time.Time{target, asOf} {
+				minuteOnly := requestAt.Equal(asOf) && tt.lateSnapshot == "minute only"
 				client := clientWithHTTP(t, func(req *http.Request) (int, string) {
 					var body string
 					switch req.URL.Path {
 					case "/quote/markets/trading-days":
 						body = `{"trade_day":["20260707","20260708","20260709"]}`
+						if target.Month() == time.November {
+							body = `{"trade_day":["20261125","20261127","20261130"],"half_trade_day":["20261127"]}`
+						}
 					case "/quote/static-info":
 						body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 					case "/quote/quotes":
 						point := fmt.Sprintf(`{"last_done":"103","timestamp":"%d","volume":"7"}`, trade.Unix())
 						if requestAt.Equal(asOf) && tt.lateSnapshot != "" {
 							point = "null"
-							if tt.lateSnapshot != "missing" {
+							if tt.lateSnapshot != "missing" && !minuteOnly {
 								point = fmt.Sprintf(`{"last_done":"104","timestamp":"%d","volume":"7"}`, parseClientTime(t, tt.lateSnapshot).Unix())
 							}
 						}
 						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:%s}]}`, tt.field, point)
 					case "/quote/trades":
-						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103","timestamp":"%d","volume":"1","trade_session":%d}]}`, trade.Unix(), tt.tickSession)
+						price, tradedAt := "103", trade
+						if minuteOnly {
+							price, tradedAt = "104", target
+						}
+						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":%q,"timestamp":"%d","volume":"1","trade_session":%d}]}`, price, tradedAt.Unix(), tt.tickSession)
+					case "/quote/history-candlesticks":
+						body = `{"symbol":"MU.US","candlesticks":[]}`
+						if minuteOnly {
+							body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[
+								{"close":"103","timestamp":"%d","volume":"1","trade_session":%d},
+								{"close":"104","timestamp":"%d","volume":"1","trade_session":%d}]}`,
+								target.Add(-time.Minute).Unix(), tt.tickSession, target.Unix(), tt.tickSession)
+						}
 					default:
 						t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 					}
@@ -312,9 +340,18 @@ func TestResolveLiveRetainsTargetSessionAcrossRequestBoundary(t *testing.T) {
 					t.Fatalf("resolve = %+v, %v", result, err)
 				}
 				q := result[0].Quote
-				if q == nil || q.Price.String() != "103" || string(q.SourceSession) != tt.session || !q.PricedAt.Equal(trade) ||
+				marketAt := trade
+				if minuteOnly {
+					marketAt = target
+				}
+				if q == nil || q.Price.String() != "103" || string(q.SourceSession) != tt.session || !q.PricedAt.Equal(marketAt) ||
 					!result[0].AttemptedAt.Equal(requestAt) || q.ReceivedAt.IsZero() {
 					t.Fatalf("request at %s: lost original quote: %+v, quote %+v", requestAt, result[0], q)
+				}
+				history, ok, err := p.HistoricalQuote(t.Context(), "MU", target)
+				if err != nil || !ok || !history.Price.Equal(q.Price) || !history.PricedAt.Equal(q.PricedAt) ||
+					history.Source != q.Source || history.SourceSession != q.SourceSession || !history.ValidBefore.Equal(q.ValidBefore) {
+					t.Fatalf("backfill at %s: quote = %+v, %v, %v; live = %+v", requestAt, history, ok, err, q)
 				}
 				if q.ApplicableEquityPrice(q.ValidBefore) {
 					t.Fatalf("quote incorrectly valid at end of session: %+v", q)
@@ -336,6 +373,7 @@ func TestResolveLiveKeepsRegularTargetAfterClose(t *testing.T) {
 		{"after close", "2026-07-08T20:00:01Z", "target", "longbridge-intraday-minute-close"},
 		{"queued across close", "2026-07-08T19:59:59Z", "missing", "longbridge-regular-1m-close"},
 		{"next trading day", "2026-07-09T19:50:00Z", "next", "longbridge-regular-1m-close"},
+		{"history minute supersedes a stale intraday minute", "2026-07-08T19:45:00Z", "older", "longbridge-regular-1m-close"},
 		{"history preferred to eligible latest quote", "2026-07-08T19:45:00Z", "missing", "longbridge-regular-1m-close"},
 		{"trades recover a missing minute and late snapshot", "2026-07-08T19:52:00Z", "trades", "longbridge-regular-trade"},
 		{"future and wrong-session evidence only", "2026-07-08T19:52:00Z", "no eligible", ""},
@@ -356,6 +394,9 @@ func TestResolveLiveKeepsRegularTargetAfterClose(t *testing.T) {
 					}
 					if tt.minute == "both" {
 						lines += fmt.Sprintf(`,{"price":"104","timestamp":%d,"volume":1}`, asOf.Add(-time.Minute).Unix())
+					}
+					if tt.minute == "older" {
+						lines = fmt.Sprintf(`{"price":"100","timestamp":%d,"volume":1}`, target.Add(-5*time.Minute).Unix())
 					}
 					if tt.minute == "next" {
 						lines = fmt.Sprintf(`{"price":"104","timestamp":%d,"volume":1}`, target.AddDate(0, 0, 1).Unix())
@@ -403,11 +444,9 @@ func TestResolveLiveKeepsRegularTargetAfterClose(t *testing.T) {
 				!result[0].AttemptedAt.Equal(asOf) || q.ApplicableEquityPrice(closeAt) {
 				t.Fatalf("wrong quote at %s: %+v, %+v", asOf, result[0], q)
 			}
-			if tt.minute != "trades" {
-				historical, ok, err := provider.HistoricalQuote(t.Context(), "MU", target)
-				if err != nil || !ok || historical.Price.String() != "103" || !historical.PricedAt.Equal(target) {
-					t.Fatalf("backfill lost verified target minute: %+v, %t, %v", historical, ok, err)
-				}
+			historical, ok, err := NewProviderWithExtendedTrades(client, target).HistoricalQuote(t.Context(), "MU", target)
+			if err != nil || !ok || historical.Price.String() != "103" || !historical.PricedAt.Equal(marketAt) || historical.Source != tt.wantSource {
+				t.Fatalf("backfill lost verified target price: %+v, %t, %v", historical, ok, err)
 			}
 			if tt.minute == "both" {
 				legacy, ok, err := provider.LiveQuoteAt(t.Context(), "MU", target.Add(-15*time.Minute), asOf)
@@ -453,6 +492,8 @@ func TestExtendedTargetBeforeFirstTradeUsesPreviousSession(t *testing.T) {
 						session = 0
 					}
 					body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"104","timestamp":"%d","volume":"1","trade_session":%d}%s]}`, firstTrade.Unix(), session, earlier)
+				case "/quote/history-candlesticks":
+					body = `{"symbol":"MU.US","candlesticks":[]}`
 				default:
 					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 				}

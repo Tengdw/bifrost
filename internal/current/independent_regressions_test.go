@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -466,57 +467,75 @@ func (f okxWalletFixture) Get(ctx context.Context, credentials okxapi.Credential
 }
 
 func TestValuationRetainsBothOKXPartialEarnReasons(t *testing.T) {
-	ctx, pool, account := independentRegressionAccount(t)
-	if _, err := pool.Exec(ctx, "UPDATE bifrost.accounts SET provider='okx' WHERE id=$1", account); err != nil {
-		t.Fatal(err)
-	}
-	var partial atomic.Bool
-	collector := okx.Collector{QuantityOnly: true, Client: okxWalletFixture(func(_ context.Context, _ okxapi.Credentials, path string, _ url.Values, out any) error {
-		var data string
-		switch path {
-		case okxapi.AccountConfig:
-			data = `[{"uid":"42","perm":"read_only"}]`
-		case "/api/v5/finance/savings/balance":
-			data = `[{"ccy":"USD","amt":"5"}]`
-			if partial.Load() {
-				data = `[{"ccy":"USD","amt":"bad"},{"ccy":"USDT","amt":"1"}]`
-			}
-		case okxapi.AssetBillsHistory:
-			data = `[]`
-			if partial.Load() {
-				data = `[{"billId":"bad","type":"339","ccy":"USD","balChg":"1","ts":"123"}]`
-			}
-		default:
-			return fmt.Errorf("unexpected OKX route %q", path)
-		}
-		return json.Unmarshal([]byte(data), out)
-	})}
-	svc := NewService(ctx, pool, func(ctx context.Context, _, wallet string, book *collection.PriceBook) (collection.Result, error) {
-		return collector.Collect(ctx, wallet, book)
-	})
-	svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
-		return AccountMetadata{Provider: "okx", Scopes: []string{"earn"}}, nil
-	}
-	svc.Validate = func(context.Context, string) error { return nil }
-	svc.EnableIndependentSnapshots(nil)
-	svc.IndependentSnapshots = true
-	for _, want := range []string{"succeeded", "partial"} {
-		partial.Store(want == "partial")
-		tasks, err := svc.Refresh(ctx, []string{account}, []string{"earn"})
-		if err != nil || len(tasks) != 1 || tasks[0].State != "started" {
-			t.Fatalf("refresh: %+v %v", tasks, err)
-		}
-		eventually(t, ctx, "earn refresh did not settle", func() bool {
-			status, err := svc.Status(ctx, tasks[0].Batch)
-			if err != nil {
+	for _, tc := range []struct {
+		name, partialBalances string
+		hasConfirmedCash      bool
+	}{
+		{name: "invalid USD balance", partialBalances: `[{"ccy":"USD","amt":"bad"},{"ccy":"USDT","amt":"1"}]`},
+		{name: "confirmed USD with invalid USDT balance", partialBalances: `[{"ccy":"USD","amt":"5"},{"ccy":"USDT","amt":"bad"}]`, hasConfirmedCash: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, account := independentRegressionAccount(t)
+			if _, err := pool.Exec(ctx, "UPDATE bifrost.accounts SET provider='okx' WHERE id=$1", account); err != nil {
 				t.Fatal(err)
 			}
-			return len(status) == 1 && status[0].State == want
+			var partial atomic.Bool
+			collector := okx.Collector{QuantityOnly: true, Client: okxWalletFixture(func(_ context.Context, _ okxapi.Credentials, path string, _ url.Values, out any) error {
+				var data string
+				switch path {
+				case okxapi.AccountConfig:
+					data = `[{"uid":"42","perm":"read_only"}]`
+				case "/api/v5/finance/savings/balance":
+					data = `[{"ccy":"USD","amt":"5"}]`
+					if partial.Load() {
+						data = tc.partialBalances
+					}
+				case okxapi.AssetBillsHistory:
+					data = `[]`
+					if partial.Load() {
+						data = `[{"billId":"bad","type":"339","ccy":"USD","balChg":"1","ts":"123"}]`
+					}
+				default:
+					return fmt.Errorf("unexpected OKX route %q", path)
+				}
+				return json.Unmarshal([]byte(data), out)
+			})}
+			svc := NewService(ctx, pool, func(ctx context.Context, _, wallet string, book *collection.PriceBook) (collection.Result, error) {
+				return collector.Collect(ctx, wallet, book)
+			})
+			svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
+				return AccountMetadata{Provider: "okx", Scopes: []string{"earn"}}, nil
+			}
+			svc.Validate = func(context.Context, string) error { return nil }
+			svc.EnableIndependentSnapshots(nil)
+			svc.IndependentSnapshots = true
+			for _, want := range []string{"succeeded", "partial"} {
+				partial.Store(want == "partial")
+				tasks, err := svc.Refresh(ctx, []string{account}, []string{"earn"})
+				if err != nil || len(tasks) != 1 || tasks[0].State != "started" {
+					t.Fatalf("refresh: %+v %v", tasks, err)
+				}
+				eventually(t, ctx, "earn refresh did not settle", func() bool {
+					status, err := svc.Status(ctx, tasks[0].Batch)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return len(status) == 1 && status[0].State == want
+				})
+				if want == "partial" && tc.hasConfirmedCash {
+					w := historyRequest(t, svc, "/api/v1/holdings?snapshotStatus=true&batchId="+tasks[0].Batch+"&accountIds="+account)
+					assertHistoryJSON(t, w, `"asset":"USD"`, `"quantity":"5"`, `"valueUsd":"5","wallet":"earn"`,
+						`"priceSnapshot":{"state":"not_required"}`, `"quality":"partial"`)
+					if strings.Contains(w.Body.String(), "单位缺价") {
+						t.Fatalf("partial earn cash reported missing price: %s", w.Body)
+					}
+				}
+			}
+			w := historyRequest(t, svc, "/api/v1/valuation?basis=latest&accountIds="+account)
+			assertHistoryJSON(t, w, `"availableTotalUsd":"5"`,
+				`"failureReasons":["okx_flexible_earn_balance_invalid","okx_fixed_earn_principal_unverified"]`)
 		})
 	}
-	w := historyRequest(t, svc, "/api/v1/valuation?basis=latest&accountIds="+account)
-	assertHistoryJSON(t, w, `"availableTotalUsd":"5"`,
-		`"failureReasons":["okx_flexible_earn_balance_invalid","okx_fixed_earn_principal_unverified"]`)
 }
 
 func TestBinanceOnlyMissingPriceSkipsOKX(t *testing.T) {

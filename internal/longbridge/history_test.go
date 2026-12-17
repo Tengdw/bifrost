@@ -122,6 +122,12 @@ func TestHistoricalEquityUsesTargetPolicyAfterActivation(t *testing.T) {
 					return 200, `{"code":0,"data":{"trade_day":["20261125","20261127","20261130"],"half_trade_day":["20261127"]}}`
 				case "/quote/static-info":
 					return 200, `{"code":0,"data":{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}}`
+				case "/quote/intraday":
+					return 200, `{"code":0,"data":{"symbol":"MU.US","lines":[]}}`
+				case "/quote/quotes":
+					return 200, `{"code":0,"data":{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}}`
+				case "/quote/trades":
+					return 200, `{"code":0,"data":{"symbol":"MU.US","trades":[]}}`
 				case "/quote/history-candlesticks":
 					var body struct {
 						Period  string

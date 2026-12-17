@@ -31,6 +31,8 @@ func TestClosedMarketUsesLastVerifiedAfterHoursTrade(t *testing.T) {
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/quotes":
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, trade.Unix())
+				case "/quote/trades":
+					body = `{"symbol":"MU.US","trades":[]}`
 				case "/quote/history-candlesticks":
 					body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"100"}]}`, parseClientTime(t, tt.dayStart).Unix())
 				default:
@@ -139,6 +141,8 @@ func TestEmptyPremarketPrefersCompletedOvernightTrade(t *testing.T) {
 				"post_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, overnight.Unix(), friday.Unix())
 		case "/quote/trades":
 			body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"104","timestamp":"%d","volume":"1","trade_session":3}]}`, overnight.Unix())
+		case "/quote/history-candlesticks":
+			body = `{"symbol":"MU.US","candlesticks":[]}`
 		default:
 			t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
 		}
@@ -159,13 +163,18 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 		tickSession      int
 		tickOffset       time.Duration
 		candleAvailable  bool
+		snapshot         string
 		wantPrice        string
 	}{
-		{"live ticks and historical candles", "MU.US", 2, 0, true, "103"},
-		{"future tick cannot displace historical evidence", "MU.US", 2, 24 * time.Hour, true, "103"},
-		{"wrong session cannot displace historical evidence", "MU.US", 1, 0, true, "103"},
-		{"wrong symbol cannot displace historical evidence", "OTHER.US", 2, 0, true, "103"},
-		{"regular close only after checking extension", "MU.US", 0, -4 * time.Hour, false, "100"},
+		{"live ticks and historical candles", "MU.US", 2, 0, true, "", "103"},
+		{"only verified ticks", "MU.US", 2, 0, false, "", "103"},
+		{"only verified snapshot", "MU.US", 0, -4 * time.Hour, false, "103", "103"},
+		{"tick newer than snapshot", "MU.US", 2, 0, false, "101", "103"},
+		{"minute newer than snapshot and ticks", "MU.US", 2, -5 * time.Minute, true, "101", "103"},
+		{"future tick cannot displace historical evidence", "MU.US", 2, 24 * time.Hour, true, "", "103"},
+		{"wrong session cannot displace historical evidence", "MU.US", 1, 0, true, "", "103"},
+		{"wrong symbol cannot displace historical evidence", "OTHER.US", 2, 0, true, "", "103"},
+		{"regular close only after checking extension", "MU.US", 0, -4 * time.Hour, false, "", "100"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
@@ -177,6 +186,9 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/quotes":
 					body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+					if tt.snapshot != "" {
+						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":%q,"timestamp":"%d","volume":"1"}}]}`, tt.snapshot, trade.Add(-time.Minute).Unix())
+					}
 				case "/quote/trades":
 					tickPrice := "999"
 					if tt.tickSession == 2 && tt.tickSymbol == "MU.US" && tt.tickOffset == 0 {
@@ -209,9 +221,9 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 			if tt.name == "live ticks and historical candles" && (!live.PricedAt.Equal(trade) || live.SourceSession != "post_market") {
 				t.Fatalf("missing original trade evidence: %+v", live)
 			}
-			history, ok, err := provider.HistoricalQuote(t.Context(), "MU", target)
+			history, ok, err := NewProviderWithExtendedTrades(client, target).HistoricalQuote(t.Context(), "MU", target)
 			if err != nil || !ok || !history.Price.Equal(live.Price) || history.SourceSession != live.SourceSession ||
-				!history.ValidBefore.Equal(live.ValidBefore) {
+				!history.ValidBefore.Equal(live.ValidBefore) || history.Source != live.Source || !history.PricedAt.Equal(live.PricedAt) {
 				t.Fatalf("history = %+v, %v, %v, live = %+v", history, ok, err, live)
 			}
 		})

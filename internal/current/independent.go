@@ -600,14 +600,12 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 		if item.Asset == "USD" && item.Class != "us_equity" {
 			quote, ok = (*collection.PriceBook)(nil).Resolve("USD", item.Class, result.ObservedAt)
 		}
-		// 合成报价时点取两腿较早者，旧批次仍须分别核对盘口与汇率。
-		basis := quote.Basis
-		futureBasis := basis != nil && (basis.PricedAt.After(result.ObservedAt) ||
-			(basis.FX != nil && basis.FX.PricedAt.After(result.ObservedAt)))
-		expiredEquity := item.Class == "us_equity" && !quote.ApplicableEquityPrice(result.ObservedAt)
-		unverifiedBasis := (strings.Contains(quote.Path, " × ") || strings.Contains(quote.Path, " ÷ ")) &&
-			(basis == nil || basis.FX == nil || basis.FX.PricedAt.IsZero())
-		if !ok || quote.PricedAt.After(result.ObservedAt) || futureBasis || unverifiedBasis || expiredEquity {
+		equityAt := result.ObservedAt
+		if !quote.SelectedAt.IsZero() {
+			equityAt = quote.SelectedAt
+		}
+		expiredEquity := item.Class == "us_equity" && !quote.ApplicableEquityPrice(equityAt)
+		if !ok || !priceFitsBalanceObservation(quote, result.ObservedAt) || expiredEquity {
 			result.MissingPrice(item.Asset)
 			continue
 		}
@@ -621,6 +619,17 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 		result.Quotes[item.Key] = quote
 	}
 	prepareValues(result)
+}
+
+// priceFitsBalanceObservation checks both legs even when the USD quote's
+// market time is the earlier of the two.
+func priceFitsBalanceObservation(quote collection.Quote, observedAt time.Time) bool {
+	basis := quote.Basis
+	futureBasis := basis != nil && (basis.PricedAt.After(observedAt) ||
+		(basis.FX != nil && basis.FX.PricedAt.After(observedAt)))
+	unverifiedBasis := (strings.Contains(quote.Path, " × ") || strings.Contains(quote.Path, " ÷ ")) &&
+		(basis == nil || basis.FX == nil || basis.FX.PricedAt.IsZero())
+	return !observedAt.IsZero() && !quote.PricedAt.After(observedAt) && !futureBasis && !unverifiedBasis
 }
 
 func awaitPrice(ctx context.Context, job *priceJob) (collection.Quote, bool) {

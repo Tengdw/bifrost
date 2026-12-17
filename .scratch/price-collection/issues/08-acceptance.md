@@ -156,3 +156,23 @@ git diff --check
 - 正式浏览器 16/16、离线浏览器、17 项 Web 单测、Web lint 与格式检查、正式及离线生产构建均通过。合成工作区烟测通过双账号采集、混合 Binance / OKX 刷新、区域绑定、密钥轮换及 Passkey。
 - `go vet`、变更文件 Go 格式、OpenAPI 3.1.0 和 250 个内部引用、合成 Compose 配置及 `git diff --check` 通过。临时 PostgreSQL 均已停止。
 - 验证边界为 mock、隔离合成库和本地合成工作区。真实数据库、账户、行情权限、真实夜盘及部署环境未参与。
+
+### 2026-12-18 第五轮审查修复复验
+
+工作分支 `codex/price-fix5` 从集成分支 `e4a517a1d0bc24defceb06f91c989354e5524042` 实施。按专项 Testing Decisions 在长桥与 OKX mock、隔离 PostgreSQL 的持久化与受保护 API、正式页浏览器边界逐项复现。
+
+| 审查项 | 回归验证 |
+| --- | --- |
+| Standards P1 · 较早的常规盘分时覆盖历史分钟 | `TestResolveLiveKeepsRegularTargetAfterClose` 在目标 23:45 比较 23:41 的 100 USD 分时和 23:45 的 103 USD 历史分钟，实采与回补都取 103 USD。覆盖同盘晚发、排队跨收盘、次日和分时缺失。无合格分钟时可使用合格常规报价或逐笔，未来、错误时段和超过五分钟的分钟仍排除。生效前按原请求时点取实时价格，旧回补规则保留。 |
+| Spec P1 · 休市回补跳过逐笔 | `TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence` 在周六 23:45 验证只有盘后逐笔时两入口都取 103 USD，保留同一交易日、时段、行情时间和有效截止。覆盖只有快照、较早快照或逐笔、只有分钟、未来和错误标的或时段。无合格扩展证据且核验请求成功时可取 100 USD 常规日 K。 |
+| 美股时段与失败分类回归 | `TestResolveLiveRetainsTargetSessionAcrossRequestBoundary` 比较同一目标当时、跨时段及跨日请求和独立回补。夜盘过纽约午夜、半日市盘后到次日只有历史分钟时仍可取 103 USD，排除目标后的 104 USD。权限不足、超时、空响应及时段未核验用例保留原分类，缺少快照或逐笔覆盖不能证明无成交。 |
+| Spec P1 · 非美股恢复采用未来腿 | `TestHoldingSnapshotPriceScopeIsSpecificToTheProvider` 对照 OKX 两腿均截至原余额观察、未来盘口、未来汇率三种实采。两腿合格时 2 单位为 10.2 USD。任一腿晚 30 秒时严格金额留空，后续适用时点的动态估值仍使用 5.1 USD 单价。原入账校验用例继续通过。 |
+| Standards P2 · 同轮恢复未计入汇总 | `TestHoldingSnapshotPreservesRecoveredEquityEvidence` 中两账号原批各有 10 USD 现金和 2 股缺价。恢复单价 13 USD 后，两行各 26 USD，最新总览和持仓首屏同为 72 USD。旧游标继续收到 409，读回仍保留原缺价证据；正式页使用同一持仓首屏返回的总览。 |
+| Standards P2 · OKX 部分赚币把现金判为缺价 | `TestValuationRetainsBothOKXPartialEarnReasons` 并列保留原 USD 无效／USDT 1 场景及新增 USD 5／USDT 无效场景。两者都验证动态权益保留 5 USD 及两条部分采集原因。新增场景的本批 USD 行返回数量与金额 5、无需报价和部分覆盖，未生成缺价原因。 |
+| Spec P2 · 沿用行情时点 | `holding-snapshots.browser.mjs` 在 1440 和 390 px 验证盘口 14:15、汇率 14:11 时，展开显示合成报价行情时间 14:11。 |
+
+用本机 PostgreSQL 18.1 的 `postgres`、`initdb` 和 `pg_ctl`，定向及全量复验各自初始化独有目录和 Unix socket，禁用数据库 TCP 监听。全量包含迁移用例，另用同实例的独立空库单跑原样的调度用例。正式与离线浏览器复用本轮生产构建。
+
+- `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 609 项（含子用例）和 22 个包，2 个包无测试。原样的 `TestIndependentSchedulerSharesSlotAndReusesWallets` 随全量通过，并在独立空库执行 `go test -race -count=1 -v ./internal/current -run '^TestIndependentSchedulerSharesSlotAndReusesWallets$'` 通过。两种 OKX 部分赚币场景也在定向竞态复验中通过。临时 PostgreSQL 实例已停止。
+- Web lint、格式检查、17 项单测、正式与离线生产构建、16 套正式浏览器和离线浏览器均通过。合成工作区烟测通过双账号采集、既有上次观察提示、混合 Binance / OKX 刷新、区域绑定、密钥轮换及 Passkey。
+- `go vet`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、合成 Compose 配置和 `git diff --check` 均通过。验证范围为 mock、隔离合成库和本地合成工作区。真实账户、真实库、实盘行情权限和限流、生产数据规模及部署环境未覆盖。
