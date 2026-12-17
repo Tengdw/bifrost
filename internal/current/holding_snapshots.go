@@ -186,6 +186,11 @@ func (snap holdingSnapshots) apply(row map[string]any, run Run, provider string,
 	} else if price.State == "succeeded" && h != nil && h.UnitUSD != nil && h.PriceSource.Origin == string(priceobservations.Live) &&
 		h.PriceSource.TargetAt != nil && h.PriceSource.TargetAt.Equal(*snap.target) && h.PriceSource.QuoteScope == price.QuoteScope {
 		row["valueUsd"] = item.Quantity.Mul(*h.UnitUSD)
+	} else if price.State == "succeeded" && item.Class == "us_equity" {
+		// 美股仅使用共享报价。盘中价后来失效时，保留本批余额观察时已核对并冻结的金额。
+		if _, ok := run.Result.Quotes[item.Key]; ok {
+			row["valueUsd"] = item.Value()
+		}
 	}
 }
 
