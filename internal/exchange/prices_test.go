@@ -108,7 +108,8 @@ func TestLoadPricesReadsPublicSpotBookConcurrently(t *testing.T) {
 	} {
 		got, ok := book.Resolve(want.asset, "other", time.Now())
 		if !ok || got.Price.String() != want.price || got.Path != want.path || !got.PricedAt.Equal(observed) ||
-			!strings.Contains(got.Source, "Binance.com Spot book midpoint") {
+			!strings.Contains(got.Source, "Binance.com Spot book midpoint") || got.Basis == nil ||
+			!got.Basis.ReceivedAt.After(observed) || got.Basis.ReceivedAt.After(time.Now()) {
 			t.Errorf("%s quote = %+v, %t", want.asset, got, ok)
 		}
 	}

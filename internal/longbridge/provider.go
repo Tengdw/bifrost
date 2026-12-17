@@ -29,7 +29,7 @@ type Provider struct {
 	client     MarketData
 	newYork    *time.Location
 	days       providerCache[string, sessions]
-	closes     providerCache[securityDay, decimal.Decimal]
+	closes     providerCache[securityDay, collection.Quote]
 	currencies providerCache[securityDay, string]
 	intraday   providerCache[snapshotKey, collection.Quote]
 }
@@ -53,7 +53,7 @@ func NewProvider(client MarketData) *Provider {
 		client:     client,
 		newYork:    newYork,
 		days:       newProviderCache[string, sessions](32),
-		closes:     newProviderCache[securityDay, decimal.Decimal](1024),
+		closes:     newProviderCache[securityDay, collection.Quote](1024),
 		currencies: newProviderCache[securityDay, string](1024),
 		intraday:   newProviderCache[snapshotKey, collection.Quote](1024),
 	}
@@ -105,25 +105,25 @@ func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.
 	}
 
 	key := securityDay{symbol: symbol + ".US", day: closedAt.Format(time.DateOnly)}
-	price, ok := p.closes.get(ctx, key, func() (decimal.Decimal, bool) {
+	return p.closes.get(ctx, key, func() (collection.Quote, bool) {
 		price, err := p.client.DailyClose(ctx, key.symbol, midnight(closedAt))
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "daily_close", "reason", applog.FailureReason(err))
-			return decimal.Decimal{}, false
+			return collection.Quote{}, false
 		}
-		return price, price.IsPositive()
+		if !price.IsPositive() {
+			return collection.Quote{}, false
+		}
+		return collection.Quote{
+			Price:         price,
+			Source:        "longbridge-daily-close",
+			Path:          symbol + "/USD",
+			PricedAt:      closedAt,
+			ReceivedAt:    time.Now().UTC(),
+			TradingDay:    key.day,
+			VerifiedClose: true,
+		}, true
 	})
-	if !ok {
-		return collection.Quote{}, false
-	}
-	return collection.Quote{
-		Price:         price,
-		Source:        "longbridge-daily-close",
-		Path:          symbol + "/USD",
-		PricedAt:      closedAt,
-		TradingDay:    key.day,
-		VerifiedClose: true,
-	}, true
 }
 
 func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, openedAt, at time.Time) (collection.Quote, bool) {
@@ -143,6 +143,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	source := "longbridge-intraday-minute-close"
 	var best pricePoint
 	lines, err := client.Intraday(ctx, key.symbol)
+	receivedAt := time.Now().UTC()
 	if err != nil {
 		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "intraday", "reason", applog.FailureReason(err))
 		lines = nil
@@ -157,6 +158,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	if best.at.IsZero() {
 		source = "longbridge-regular-quote"
 		best, err = client.LatestPrice(ctx, key.symbol)
+		receivedAt = time.Now().UTC()
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))
 			return collection.Quote{}, false
@@ -171,6 +173,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 		Source:     source,
 		Path:       symbol + "/USD",
 		PricedAt:   best.at,
+		ReceivedAt: receivedAt,
 		TradingDay: key.day,
 		MarketOpen: true,
 	}, true

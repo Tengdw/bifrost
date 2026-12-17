@@ -301,7 +301,7 @@ func (t protectedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, wait.failure
 	}
 	var resp *http.Response
-	err := protect(req.Context(), func(context.Context) (err error) {
+	err := protect(context.WithoutCancel(req.Context()), func(context.Context) (err error) {
 		resp, err = t.next.RoundTrip(req)
 		return err
 	})

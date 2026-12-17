@@ -75,7 +75,6 @@ func (c *Client) quoteContext(ctx context.Context) (*quoteAPI, error) {
 	if c.config.Client == nil {
 		c.config.Client = &http.Client{
 			Transport: http.DefaultTransport.(*http.Transport).Clone(),
-			Timeout:   lbhttp.DefaultTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -83,6 +82,7 @@ func (c *Client) quoteContext(ctx context.Context) (*quoteAPI, error) {
 	}
 	sdkConfig := *c.config
 	client := *c.config.Client
+	client.Timeout = 0
 	base := client.Transport
 	if base == nil {
 		base = http.DefaultTransport

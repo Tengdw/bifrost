@@ -23,7 +23,7 @@ func TestUSDTFallbackForOKXHoldings(t *testing.T) {
 		]}`, at.UnixMilli(), at.UnixMilli(), at.UnixMilli())), nil
 	})}
 	quotes, err := LoadUSDTQuotes(t.Context(), client)
-	if err != nil || len(quotes) != 1 {
+	if err != nil || len(quotes) != 1 || quotes["OKB"].ReceivedAt.IsZero() {
 		t.Fatalf("quotes = %v, err = %v", quotes, err)
 	}
 	quotes["BTC"] = quotes["OKB"]

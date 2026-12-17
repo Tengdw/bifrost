@@ -192,3 +192,24 @@ func TestManagedQuoteDoesNotUseSDKRateLimitRetries(t *testing.T) {
 		}
 	})
 }
+
+func TestManagedQuoteUsesConfiguredRequestTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+			deadline, _ := req.Context().Deadline()
+			if remaining := deadline.Sub(time.Now()); remaining != 20*time.Second {
+				t.Errorf("quote request deadline = %v", remaining)
+			}
+			return http.StatusOK, `{"code":0,"data":{"symbol":"MU.US","candlesticks":[{"timestamp":"1795755600","close":"200"}]}}`
+		})
+		client.config.Client.Timeout = 15 * time.Second
+		budgets := holdingrequest.DefaultTimeouts()
+		budgets.Request = 20 * time.Second
+		executor := holdingrequest.NewExecutor(budgets, nil, 4, 4)
+		ctx, _ := executor.Requests(t.Context(), holdingrequest.Normal, nil)
+		price, err := client.DailyClose(ctx, "MU.US", parseClientTime(t, "2026-11-27T05:00:00Z"))
+		if err != nil || price.String() != "200" {
+			t.Fatalf("price=%s err=%v", price, err)
+		}
+	})
+}

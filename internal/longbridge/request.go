@@ -14,7 +14,13 @@ import (
 )
 
 func marketRequest[T any](ctx context.Context, path string, send func(context.Context) (T, error)) (T, error) {
+	if !holdingrequest.Active(ctx) {
+		ctx, cancel := context.WithTimeout(ctx, lbhttp.DefaultTimeout)
+		defer cancel()
+		return send(ctx)
+	}
 	ctx = holdingrequest.WithEndpoint(ctx, path, "")
+	ctx = holdingrequest.WithDefaultOperation(ctx, holdingrequest.EquityQuote, 0)
 	var result T
 	err := holdingrequest.Do(ctx, "longbridge", "quote", nil, func(ctx context.Context) (err error) {
 		result, err = send(ctx)

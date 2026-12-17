@@ -47,7 +47,7 @@ func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook 
 
 	var symbols struct{ Symbols []spotSymbol }
 	var tickers []bookTicker
-	var bookAt time.Time
+	var bookAt, bookReceivedAt time.Time
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) error {
@@ -62,6 +62,7 @@ func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook 
 	wg.Go(func() {
 		err := holdingrequest.Run(holdingrequest.ForkRequests(ctx), func(ctx context.Context) (err error) {
 			bookAt, err = loadOrderBook(ctx, &public, &tickers)
+			bookReceivedAt = time.Now().UTC()
 			return err
 		})
 		if err != nil {
@@ -71,7 +72,7 @@ func LoadPrices(ctx context.Context, client *http.Client) *collection.PriceBook 
 	})
 	wg.Wait()
 
-	return freezeSpotQuotes(symbols.Symbols, tickers, bookAt)
+	return freezeSpotQuotes(symbols.Symbols, tickers, bookAt, bookReceivedAt)
 }
 
 func loadOrderBook(ctx context.Context, client *http.Client, tickers *[]bookTicker) (time.Time, error) {
@@ -97,7 +98,7 @@ func loadOrderBook(ctx context.Context, client *http.Client, tickers *[]bookTick
 	return observed, nil
 }
 
-func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed time.Time) *collection.PriceBook {
+func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed, received time.Time) *collection.PriceBook {
 	usdt, usdc := map[string]collection.Quote{}, map[string]collection.Quote{}
 	var usdtUSD, usdcUSD *collection.Quote
 	active := make(map[string]spotSymbol)
@@ -130,10 +131,11 @@ func freezeSpotQuotes(symbols []spotSymbol, tickers []bookTicker, observed time.
 			continue
 		}
 		quote := collection.Quote{
-			Price:    bid.Add(ask).Mul(decimal.New(5, -1)),
-			Source:   "Binance.com Spot book midpoint",
-			Path:     symbol.BaseAsset + "/" + symbol.QuoteAsset,
-			PricedAt: observed,
+			Price:      bid.Add(ask).Mul(decimal.New(5, -1)),
+			Source:     "Binance.com Spot book midpoint",
+			Path:       symbol.BaseAsset + "/" + symbol.QuoteAsset,
+			PricedAt:   observed,
+			ReceivedAt: received,
 		}
 		switch symbol.QuoteAsset {
 		case "USDT":

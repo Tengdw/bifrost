@@ -380,10 +380,17 @@ func (s *Service) run(ctx context.Context, t Task, started, deadline time.Time, 
 		}
 
 	}
-	// 调用方断开连接不取消共享刷新；服务关闭后的持久化仍给予短暂独立窗口。
+	// 已采集数据的排队与写入也受钱包和整轮截止时间约束。
+	// 服务取消后仅给失败状态记录短暂的独立时间。
 	persist, cancelPersist := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
 	defer cancelPersist()
-	if err := s.execution.WithDatabase(persist, holdingrequest.Normal, func(ctx context.Context) error {
+	saveCtx := persist
+	if state != "failed" {
+		var cancelSave context.CancelFunc
+		saveCtx, cancelSave = context.WithTimeout(walletCtx, 5*time.Second)
+		defer cancelSave()
+	}
+	if err := s.execution.WithDatabase(saveCtx, holdingrequest.Normal, func(ctx context.Context) error {
 		return s.saveResult(ctx, t, state, reason, r)
 	}); err != nil {
 		slog.ErrorContext(persist, "persist current wallet result failed", "batch_id", t.Batch, "account_id", t.Account, "wallet", t.Wallet, "reason", applog.FailureReason(err))
