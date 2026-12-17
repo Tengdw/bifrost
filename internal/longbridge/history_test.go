@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"bifrost/internal/exchange"
 	"bifrost/internal/priceobservations"
 )
 
@@ -98,5 +99,76 @@ func TestLiveEquityResolutionDistinguishesCalendarFailureFromMissingQuote(t *tes
 		if err != nil || len(observations) != 1 || observations[0].Quote != nil || observations[0].Reason != tc.want {
 			t.Errorf("HTTP %d: observations=%+v err=%v want %s", tc.code, observations, err, tc.want)
 		}
+	}
+}
+
+func TestHistoricalEquityUsesTargetPolicyAfterActivation(t *testing.T) {
+	effective := parseClientTime(t, "2026-11-27T15:45:00Z")
+	for _, tt := range []struct {
+		name, target, period, wantSource, wantMarketAt string
+		session                                        int
+	}{
+		{"regular", "2026-11-27T15:45:00Z", "ONE_MINUTE", "longbridge-regular-1m-close", "2026-11-27T15:44:00Z", 0},
+		{"five minute boundary", "2026-11-27T15:45:00Z", "ONE_MINUTE", "longbridge-regular-1m-close", "2026-11-27T15:39:00Z", 0},
+		{"stale plus future", "2026-11-27T15:45:00Z", "ONE_MINUTE", "", "2026-11-27T15:38:00Z", 0},
+		{"weekend", "2026-11-28T15:45:00Z", "ONE_MINUTE", "longbridge-post-market-1m-close", "2026-11-27T21:59:00Z", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			target := parseClientTime(t, tt.target)
+			marketAt := parseClientTime(t, tt.wantMarketAt)
+			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+				switch req.URL.Path {
+				case "/quote/markets/trading-days":
+					return 200, `{"code":0,"data":{"trade_day":["20261125","20261127","20261130"],"half_trade_day":["20261127"]}}`
+				case "/quote/static-info":
+					return 200, `{"code":0,"data":{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}}`
+				case "/quote/history-candlesticks":
+					var body struct {
+						Period  string
+						Session int `json:"trade_session"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					wantScope := 0
+					if tt.session != 0 {
+						wantScope = 100
+					}
+					if body.Period != tt.period || body.Session != wantScope {
+						t.Fatalf("historical request = %+v, want %s scope %d", body, tt.period, wantScope)
+					}
+					return 200, fmt.Sprintf(`{"code":0,"data":{"symbol":"MU.US","candlesticks":[
+						{"timestamp":"%d","close":"999","volume":"9","trade_session":%d},
+						{"timestamp":"%d","close":"103.125","volume":"9","trade_session":%d}
+					]}}`, target.Unix(), tt.session, marketAt.Unix(), tt.session)
+				default:
+					t.Fatalf("unexpected historical request %s", req.URL.Path)
+					return 0, ""
+				}
+			})
+			public := &http.Client{Transport: clientRoundTripper(func(req *http.Request) (*http.Response, error) {
+				t.Fatalf("unexpected non-equity request: %s", req.URL.Path)
+				return nil, nil
+			})}
+			source := exchange.NewHistoricalPrices(public, NewProviderWithExtendedTrades(client, effective))
+			results, err := source.ClosingPrices(t.Context(), priceobservations.Request{
+				Instrument: "synthetic:MU", Asset: "MU", Class: "us_equity", Provider: "binance", TargetAt: target,
+			})
+			if err != nil || len(results) != 1 || results[0].Origin != priceobservations.Backfill ||
+				!results[0].TargetAt.Equal(target) {
+				t.Fatalf("historical observation = %+v, %v", results, err)
+			}
+			q := results[0].Quote
+			if tt.wantSource == "" {
+				if q != nil || results[0].Reason != priceobservations.MissingEquity {
+					t.Fatalf("future or stale quote accepted: %+v", q)
+				}
+				return
+			}
+			if q == nil || q.Price.String() != "103.125" || q.Source != tt.wantSource ||
+				!q.PricedAt.Equal(marketAt.Add(time.Minute)) || !q.ReceivedAt.After(q.PricedAt) || q.Basis == nil || q.Basis.Currency != "USD" {
+				t.Fatalf("historical quote = %+v", q)
+			}
+		})
 	}
 }

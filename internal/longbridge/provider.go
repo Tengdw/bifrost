@@ -84,13 +84,14 @@ func (p *Provider) LiveQuote(ctx context.Context, symbol string, at time.Time) (
 // LiveQuoteAt selects the policy by the scheduled target. The legacy policy
 // continues to use the actual collection time for independent snapshots.
 func (p *Provider) LiveQuoteAt(ctx context.Context, symbol string, target, asOf time.Time) (collection.Quote, bool, error) {
-	if p.extendedTradesAt(target) {
+	if p.ExtendedTradesAt(target) {
 		return p.quote(ctx, symbol, target, asOf, true, true)
 	}
 	return p.quote(ctx, symbol, asOf, asOf, true, false)
 }
 
-func (p *Provider) extendedTradesAt(target time.Time) bool {
+// ExtendedTradesAt reports whether the target uses the extended-hours policy.
+func (p *Provider) ExtendedTradesAt(target time.Time) bool {
 	return p != nil && !p.extendedEffectiveAt.IsZero() && !target.Before(p.extendedEffectiveAt)
 }
 

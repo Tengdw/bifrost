@@ -1144,7 +1144,7 @@ components:
         quoteSource: {type: string}
         quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}
         path: {type: string}
-        marketAt: {type: string, format: date-time}
+        marketAt: {type: string, format: date-time, description: 行情市场时刻。美股分钟线为该分钟结束时间。}
         fxMarketAt: {type: string, format: date-time, description: 汇率腿的市场时刻。市场和汇率两腿均受实际估值截止约束。}
         receivedAt: {type: string, format: date-time}
         attemptedAt: {type: string, format: date-time}
@@ -1156,7 +1156,7 @@ components:
         equityFallback:
           type: string
           enum: [market_closed, session_no_trades]
-          description: 美股使用此前已核验行情的依据。原成交或收盘时间仍由 marketAt 表示。字段随沿用的原报价保留，当前轮失败另见 reason。
+          description: 美股使用此前已核验行情的依据。marketAt 保留原成交、分钟线结束或收盘的市场时刻。字段随沿用的原报价保留，当前轮失败另见 reason。
         verifiedClose: {type: boolean}
         quoteCurrency: {type: string}
         referencePrice: {$ref: '#/components/schemas/Decimal'}
