@@ -72,6 +72,21 @@ const overviewSchema = z.object({
   assetClassAllocation: z.array(group.extend({ assetClass })),
   coverage,
 });
+const holdingSnapshot = z.object({
+  state: z.string(),
+  observedAt: z.string().optional(),
+  quoteScope: z.string().optional(),
+  reason: z.string().optional(),
+});
+const holdingValuationSource = z.object({
+  observationId: z.string().optional(),
+  marketAt: z.string().optional(),
+  state: z.string(),
+  sourceAt: z.string().nullable(),
+  targetAt: z.string().nullable(),
+  quoteSource: z.string().optional(),
+  quoteScope: z.string().optional(),
+});
 const holding = assetMetadata.extend({
   accountId: z.uuid(),
   provider: z.string().optional(),
@@ -80,9 +95,20 @@ const holding = assetMetadata.extend({
   asset: z.string(),
   assetClass,
   underlyingSymbol: z.string().nullish(),
-  quantity: decimal,
+  quantity: decimal.nullable(),
+  quantitySnapshot: holdingSnapshot.optional(),
+  priceSnapshot: holdingSnapshot.optional(),
+  valuation: z
+    .object({
+      quantity: decimal.nullable(),
+      priceUsd: decimal.nullable(),
+      valueUsd: decimal.nullable(),
+      quantitySource: holdingValuationSource,
+      priceSource: holdingValuationSource,
+    })
+    .optional(),
   valueUsd: decimal.nullable(),
-  observedAt: z.string().optional(),
+  observedAt: z.string().nullish(),
   mode: z.string().optional(),
   components: z.record(z.string(), z.string()).optional(),
   price: z
@@ -102,6 +128,15 @@ const holding = assetMetadata.extend({
 type Holding = z.infer<typeof holding>;
 const pageSchema = z.object({
   items: z.array(holding),
+  targetAt: z.string().nullish(),
+  quantitySnapshots: z
+    .array(
+      holdingSnapshot.extend({
+        accountId: z.uuid(),
+        wallet,
+      }),
+    )
+    .default([]),
   nextCursor: z.string().nullable(),
 });
 export class RequestError extends Error {
@@ -142,13 +177,20 @@ export async function latest(signal: AbortSignal, accountIds: string[] = []) {
   const items: Holding[] = [];
   const q = selection(accountIds);
   q.set("batchId", overview.batchId);
+  q.set("snapshotStatus", "true");
+  let targetAt: string | null | undefined;
+  let quantitySnapshots: z.infer<typeof pageSchema>["quantitySnapshots"] = [];
   do {
     const page = await get("holdings?" + q, signal, pageSchema);
+    if (!q.has("cursor")) {
+      targetAt = page.targetAt;
+      quantitySnapshots = page.quantitySnapshots;
+    }
     items.push(...page.items);
     if (!page.nextCursor) break;
     q.set("cursor", page.nextCursor);
   } while (true);
-  return { overview, items };
+  return { overview, items, targetAt, quantitySnapshots };
 }
 
 const accountFeatures = z.object({ tradeReplay: z.boolean() });
