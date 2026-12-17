@@ -52,6 +52,6 @@ func (s *Service) serveValuation(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, 503, "read_failed")
 	default:
-		reply(w, 200, result)
+		reply(w, 200, result.Overview())
 	}
 }

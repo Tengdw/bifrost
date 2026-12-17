@@ -68,6 +68,7 @@ export function OverviewSummary({
   const hidden = useAmountsHidden();
   const { usd } = useDashboardAmounts();
   const action = hidden ? "显示" : "隐藏";
+  const independent = overview?.independent;
   const allAccountsExcluded =
     excludedAccountNames.length > 0 && overview?.accounts.length === 0;
   const hasFallback =
@@ -116,6 +117,36 @@ export function OverviewSummary({
               {action}
             </Button>
           </div>
+          {independent && (
+            <>
+              <p className="bf-overview-note">
+                估值时点{" "}
+                <time dateTime={independent.targetAt}>
+                  {displayTime(independent.targetAt)}
+                </time>
+                {independent.estimated && " · 估算"}
+              </p>
+              {overview.totalUsd === null && overview.accounts.length > 0 && (
+                <p className="bf-overview-note">部分资产未计入</p>
+              )}
+              {overview.accounts.some(
+                (row) => row.estimated || row.totalUsd === null,
+              ) && (
+                <ul className="bf-overview-sources" aria-label="账号估值来源">
+                  {overview.accounts
+                    .filter((row) => row.estimated || row.totalUsd === null)
+                    .map((row) => (
+                      <li key={row.id}>
+                        <strong>{row.name}</strong>
+                        {" · "}
+                        {row.totalUsd === null ? "部分资产未计入" : "估算"}
+                        {row.totalUsd === null && row.estimated && " · 含估算"}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </>
+          )}
           {showObservedAt && overview?.observedAt && (
             <ObservationTime observedAt={overview.observedAt} />
           )}
@@ -148,26 +179,28 @@ export function OverviewSummary({
               ))}
             </ul>
           )}
-          {overview?.totalUsd === null && !allAccountsExcluded && (
-            <>
-              {!overview.observedAt &&
-                !hasObservedPartialEarn &&
-                !hasFallback && (
-                  <p className="bf-overview-note">暂无成功观察</p>
+          {!independent &&
+            overview?.totalUsd === null &&
+            !allAccountsExcluded && (
+              <>
+                {!overview.observedAt &&
+                  !hasObservedPartialEarn &&
+                  !hasFallback && (
+                    <p className="bf-overview-note">暂无成功观察</p>
+                  )}
+                {(coverageNotices.length > 0 || overview.observedAt) && (
+                  <p className="bf-overview-note">
+                    {coverageNotices.join("；") || "暂无完整估值"}
+                  </p>
                 )}
-              {(coverageNotices.length > 0 || overview.observedAt) && (
-                <p className="bf-overview-note">
-                  {coverageNotices.join("；") || "暂无完整估值"}
-                </p>
-              )}
-              {diagnostics.length > 0 && (
-                <details className="bf-overview-note">
-                  <summary>采集诊断</summary>
-                  <div>{diagnostics.join("；")}</div>
-                </details>
-              )}
-            </>
-          )}
+                {diagnostics.length > 0 && (
+                  <details className="bf-overview-note">
+                    <summary>采集诊断</summary>
+                    <div>{diagnostics.join("；")}</div>
+                  </details>
+                )}
+              </>
+            )}
           {excludedAccountNames.length > 0 && (
             <p className="bf-overview-note">
               已排除账号 {excludedAccountNames.join("、")}

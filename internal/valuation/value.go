@@ -79,7 +79,7 @@ func quantitySource(state quantity.WalletState, target time.Time) Source {
 }
 
 func holdingFrom(version quantity.Version, provider string) Holding {
-	h := Holding{Identity: version.Identity, Class: version.Class, Symbol: version.Symbol, Quantity: &version.Quantity}
+	h := Holding{Identity: version.Identity, Class: version.Class, Symbol: version.Symbol, Quantity: &version.Quantity, Present: version.Present}
 	if h.Class == "" {
 		h.Class = "other"
 	}
@@ -158,11 +158,14 @@ func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, p
 	}
 	// 清仓版本保留在明细中。它不会把其余持仓全部缺价的已知小计变成零。
 	if present || h.ValueUSD == nil {
-		estimated := h.QuantitySource.State == Unverified || h.PriceSource.State == Carried || h.PriceSource.State == Backfilled
-		totals.add(h.ValueUSD, estimated)
+		totals.add(h.ValueUSD, h.estimated())
 	}
 	wallet.Holdings = append(wallet.Holdings, h)
 	return nil
+}
+
+func (h Holding) estimated() bool {
+	return h.QuantitySource.State == Carried || h.QuantitySource.State == Unverified || h.PriceSource.State == Carried || h.PriceSource.State == Backfilled
 }
 
 func priceSource(selected priceSelection, target time.Time) Source {

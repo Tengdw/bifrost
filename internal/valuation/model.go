@@ -77,6 +77,7 @@ type Holding struct {
 	Quantity       *decimal.Decimal `json:"quantity"`
 	UnitUSD        *decimal.Decimal `json:"priceUsd"`
 	ValueUSD       *decimal.Decimal `json:"valueUsd"`
+	Present        bool             `json:"present"`
 	QuantitySource Source           `json:"quantitySource"`
 	PriceSource    Source           `json:"priceSource"`
 }

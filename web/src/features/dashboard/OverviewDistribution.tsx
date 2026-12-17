@@ -15,9 +15,10 @@ import type {
   Overview,
 } from "./model";
 import { OverviewDialog } from "./OverviewDialog";
+import { ValuationAmount, ValuationDetails } from "./ValuationDetails";
 import "./overview.css";
 
-const modes = ["按标的", "按钱包"] as const;
+const modes = ["按标的", "按钱包", "按类别"] as const;
 export function OverviewDistribution({
   overview,
   allAccountsExcluded = false,
@@ -40,13 +41,16 @@ export function OverviewDistribution({
   const otherId = useId();
   const symbols = symbolAllocation(overview);
   const bySymbol = mode === "按标的";
-  const pricedOnly = bySymbol && symbols.pricedOnly;
+  const independent = overview?.independent;
+  const pricedOnly = symbols.pricedOnly && (bySymbol || !!independent);
   const hasFallback = overview?.accounts.some(
     ({ collection }) => collection?.source === "fallback",
   );
   const groups: AllocationGroup[] = bySymbol
     ? symbols.groups
-    : (overview?.wallets ?? []);
+    : mode === "按类别"
+      ? (independent?.classes ?? [])
+      : (overview?.wallets ?? []);
   const colors = distributionColors(
     groups.map((group) =>
       group === symbols.other || group.share === null
@@ -87,7 +91,7 @@ export function OverviewDistribution({
             Array.isArray(params) ? params[0]?.dataIndex : params.dataIndex
           ];
         return slice
-          ? `${slice.name}\n${usd(slice.valueUsd)} · ${percent(slice.share, 2, false)}`
+          ? `${slice.name}\n${usd(slice.valueUsd ?? slice.pricedSubtotalUsd ?? null)} · ${percent(slice.share, 2, false)}`
           : "";
       },
     },
@@ -116,26 +120,30 @@ export function OverviewDistribution({
           role="group"
           aria-label="资产分布分组"
         >
-          {modes.map((option) => (
-            <label key={option}>
-              <input
-                type="radio"
-                name={modeId}
-                checked={option === mode}
-                onChange={() => setMode(option)}
-              />
-              <span>{option}</span>
-            </label>
-          ))}
+          {modes
+            .filter((option) => option !== "按类别" || independent)
+            .map((option) => (
+              <label key={option}>
+                <input
+                  type="radio"
+                  name={modeId}
+                  checked={option === mode}
+                  onChange={() => setMode(option)}
+                />
+                <span>{option}</span>
+              </label>
+            ))}
         </div>
       </div>
-      {(pricedOnly || hasFallback) && (
+      {(pricedOnly || hasFallback || independent?.estimated) && (
         <p className="bf-overview-note">
           {pricedOnly && "按已估值范围"}
+          {pricedOnly && independent && " · 部分资产未计入"}
           {pricedOnly &&
             overview?.pricedSubtotalUsd != null &&
-            ` · ${hasFallback ? "小计" : "本批小计"} ${usd(overview.pricedSubtotalUsd)}`}
+            ` · ${hasFallback || independent ? "小计" : "本批小计"} ${usd(overview.pricedSubtotalUsd)}`}
           {hasFallback && (pricedOnly ? " · 含上次估值" : "含上次估值")}
+          {independent?.estimated && (pricedOnly ? " · 估算" : "估算")}
         </p>
       )}
       <div className="bf-overview-ring">
@@ -145,7 +153,11 @@ export function OverviewDistribution({
               key={String(hidden)}
               option={donut}
               label={
-                pricedOnly ? "按标的的已估值范围占比" : `${mode}的美元估值占比`
+                pricedOnly
+                  ? independent
+                    ? `${mode}的已估值范围占比`
+                    : "按标的的已估值范围占比"
+                  : `${mode}的美元估值占比`
               }
             />
             <div className="bf-overview-ring-total">
@@ -170,7 +182,15 @@ export function OverviewDistribution({
         aria-label="分组金额与占比"
       >
         {entries.map(
-          ({ key, name, valueUsd, pricedSubtotalUsd, share, color }) => {
+          ({
+            key,
+            name,
+            valueUsd,
+            pricedSubtotalUsd,
+            share,
+            color,
+            estimated,
+          }) => {
             const other = bySymbol && key === symbols.other?.key;
             return (
               <li className="bf-overview-entry" key={key}>
@@ -188,11 +208,20 @@ export function OverviewDistribution({
                   <span>{name}</span>
                 )}
                 <b>
-                  <AllocationAmount
-                    value={valueUsd}
-                    subtotal={bySymbol ? undefined : pricedSubtotalUsd}
-                    format={legendAmount}
-                  />
+                  {independent ? (
+                    <ValuationAmount
+                      value={valueUsd}
+                      subtotal={pricedSubtotalUsd}
+                      estimated={estimated}
+                      format={legendAmount}
+                    />
+                  ) : (
+                    <AllocationAmount
+                      value={valueUsd}
+                      subtotal={bySymbol ? undefined : pricedSubtotalUsd}
+                      format={legendAmount}
+                    />
+                  )}
                 </b>
                 <em>{percent(share, 2, false)}</em>
                 {other && (
@@ -205,7 +234,12 @@ export function OverviewDistribution({
                     {symbols.small.map((item) => (
                       <li className="bf-overview-entry" key={item.key}>
                         <span>{item.name}</span>
-                        <b>{legendAmount(item.valueUsd)}</b>
+                        <b>
+                          {legendAmount(item.valueUsd)}
+                          {item.estimated && (
+                            <small className="valuation-label">估算</small>
+                          )}
+                        </b>
                         <em>{percent(item.share, 2, false)}</em>
                       </li>
                     ))}
@@ -220,21 +254,28 @@ export function OverviewDistribution({
         <div className="bf-overview-detail-link">
           <Button
             variant="link"
-            aria-label="查看账号分布"
+            aria-label={independent ? "查看账号与持仓明细" : "查看账号分布"}
             aria-haspopup="dialog"
             onClick={() => setShowAccounts(true)}
           >
-            查看账号明细
+            {independent ? "查看账号与持仓明细" : "查看账号明细"}
           </Button>
         </div>
       )}
       {showAccounts && (
         <OverviewDialog
-          title="账号资产分布 · USD"
+          title={independent ? "账号与持仓明细 · USD" : "账号资产分布 · USD"}
           wide
           onClose={() => setShowAccounts(false)}
         >
-          <AccountDetails accounts={overview?.accounts ?? []} />
+          {independent ? (
+            <ValuationDetails
+              accounts={overview?.accounts ?? []}
+              at={independent.asOf}
+            />
+          ) : (
+            <AccountDetails accounts={overview?.accounts ?? []} />
+          )}
         </OverviewDialog>
       )}
     </Panel>

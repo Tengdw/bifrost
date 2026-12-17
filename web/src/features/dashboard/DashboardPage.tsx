@@ -9,6 +9,7 @@ import {
   historyWindow,
   latestOverview,
 } from "../../api/dashboard";
+import { latestValuation } from "../../api/valuation";
 import { Dashboard } from "./Dashboard";
 import {
   allAccounts,
@@ -16,7 +17,13 @@ import {
   selectedAccountIds,
   shanghaiDate,
 } from "./model";
-import type { Calendar, Daily, DashboardSelection, Performance } from "./model";
+import type {
+  Calendar,
+  Daily,
+  DashboardSelection,
+  Overview,
+  Performance,
+} from "./model";
 import { accountLabel } from "../../shared/accountScopes";
 
 type Load<T> =
@@ -83,8 +90,10 @@ function historyNotice(
 
 export function DashboardPage({
   onUnauthorized,
+  independentSnapshots = false,
 }: {
   navigation?: ReactNode;
+  independentSnapshots?: boolean;
   onUnauthorized: () => void;
 }) {
   const [latestDate, setLatestDate] = useState(shanghaiDate);
@@ -101,7 +110,7 @@ export function DashboardPage({
   const [accountResult, setAccounts] = useState<Load<Account[]>>();
   const [accountLookup, setAccountLookup] = useState<Load<Account[]>>();
   const [overview, setOverview] =
-    useState<Load<Awaited<ReturnType<typeof latestOverview>>>>();
+    useState<Load<(Overview & { batchId?: string }) | null>>();
   const [today, setToday] = useState<Load<Daily>>();
   const [performance, setPerformance] = useState<Load<Performance>>();
   const [calendar, setCalendar] = useState<Load<Calendar>>();
@@ -187,7 +196,9 @@ export function DashboardPage({
     let retry: number | undefined;
     const readOverview = () => {
       observe(
-        latestOverview(controller.signal, ids, names),
+        independentSnapshots
+          ? latestValuation(controller.signal, ids, names)
+          : latestOverview(controller.signal, ids, names),
         controller.signal,
         dayKey,
         setOverview,
@@ -209,7 +220,7 @@ export function DashboardPage({
       controller.abort();
       window.clearTimeout(retry);
     };
-  }, [ids, accountList, dayKey]);
+  }, [ids, accountList, dayKey, independentSnapshots]);
 
   useEffect(() => {
     if (!readyOverview || !needsAccountLookup) return;
@@ -275,7 +286,7 @@ export function DashboardPage({
 
   const problems = [
     [currentAccounts, "账号列表"],
-    [currentOverview, "最新采集"],
+    [currentOverview, independentSnapshots ? "资产估值" : "最新采集"],
   ] as const;
   const failed = problems
     .filter(([result]) => result?.state === "error")

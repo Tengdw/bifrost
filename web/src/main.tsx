@@ -37,6 +37,7 @@ const snapshotPages = pages.filter(
 
 function App() {
   const [mode, setMode] = useState<Mode>("loading");
+  const [independentSnapshots, setIndependentSnapshots] = useState(false);
   const [revision, setRevision] = useState(0);
   const location = useWorkspaceLocation();
   const pathname = location.split(/[?#]/, 1)[0].replace(/\/$/, "") || "/";
@@ -97,6 +98,10 @@ function App() {
             result.mode === "synthetic" ||
             result.mode === "snapshot")
         ) {
+          setIndependentSnapshots(
+            "independentSnapshots" in result &&
+              result.independentSnapshots === true,
+          );
           setMode(result.mode);
         } else setMode("error");
       })
@@ -169,7 +174,11 @@ function App() {
             }
           />
           {current.href === "/" ? (
-            <DashboardPage navigation={null} onUnauthorized={onUnauthorized} />
+            <DashboardPage
+              navigation={null}
+              onUnauthorized={onUnauthorized}
+              independentSnapshots={independentSnapshots}
+            />
           ) : current.href === "/latest" ? (
             <main className="frame secondary-page collection-page">
               <Workspace

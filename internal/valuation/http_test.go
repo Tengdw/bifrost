@@ -61,3 +61,64 @@ func TestTimePointValuationHTTP(t *testing.T) {
 		t.Fatalf("impossible cutoff accepted: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestValuationDistributionUsesOnePricedBasis(t *testing.T) {
+	f := setup(t, "funding")
+	cash := f.holding("USD", "800")
+	stock := f.holding("EQ_MU", "2")
+	stock.Class = "us_equity"
+	f.wallet(t, 0, "funding", quantity.Complete, cash, stock)
+	f.quote(t, 0, "EQ_MU", "100")
+	f.wallet(t, 1, "funding", quantity.Complete, cash, stock)
+	f.quote(t, 1, "EQ_MU", "")
+	f.wallet(t, 2, "funding", quantity.Complete, cash, f.holding("BTC", "3"))
+	api := current.NewService(f.ctx, f.pool, nil).Handler()
+
+	for _, tc := range []struct {
+		step         int
+		total, share string
+		estimated    bool
+	}{{1, "1000", "0.8", true}, {2, "800", "1", false}} {
+		target := f.at.Add(time.Duration(tc.step) * 15 * time.Minute)
+		query := url.Values{"accountIds": {f.accounts[0].AccountID},
+			"targetAt": {target.Format(time.RFC3339)}, "asOf": {target.Add(4 * time.Second).Format(time.RFC3339)}}
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/valuation?"+query.Encode(), nil))
+		type group struct {
+			Key                      string
+			Share, PricedSubtotalUSD *string
+			Estimated                bool
+		}
+		var response struct {
+			PricedSubtotalUSD *string
+			Distribution      struct{ Wallets, Classes, Symbols, Accounts []group }
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+			t.Fatalf("HTTP %d: %s", w.Code, w.Body)
+		}
+		d := response.Distribution
+		if response.PricedSubtotalUSD == nil || *response.PricedSubtotalUSD != tc.total {
+			t.Fatalf("unexpected portfolio subtotal: %s", w.Body)
+		}
+		for _, check := range []struct {
+			groups     []group
+			key, share string
+		}{{d.Wallets, "funding", "1"}, {d.Accounts, f.accounts[0].AccountID, "1"},
+			{d.Classes, "other", tc.share}, {d.Symbols, "instrument:" + f.instrument + ":USD", tc.share}} {
+			found := false
+			for _, g := range check.groups {
+				if g.Key == check.key && g.PricedSubtotalUSD != nil && (*g.PricedSubtotalUSD == "800" || *g.PricedSubtotalUSD == tc.total) && g.Share != nil && *g.Share == check.share {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no group on common priced basis with share %s: %+v; %s", check.share, check.groups, w.Body)
+			}
+		}
+		for _, group := range d.Symbols {
+			if group.Key == "instrument:"+f.instrument+":EQ_MU" && (!tc.estimated || !group.Estimated) {
+				t.Fatalf("expected only the carried stock in step 1: %+v", group)
+			}
+		}
+	}
+}

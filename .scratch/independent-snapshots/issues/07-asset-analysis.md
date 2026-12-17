@@ -1,6 +1,6 @@
 # 07 资产分析及持仓明细异常提示
 
-Status: ready-for-agent
+Status: in-progress
 
 Blocked by: [06 沿用估值与跨钱包重复计算防护](./06-valuation.md)
 

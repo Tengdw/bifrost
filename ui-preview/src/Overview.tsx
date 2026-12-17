@@ -9,7 +9,11 @@ import {
 import { OverviewReading } from "../../web/src/features/dashboard/OverviewReadings";
 import { OverviewTrend } from "../../web/src/features/dashboard/OverviewTrend";
 import { useDashboardAmounts } from "../../web/src/features/dashboard/format";
-import { accountOptions } from "../../web/src/features/dashboard/model";
+import { valuationOverview } from "../../web/src/api/valuation";
+import {
+  accountOptions,
+  matchesAccount,
+} from "../../web/src/features/dashboard/model";
 import {
   maskDiagnostic,
   useAmountsHidden,
@@ -17,6 +21,7 @@ import {
 import { displayTime } from "../../web/src/shared/displayTime";
 import { accounts, latestDate, minMonth, previewData } from "./data";
 import type { PreviewScenario } from "./data";
+import { valuationExample } from "./valuationExample";
 import "./overview.css";
 
 const latestMonth = latestDate.slice(0, 7);
@@ -37,6 +42,7 @@ export function Overview({
   const [range, setRange] = useState(30);
   const [month, setMonth] = useState(latestMonth);
   const [openDay, setOpenDay] = useState<string | null>(null);
+  const [valuationMode, setValuationMode] = useState("legacy");
   const [otherExpanded, setOtherExpanded] = useState(false);
   const added = addedAccounts.find((item) => item.id === account);
   if (added)
@@ -53,10 +59,26 @@ export function Overview({
         </section>
       </>
     );
-  const { overview, today, performance, calendar } = previewData(
-    { account, range, month },
-    scenario,
-  );
+  const {
+    overview: legacyOverview,
+    today,
+    performance,
+    calendar,
+  } = previewData({ account, range, month }, scenario);
+  const overview =
+    valuationMode === "legacy"
+      ? legacyOverview
+      : valuationOverview(
+          valuationExample(
+            ["0", "1"],
+            (id) => {
+              const option = accounts.find((row) => row.id === id);
+              return !!option && matchesAccount(account, option);
+            },
+            valuationMode === "recovered",
+          ),
+          new Map(accounts.map(({ id, name }) => [id, name])),
+        );
   const todayReason =
     today.returnMissingReason &&
     (hidden
@@ -86,6 +108,18 @@ export function Overview({
                 {label}
               </option>
             ))}
+          </select>
+          <select
+            aria-label="独立估值示例"
+            value={valuationMode}
+            onChange={({ currentTarget }) => {
+              setOtherExpanded(false);
+              setValuationMode(currentTarget.value);
+            }}
+          >
+            <option value="legacy">当前示例</option>
+            <option value="carried">数量与价格沿用</option>
+            <option value="recovered">采集恢复</option>
           </select>
           {overview.observedAt && (
             <span className="muted">
