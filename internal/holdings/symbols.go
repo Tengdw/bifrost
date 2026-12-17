@@ -33,7 +33,7 @@ func (i Item) displaySymbol() string {
 	return i.Asset
 }
 
-// InstrumentKey identifies a holding across wallets and compatible quote sources.
+// InstrumentKey identifies a holding across wallets and accounts.
 func (i Item) InstrumentKey(provider string) string {
 	if i.InstrumentID != "" {
 		return "instrument:" + i.InstrumentID

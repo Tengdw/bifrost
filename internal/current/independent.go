@@ -76,6 +76,10 @@ func (s *Service) recordQuantity(ctx context.Context, t Task, started time.Time,
 		if runState != "running" {
 			return errors.New("wallet run is no longer active")
 		}
+		scope := quantity.Scope{AccountID: t.Account, Provider: t.provider, Wallet: t.Wallet}
+		if err := s.independent.quantities.RecordTx(ctx, tx, scope, observation); err != nil {
+			return err
+		}
 		if attempt.State == quantity.Complete {
 			var enabled bool
 			if err := tx.QueryRow(ctx, "SELECT disabled_at IS NULL AND enabled_from<=$2 FROM bifrost.accounts WHERE id=$1 FOR SHARE",
@@ -86,7 +90,7 @@ func (s *Service) recordQuantity(ctx context.Context, t Task, started time.Time,
 				return errors.New("observed account disabled")
 			}
 		}
-		return s.independent.quantities.RecordTx(ctx, tx, quantity.Scope{AccountID: t.Account, Provider: t.provider, Wallet: t.Wallet}, observation)
+		return nil
 	})
 }
 
@@ -194,7 +198,7 @@ func (s *Service) runPrice(round *priceRound, job *priceJob, instrument string, 
 		job.quotes = make(map[priceobservations.Scope]collection.Quote)
 		store := priceobservations.NewStore(s.pool)
 		for _, scope := range []priceobservations.Scope{priceobservations.Shared, priceobservations.OKXFallback} {
-			obs, err := store.LatestQuote(ctx, priceobservations.Key{Instrument: instrument, Scope: scope}, time.Now())
+			obs, err := store.QuoteAtTarget(ctx, priceobservations.Key{Instrument: instrument, Scope: scope}, round.target)
 			if err != nil {
 				return err
 			}
@@ -382,6 +386,9 @@ func (s *Service) priceLegacyResult(ctx context.Context, round *priceRound, prov
 			continue
 		}
 		item.Price = &quote.Price
+		if provider == "okx" {
+			item.QuoteCurrency = "USD"
+		}
 		if result.Quotes == nil {
 			result.Quotes = make(map[string]collection.Quote)
 		}

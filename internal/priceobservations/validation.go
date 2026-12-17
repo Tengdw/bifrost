@@ -14,7 +14,7 @@ func (o Origin) valid() bool { return o == Live || o == Legacy || o == Backfill 
 
 func (r Reason) valid() bool {
 	switch r {
-	case MissingQuote, MissingFX, MissingEquity, SourceFailed, TimedOut:
+	case MissingQuote, MissingFX, MissingEquity, SourceFailed, TimedOut, LegacyMissingUSD:
 		return true
 	default:
 		return false

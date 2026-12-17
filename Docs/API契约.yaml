@@ -336,6 +336,41 @@ paths:
                   type: string
                   writeOnly: true
                   minLength: 1
+  "/valuation":
+    get:
+      operationId: getTimePointValuation
+      summary: 按时点读取独立数量与行情估值
+      description: 账号、钱包与持仓共享一次来源选择。缺价或首次失败时保留部分结果。
+      parameters:
+      - name: targetAt
+        in: query
+        required: true
+        schema: {type: string, format: date-time}
+        description: 选择不晚于此时的观测目标。
+      - name: asOf
+        in: query
+        schema: {type: string, format: date-time}
+        description: 限定实际观察和市场时刻，不早于 targetAt；默认等于 targetAt。已验证的历史行情回补可以事后取得。
+      - name: accountIds
+        in: query
+        style: form
+        explode: true
+        schema:
+          type: array
+          uniqueItems: true
+          items: {type: string, format: uuid}
+        description: 重复参数选择账号。省略为目标时点已启用且尚未停用的账号。
+      responses:
+        '200':
+          description: 估值和独立来源。首次失败是正常的未知结果。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TimePointValuation'}
+        default:
+          description: 参数无效、会话失效或数据读取失败。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
   "/overview":
     get:
       operationId: getOverview
@@ -986,6 +1021,98 @@ components:
       properties:
         observedAt: {type: string, format: date-time}
         quantity: {type: string}
+    ValuationTotals:
+      type: object
+      required: [strictTotalUsd, availableTotalUsd, pricedSubtotalUsd, estimated, quality]
+      properties:
+        strictTotalUsd:
+          $ref: '#/components/schemas/NullableDecimal'
+          description: 全部数量及需要的价格均在目标轮成功观察时的完整权益。
+        availableTotalUsd:
+          $ref: '#/components/schemas/NullableDecimal'
+          description: 全部权益有依据时的金额，可包含数量或报价沿用及历史行情回补。
+        pricedSubtotalUsd:
+          $ref: '#/components/schemas/NullableDecimal'
+          description: 已知部分的小计；完全未知时为空。
+        estimated: {type: boolean, description: 结果内使用了沿用、待核实分布或回补数据。}
+        quality: {type: string, enum: [complete, estimated, partial, unknown]}
+    ValuationSource:
+      type: object
+      required: [state, sourceAt, targetAt]
+      properties:
+        state:
+          type: string
+          enum: [observed, carried, unverified_distribution, backfilled, unknown, not_required]
+        sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
+        targetAt: {type: [string, 'null'], format: date-time}
+        observationId: {type: string, format: uuid}
+        reason: {type: string, description: 脱敏诊断代码。}
+        origin: {type: string, enum: [live, legacy, backfill, usd_identity]}
+        quoteSource: {type: string}
+        quoteScope: {type: string, enum: [shared, okx_usdt_fallback]}
+        path: {type: string}
+        marketAt: {type: string, format: date-time}
+        fxMarketAt: {type: string, format: date-time}
+        receivedAt: {type: string, format: date-time}
+        attemptedAt: {type: string, format: date-time}
+        tradingDay: {type: string}
+        verifiedClose: {type: boolean}
+        quoteCurrency: {type: string}
+        referencePrice: {$ref: '#/components/schemas/Decimal'}
+        fxCurrency: {type: string}
+        fxRate: {$ref: '#/components/schemas/Decimal'}
+        fxSource: {type: string}
+    ValuedHolding:
+      type: object
+      required: [key, asset, assetClass, instrumentKey, quantity, priceUsd, valueUsd, quantitySource, priceSource]
+      properties:
+        key: {type: string}
+        asset: {type: string}
+        kind: {type: string}
+        instrumentId: {type: string}
+        market: {type: string}
+        unit: {type: string}
+        assetClass: {type: string}
+        symbol: {type: string}
+        instrumentKey: {type: string}
+        quantity: {$ref: '#/components/schemas/NullableDecimal'}
+        priceUsd: {$ref: '#/components/schemas/NullableDecimal'}
+        valueUsd: {$ref: '#/components/schemas/NullableDecimal'}
+        quantitySource: {$ref: '#/components/schemas/ValuationSource'}
+        priceSource: {$ref: '#/components/schemas/ValuationSource'}
+    WalletValuation:
+      allOf:
+      - $ref: '#/components/schemas/ValuationTotals'
+      - type: object
+        required: [wallet, quantitySource, holdings]
+        properties:
+          wallet: {$ref: '#/components/schemas/Wallet'}
+          quantitySource: {$ref: '#/components/schemas/ValuationSource'}
+          holdings:
+            type: array
+            items: {$ref: '#/components/schemas/ValuedHolding'}
+    AccountValuation:
+      allOf:
+      - $ref: '#/components/schemas/ValuationTotals'
+      - type: object
+        required: [accountId, provider, wallets]
+        properties:
+          accountId: {type: string, format: uuid}
+          provider: {type: string}
+          wallets:
+            type: array
+            items: {$ref: '#/components/schemas/WalletValuation'}
+    TimePointValuation:
+      allOf:
+      - $ref: '#/components/schemas/ValuationTotals'
+      - type: object
+        required: [targetAt, asOf, accounts]
+        properties:
+          targetAt: {type: string, format: date-time}
+          asOf: {type: string, format: date-time}
+          accounts:
+            type: array
+            items: {$ref: '#/components/schemas/AccountValuation'}
     Decimal:
       type: string
       pattern: "^-?[0-9]+(\\.[0-9]+)?$"

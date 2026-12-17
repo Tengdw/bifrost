@@ -94,16 +94,27 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 // Both the market quote and the FX leg must be at or before at. A later receipt
 // time remains visible for historical backfill. A missing row returns nil.
 func (s Store) LatestQuote(ctx context.Context, key Key, at time.Time) (*Observation, error) {
-	return s.latestQuote(ctx, key, at, false)
+	return s.readQuote(ctx, key, at, at, false, false, false)
 }
 
 // LatestQuoteForProvider selects the latest applicable quote the provider can
 // use. When both scopes are available at the same target, use the shared quote.
 func (s Store) LatestQuoteForProvider(ctx context.Context, instrument, provider string, at time.Time) (*Observation, error) {
-	return s.latestQuote(ctx, Key{Instrument: instrument, Scope: Shared}, at, provider == "okx")
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, at, at, provider == "okx", false, false)
 }
 
-func (s Store) latestQuote(ctx context.Context, key Key, at time.Time, includeOKX bool) (*Observation, error) {
+// QuoteAt enforces both the scheduled target and the actual valuation time.
+func (s Store) QuoteAt(ctx context.Context, instrument, provider string, target, asOf time.Time) (*Observation, error) {
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, target, asOf, provider == "okx", true, false)
+}
+
+// QuoteAtTarget returns the exact stored quote for reconciliation, including
+// original market times that could be after the target but before observation.
+func (s Store) QuoteAtTarget(ctx context.Context, key Key, at time.Time) (*Observation, error) {
+	return s.readQuote(ctx, key, at, at, false, false, true)
+}
+
+func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, includeOKX, bounded, exact bool) (*Observation, error) {
 	if !key.valid() || at.IsZero() {
 		return nil, errors.New("invalid price lookup")
 	}
@@ -114,13 +125,22 @@ func (s Store) latestQuote(ctx context.Context, key Key, at time.Time, includeOK
 	var attempted, received, fxMarketAt, fxReceived pgtype.Timestamptz
 	var reference string
 	var fxRate *string
+	filter := `AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
+		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
+		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
+		     OR greatest(attempted_at,received_at,fx_received_at) <= $5)
+		ORDER BY target_at DESC, ($6 AND origin <> 'backfill') DESC, (scope='shared') DESC LIMIT 1`
+	args := []any{key.Instrument, key.Scope, at}
+	if exact {
+		filter = `AND scope=$2 AND target_at=$3`
+	} else {
+		args = append(args, includeOKX, asOf, bounded)
+	}
 	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
 		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
 		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
 		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close
-		FROM bifrost.price_observations WHERE instrument=$1 AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
-		AND target_at <= $3 AND market_at <= $3 AND (fx_market_at IS NULL OR fx_market_at <= $3)
-		ORDER BY target_at DESC, (scope='shared') DESC LIMIT 1`, key.Instrument, key.Scope, at, includeOKX).Scan(
+		FROM bifrost.price_observations WHERE instrument=$1 `+filter, args...).Scan(
 		&o.Scope, &o.TargetAt, &attempted, &o.Origin, &q.Source, &q.Path, &basis.Market, &basis.Currency,
 		&reference, &basis.PricedAt, &received, &fx.Currency, &fxRate, &fx.Source, &fx.Market,
 		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose)
@@ -159,16 +179,26 @@ func (s Store) latestQuote(ctx context.Context, key Key, at time.Time, includeOK
 
 // LatestFailure reads diagnostic evidence independently of available quotes.
 func (s Store) LatestFailure(ctx context.Context, key Key, at time.Time) (*Observation, error) {
+	return s.failureAt(ctx, key, false, at, nil)
+}
+
+// FailureAt returns diagnostic evidence available to the provider at the valuation time.
+func (s Store) FailureAt(ctx context.Context, instrument, provider string, target, asOf time.Time) (*Observation, error) {
+	return s.failureAt(ctx, Key{Instrument: instrument, Scope: Shared}, provider == "okx", target, &asOf)
+}
+
+func (s Store) failureAt(ctx context.Context, key Key, includeOKX bool, at time.Time, asOf *time.Time) (*Observation, error) {
 	if !key.valid() || at.IsZero() {
 		return nil, errors.New("invalid price lookup")
 	}
 	o := Observation{Key: key}
 	var attempted pgtype.Timestamptz
-	err := s.db.QueryRow(ctx, `SELECT target_at,attempted_at,origin,reason
+	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,reason
 		FROM bifrost.price_observation_failures
-		WHERE instrument=$1 AND scope=$2 AND target_at <= $3
-		ORDER BY target_at DESC, attempted_at DESC NULLS LAST, origin LIMIT 1`,
-		key.Instrument, key.Scope, at).Scan(&o.TargetAt, &attempted, &o.Origin, &o.Reason)
+		WHERE instrument=$1 AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback')) AND target_at <= $3
+		  AND ($5::timestamptz IS NULL OR attempted_at IS NULL OR attempted_at <= $5)
+		ORDER BY target_at DESC, attempted_at DESC NULLS LAST, origin, scope LIMIT 1`,
+		key.Instrument, key.Scope, at, includeOKX, asOf).Scan(&o.Scope, &o.TargetAt, &attempted, &o.Origin, &o.Reason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

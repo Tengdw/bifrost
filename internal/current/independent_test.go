@@ -33,7 +33,7 @@ func TestRefreshCommitsQuantityWhilePricesAreBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() { cancel(); pool.Close() }()
 	if err := migrations.Apply(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestIndependentSchedulerSharesSlotAndReusesWallets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() { cancel(); pool.Close() }()
 	if err := migrations.Apply(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestIndependentStartupRecoversInterruptedTasksWithAutomaticSyncDisabled(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() { cancel(); pool.Close() }()
 	if err := migrations.Apply(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
