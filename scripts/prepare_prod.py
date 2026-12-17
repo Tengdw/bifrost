@@ -4,6 +4,7 @@ import os
 import secrets
 import subprocess
 import sys
+import tempfile
 
 import deploy_prod as release
 from rehearse_snapshots import rehearse
@@ -20,10 +21,13 @@ def prepare():
     tag = f"bifrost:candidate-{revision[:12]}-{secrets.token_hex(3)}"
     _, manifest = release.migration_manifest(root)
     # Only the tracked build inputs enter the remote builder, never the host runtime directory.
-    archive = subprocess.check_output((*git, "archive", revision, "--", ".dockerignore", "Dockerfile",
-                                      "go.mod", "go.sum", "cmd", "internal", "db", "web"))
-    release.run(*docker, "build", "--label", f"{release.VERSION_LABEL}={revision}",
-                "--label", f"{release.MIGRATIONS_LABEL}={manifest}", "--tag", tag, "-", input=archive)
+    # SSH BuildKit may request the context twice when resolving a Dockerfile frontend.
+    with tempfile.TemporaryDirectory(prefix="bifrost-build-") as directory:
+        archive = subprocess.check_output((*git, "archive", revision, "--", ".dockerignore", "Dockerfile",
+                                          "go.mod", "go.sum", "cmd", "internal", "db", "web"))
+        subprocess.run(["tar", "-xf", "-", "-C", directory], input=archive, check=True)
+        release.run(*docker, "build", "--label", f"{release.VERSION_LABEL}={revision}",
+                    "--label", f"{release.MIGRATIONS_LABEL}={manifest}", "--tag", tag, directory)
     metadata = release.image_metadata(docker, tag)
     image_id = metadata[0]
     release.check_candidate_fields(tag, image_id, revision, manifest)

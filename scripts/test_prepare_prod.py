@@ -26,6 +26,7 @@ class PrepareTest(unittest.TestCase):
                     patch.object(prep.release, "output", side_effect=["", revision]), \
                     patch.object(prep.release, "migration_manifest", return_value=([], manifest)), \
                     patch.object(prep.subprocess, "check_output", return_value=b"archive") as archive, \
+                    patch.object(prep.subprocess, "run") as extract, \
                     patch.object(prep.release, "run") as run, \
                     patch.object(prep.release, "image_metadata", side_effect=[(image, labels), (after, labels)]), \
                     patch.object(prep, "rehearse") as rehearse:
@@ -40,5 +41,6 @@ class PrepareTest(unittest.TestCase):
                 self.assertIn(revision, archive.call_args.args[0])
                 run.assert_called_once()
                 self.assertEqual(run.call_args.args[3], "build")
-                self.assertEqual(run.call_args.kwargs["input"], b"archive")
+                extract.assert_called_once_with(["tar", "-xf", "-", "-C", run.call_args.args[-1]],
+                                                input=b"archive", check=True)
                 rehearse.assert_called_once_with(run.call_args.args[2], image)
