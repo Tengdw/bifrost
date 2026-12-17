@@ -258,6 +258,59 @@ func TestMigrationReconcilesSharedPricesFailuresAndOriginalHistory(t *testing.T)
 	}
 }
 
+func TestMigratedCalendarExplainsClosingCutoffAndCanRollBack(t *testing.T) {
+	ctx, pool := openMigrationDB(t)
+	beijing := time.FixedZone("CST", 8*60*60)
+	date := time.Date(2019, 10, 7, 0, 0, 0, 0, beijing)
+	open := date.Add(-30 * time.Minute)
+	beforeClose := date.Add(23*time.Hour + 30*time.Minute)
+	afterClose := date.Add(23*time.Hour + 50*time.Minute)
+	account, opening := addLegacyWallet(t, ctx, pool, "binance", "spot", open, open)
+	earlier := addLegacyWalletBatch(t, ctx, pool, account, "binance", "spot", beforeClose, beforeClose)
+	later := addLegacyWalletBatch(t, ctx, pool, account, "binance", "spot", afterClose, afterClose)
+	for _, point := range []struct {
+		id    string
+		at    time.Time
+		value int
+	}{{opening, open, 100}, {earlier, beforeClose, 110}, {later, afterClose, 120}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO bifrost.current_items
+			(batch_id,account_id,wallet,item_key,asset,asset_class,asset_kind,quantity,price_usd,usd_value,quote_info)
+			VALUES($1,$2,'spot','USD','USD','other','cash',$3::integer,1,$3,
+				jsonb_build_object('source','USD','path','USD','pricedAt',$4::timestamptz))`,
+			point.id, account, point.value, point.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := current.NewService(ctx, pool, nil)
+	calendar := func(date string, expected ...string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		svc.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/calendar/"+date+"?accountIds="+account, nil))
+		if w.Code != 200 {
+			t.Fatalf("calendar returned %d: %s", w.Code, w.Body)
+		}
+		for _, field := range expected {
+			if !strings.Contains(w.Body.String(), field) {
+				t.Fatalf("calendar missing %s: %s", field, w.Body)
+			}
+		}
+		return w.Body.String()
+	}
+	baseline := calendar("2019-10-07", `"openingUsd":"100"`, `"closingUsd":"120"`, `"pnlUsd":"20"`)
+	store := historymigration.New(pool)
+	if _, err := store.Migrate(ctx, afterClose, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	svc.IndependentSnapshots = true
+	calendar("2019-10-07", `"targetAt":"2019-10-07T23:45:00+08:00"`,
+		`"openingUsd":"100"`, `"closingUsd":"110"`, `"pnlUsd":"10"`, `"returnRate":"0.1"`)
+	calendar("2019-10-08", `"openingUsd":"110"`)
+	svc.IndependentSnapshots = false
+	if rolledBack := calendar("2019-10-07"); rolledBack != baseline {
+		t.Fatalf("calendar after rollback changed: %s", rolledBack)
+	}
+}
+
 func addLegacyWallet(t *testing.T, ctx context.Context, pool *pgxpool.Pool, provider, wallet string, requested, observed time.Time) (string, string) {
 	t.Helper()
 	var account string

@@ -70,7 +70,7 @@ func TestEarnRetryThenPreviousAccountSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err := db.QueryRow(ctx, "INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from) VALUES(gen_random_uuid(),'binance',gen_random_uuid()::text,'earn fixture',now()) RETURNING id::text").Scan(&id); err != nil {
+	if err := db.QueryRow(ctx, "INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from) VALUES(gen_random_uuid(),'binance',gen_random_uuid()::text,'earn fixture',$1) RETURNING id::text", time.Now()).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {

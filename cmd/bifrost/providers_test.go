@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -75,7 +76,11 @@ func TestRegisteredBrokerBindingAndRefresh(t *testing.T) {
 	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &account) != nil || account.Features.TradeReplay || account.Provider != "fixture_broker" {
 		t.Fatal("fixture broker binding failed", w.Code)
 	}
+	if ahead := account.EnabledFrom.Sub(time.Now()); ahead > 0 {
+		t.Fatalf("new account is not yet eligible on the collection clock: enabledFrom is %s ahead", ahead)
+	}
 	srv := registry.currentService(ctx, db, service)
+	srv.EnableIndependentSnapshots(nil)
 	tasks, err := srv.Refresh(ctx, []string{account.ID}, nil)
 	if err != nil || len(tasks) != 1 {
 		t.Fatal("broker refresh", tasks, err)
@@ -86,6 +91,15 @@ func TestRegisteredBrokerBindingAndRefresh(t *testing.T) {
 			total := batch.Overview().TotalUSD
 			if total == nil || !total.Equal(decimal.NewFromInt(1)) {
 				t.Fatal("registered provider missing from overview")
+			}
+			valuation := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(valuation, httptest.NewRequestWithContext(ctx, http.MethodGet,
+				"/api/v1/valuation?basis=latest&accountIds="+account.ID, nil))
+			var totals struct{ StrictTotalUSD, AvailableTotalUSD *string }
+			if err := json.Unmarshal(valuation.Body.Bytes(), &totals); valuation.Code != http.StatusOK || err != nil ||
+				totals.StrictTotalUSD == nil || *totals.StrictTotalUSD != "1" ||
+				totals.AvailableTotalUSD == nil || *totals.AvailableTotalUSD != "1" {
+				t.Fatalf("registered provider valuation: HTTP %d %s", valuation.Code, valuation.Body)
 			}
 			return
 		}

@@ -187,13 +187,15 @@ func (s *Service) BindProvider(ctx context.Context, provider, alias string, c Cr
 	if err != nil {
 		return out, err
 	}
+	// 采集用应用时钟标记观察，绑定沿用同一时钟以免首批被误判为早于启用。
+	enabledFrom := time.Now().UTC()
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// 组合唯一键让同机构同 UID 的绑定共用行锁与账号主键。
 		bound, err := s.scanAccount(tx.QueryRow(ctx, `
-			INSERT INTO bifrost.accounts AS a (id,provider,external_account_id,alias,last_verified_at)
-			VALUES ($1,$2,$3,$4,now())
+			INSERT INTO bifrost.accounts AS a (id,provider,external_account_id,alias,enabled_from,last_verified_at)
+			VALUES ($1,$2,$3,$4,$5,now())
 			ON CONFLICT (provider,external_account_id) DO UPDATE SET alias=excluded.alias,last_verified_at=now()
-			WHERE a.disabled_at IS NULL RETURNING `+fields, uuid(), provider, uid, alias))
+			WHERE a.disabled_at IS NULL RETURNING `+fields, uuid(), provider, uid, alias, enabledFrom))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrDisabled
 		}
