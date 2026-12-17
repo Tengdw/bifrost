@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ func TestHistoryArguments(t *testing.T) {
 		{"migrate", "-all", "-through="}, {"migrate", "-all", "-limit", "-1"},
 		{"verify", "-through", "bad-time"}, {"verify", "-all", "-limit", "1"},
 		{"legacy-read", "-all"}, {"migrate", "-limit", "fixture-secret"},
+		{"legacy-read", "-batch", "fixture", "-summary-only"},
 		{"verify", "-fixture-secret"},
 	} {
 		var output, diagnostics bytes.Buffer
@@ -35,7 +37,7 @@ func TestHistoryArguments(t *testing.T) {
 }
 
 func TestDatabaseConfig(t *testing.T) {
-	const dsn = "postgres://fixture:fixture-secret@localhost/fixture_db"
+	const dsn = "postgres://fixture:fixture-secret@localhost/fixture_db?lock_timeout=0"
 	path := filepath.Join(t.TempDir(), "fixture-secret-file")
 	if err := os.WriteFile(path, []byte(" "+dsn+"\n"), 0400); err != nil {
 		t.Fatal(err)
@@ -74,6 +76,13 @@ func TestDatabaseConfig(t *testing.T) {
 			if err != nil || cfg.ConnConfig.Database != "fixture_db" || (cfg.AfterConnect != nil) != test.guard {
 				t.Fatalf("unexpected database configuration: %v", err)
 			}
+			wantTimeout := "0"
+			if test.path != "" {
+				wantTimeout = "5s"
+			}
+			if got := cfg.ConnConfig.RuntimeParams["lock_timeout"]; got != wantTimeout {
+				t.Fatalf("lock_timeout = %q, want %q", got, wantTimeout)
+			}
 		})
 	}
 }
@@ -89,7 +98,7 @@ func TestHistoryCLIWithIsolatedPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal("invalid fixture DSN")
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	var dbName string
 	var hasWorkspace bool
 	if err := pool.QueryRow(ctx, "SELECT current_database(), to_regnamespace('bifrost') IS NOT NULL").Scan(&dbName, &hasWorkspace); err != nil {
@@ -111,11 +120,14 @@ func TestHistoryCLIWithIsolatedPostgres(t *testing.T) {
 		early  = "00000000-0000-0000-0000-000000000001"
 		future = "00000000-0000-0000-0000-000000000002"
 		live   = "00000000-0000-0000-0000-000000000003"
+		owner  = "00000000-0000-0000-0000-000000000004"
 	)
 	exec(`INSERT INTO bifrost.current_batches(id,requested_at,accounts,expected_scopes,target_at) VALUES
 		($1,'2025-01-01 UTC','[]','{}',NULL),
 		($2,'9999-01-01 UTC','[]','{}',NULL),
 		($3,'9999-01-02 UTC','[]','{}','9999-01-02 UTC')`, early, future, live)
+	exec(`INSERT INTO bifrost.accounts(id,provider,external_account_id,alias) VALUES($1,'binance','fixture','fixture')`, owner)
+	exec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state,reason) VALUES($1,$2,'spot','failed','fixture')`, future, owner)
 
 	invoke := func(wantCode int, wantDiagnostic string, args ...string) string {
 		t.Helper()
@@ -125,7 +137,7 @@ func TestHistoryCLIWithIsolatedPostgres(t *testing.T) {
 			t.Fatalf("%q: code=%d stdout=%q stderr=%q", args, code, &output, &diagnostics)
 		}
 		if wantCode == 1 && output.Len() != 0 {
-			t.Fatalf("operation ran before target validation: %q", &output)
+			t.Fatalf("unexpected stdout on failure: %q", &output)
 		}
 		return output.String()
 	}
@@ -148,6 +160,55 @@ func TestHistoryCLIWithIsolatedPostgres(t *testing.T) {
 	exec("INSERT INTO bifrost.workspace_config(singleton,mode) VALUES(true,'synthetic')")
 	invoke(1, errWorkspaceMode.Error()+"\n", "migrate", "-all")
 	exec("UPDATE bifrost.workspace_config SET mode='readonly' WHERE singleton")
+
+	checkSummary := func(output string, want historymigration.Summary, wantFindings map[string]int) {
+		t.Helper()
+		var summary historymigration.Summary
+		var fields map[string]json.RawMessage
+		var findings map[string]int
+		if strings.Count(output, "\n") != 1 || json.Unmarshal([]byte(output), &summary) != nil || summary != want ||
+			json.Unmarshal([]byte(output), &fields) != nil || len(fields) != 10 ||
+			json.Unmarshal(fields["findings"], &findings) != nil || findings == nil || !maps.Equal(findings, wantFindings) {
+			t.Fatalf("unexpected summary-only verification output: %s", output)
+		}
+	}
+	checkSummary(invoke(3, "", "verify", "-all", "-summary-only"), historymigration.Summary{Batches: 2, Pending: 2},
+		map[string]int{"batch_pending": 2})
+
+	lock := func(statement string, args ...any) func() {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	workspace, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Release()
+	if _, err := workspace.Exec(ctx, `SELECT pg_advisory_lock(1578283632)`); err != nil {
+		t.Fatal(err)
+	}
+	lockCtx, cancelLock := context.WithTimeout(ctx, 2*time.Second)
+	var output, diagnostics bytes.Buffer
+	code := run(lockCtx, []string{"migrate", "-all", "-summary-only"}, &output, &diagnostics)
+	cancelLock()
+	if code != 1 || output.Len() != 0 || diagnostics.String() != "migrate failed (workspace lock held, retry after it is released)\n" {
+		t.Fatalf("contended workspace: code=%d stdout=%q stderr=%q", code, &output, &diagnostics)
+	}
+	if _, err := workspace.Exec(ctx, `SELECT pg_advisory_unlock(1578283632)`); err != nil {
+		t.Fatal(err)
+	}
 
 	checkMigrated := func(output, batch string) {
 		t.Helper()
@@ -177,6 +238,7 @@ func TestHistoryCLIWithIsolatedPostgres(t *testing.T) {
 		}
 	}
 	checkVerified(invoke(0, "", "verify", "-through", cutoff), historymigration.Summary{Batches: 1}, "", "")
+	checkSummary(invoke(0, "", "verify", "-through", cutoff, "-summary-only"), historymigration.Summary{Batches: 1}, nil)
 	allPending := invoke(3, "", "verify", "-all")
 	checkVerified(allPending, historymigration.Summary{Batches: 2, Pending: 1}, future, "batch_pending")
 	if throughPending := invoke(3, "", "verify", "-through", "9999-02-01T00:00:00Z"); throughPending != allPending {
@@ -185,18 +247,27 @@ func TestHistoryCLIWithIsolatedPostgres(t *testing.T) {
 	if output := invoke(0, "", "migrate", "-through", cutoff); output != "{\"convertedBatches\":0}\n" {
 		t.Fatalf("cutoff included a future batch: %s", output)
 	}
-	checkMigrated(invoke(0, "", "migrate", "-all"), future)
+	unlockRow := lock(`SELECT id FROM bifrost.accounts WHERE id=$1 FOR UPDATE`, owner)
+	invoke(1, "migrate failed (sqlstate_55P03)\n", "migrate", "-all", "-summary-only")
+	unlockRow()
+	if output := invoke(0, "", "migrate", "-all", "-summary-only"); output != "{\"convertedBatches\":1}\n" {
+		t.Fatalf("unexpected summary-only migration output after lock release: %s", output)
+	}
 	if output := invoke(0, "", "migrate", "-all"); output != "{\"convertedBatches\":0}\n" {
 		t.Fatalf("repeated migration converted a batch: %s", output)
 	}
-	checkVerified(invoke(0, "", "verify", "-all"), historymigration.Summary{Batches: 2}, "", "")
+	checkVerified(invoke(0, "", "verify", "-all"), historymigration.Summary{Batches: 2, Attempts: 1}, "", "")
 	if legacyAfter := invoke(0, "", "legacy-read", "-batch", early); legacyAfter != legacyBefore {
 		t.Fatalf("legacy read changed: before=%s after=%s", legacyBefore, legacyAfter)
 	}
 	exec("UPDATE bifrost.historical_snapshot_batches SET target_at=target_at + interval '1 second' WHERE batch_id=$1", future)
 	withDifference := invoke(3, "", "verify", "-all")
-	checkVerified(withDifference, historymigration.Summary{Batches: 2, Differences: 1}, future, "batch_scope_mismatch")
+	difference := historymigration.Summary{Batches: 2, Attempts: 1, Differences: 1}
+	checkVerified(withDifference, difference, future, "batch_scope_mismatch")
+	checkSummary(invoke(3, "", "verify", "-all", "-summary-only"), difference, map[string]int{"batch_scope_mismatch": 1})
 	if throughDifference := invoke(3, "", "verify", "-through", "9999-02-01T00:00:00Z"); throughDifference != withDifference {
 		t.Fatalf("verify reports differ: all=%s through=%s", withDifference, throughDifference)
 	}
+	exec(`UPDATE bifrost.current_batches SET expected_scopes='["private fixture"]' WHERE id=$1`, future)
+	invoke(1, "verify failed (unclassified)\n", "verify", "-all", "-summary-only")
 }

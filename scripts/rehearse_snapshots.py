@@ -36,8 +36,8 @@ def legacy_schema(token):
     INSERT INTO current_batches(id,requested_at,accounts,expected_scopes)
       SELECT gen_random_uuid(),at_time,jsonb_build_array(id),
              jsonb_build_object(id::text,jsonb_build_object('provider','binance','scopes',jsonb_build_array('spot')))
-      FROM accounts CROSS JOIN generate_series('2025-02-01 15:45Z'::timestamptz,
-         '2025-02-03 15:45Z'::timestamptz,interval '2 days') at_time;
+      FROM accounts CROSS JOIN generate_series('2025-02-02 15:30Z'::timestamptz,
+         '2025-02-03 15:30Z'::timestamptz,interval '1 day') at_time;
     INSERT INTO current_runs(batch_id,account_id,wallet,state,observed_at,payload,quantity_complete)
       SELECT b.id,a.id,'spot','succeeded',requested_at+interval '1 second',
         jsonb_build_object('ObservedAt',requested_at+interval '1 second','Complete',true),true
@@ -109,8 +109,8 @@ def rehearse(context, image):
 
         def history(*args, code=0):
             out = call("run", "--rm", *opts, "--entrypoint", "/app/bifrost-history",
-                       image, *args, "-all", code=code)
-            return json.loads(out.splitlines()[-1])
+                       image, *args, "-all", "-summary-only", code=code)
+            return json.loads(out)
 
         check(history("verify", code=3)["pending"] == 2, "missing pending batches")
         check(history("migrate", "-limit", "1")["convertedBatches"] == 1, "first batch")
@@ -128,6 +128,7 @@ def rehearse(context, image):
               ["1|2", "2|180000", "2|360000", "182000"], "unexpected balances")
         print("Synthetic upgrade and reconciliation", summary,
               "elapsedSeconds", round(time.monotonic()-start, 2), "databaseDeltaBytes", int(sql(size))-before)
+        account = sql("SELECT id FROM bifrost.accounts;")
         for mode in ("independent", "legacy", "independent"):
             started = time.monotonic()
             app = call("run", "-d", *opts, "--network-alias", "candidate",
@@ -145,6 +146,16 @@ def rehearse(context, image):
                 """)
                 check(json.loads(response)["independentSnapshots"] == (mode == "independent"), "wrong read mode")
                 print(mode, "readySeconds", round(time.monotonic()-started, 2))
+                for day, expected in (("02", "182000"), ("03", "180000")):
+                    body = call("exec", db, "wget", "-qO-", "--header=Host: fixture.test",
+                                f"--header=Cookie: __Host-bifrost_session={cookie}",
+                                f"http://candidate:8080/api/v1/calendar/2025-02-{day}?accountIds={account}")
+                    check(json.loads(body)["closingUsd"] == expected, f"calendar mismatch for {day}")
+                if mode == "legacy":
+                    call("exec", db, "sh", "-ec", f"""
+                        wget -SO /dev/null --header='Host: fixture.test' --header='Cookie: __Host-bifrost_session={cookie}' \
+                          'http://candidate:8080/api/v1/valuation?basis=latest' 2>&1 | grep -q 'HTTP/1.1 404'
+                    """)
             finally:
                 call("rm", "-fv", app)
         sql("UPDATE bifrost.current_items SET usd_value=1;")

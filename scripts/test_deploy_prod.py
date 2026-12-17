@@ -100,19 +100,18 @@ class DeployReadModeTest(unittest.TestCase):
 
             def history(command, **kwargs):
                 expected_command = (*deploy.COMPOSE, *deploy.COMPOSE_RUN, "--entrypoint", "/app/bifrost-history", "app")
-                self.assertEqual(command[:-2], expected_command)
+                self.assertEqual(command[:-3], expected_command)
                 self.assertNotIn("--pull", command)
-                self.assertEqual(command[-1], "-all")
+                self.assertEqual(command[-2:], ("-all", "-summary-only"))
                 self.assertEqual(kwargs["env"]["BIFROST_IMAGE"], RELEASE_ID)
                 self.assertNotIn("BIFROST_HISTORY_DATABASE_URL", kwargs["env"])
                 self.assertEqual(kwargs["stderr"], deploy.subprocess.DEVNULL)
-                step = "rerun" if command[-2] == "migrate" and "migrate" in events else command[-2]
+                step = "rerun" if command[-3] == "migrate" and "migrate" in events else command[-3]
                 events.append(step)
                 data = {
-                    "migrate": records({"batchId": "private-batch-id", "targetAt": "2026-12-17T01:00:00Z"}, {"convertedBatches": 1}),
+                    "migrate": records({"convertedBatches": 1}),
                     "rerun": records({"convertedBatches": 0}),
-                    "verify": records({"code": "quote_basis_unknown", "accountId": "private-account-id", "originalUsd": "private-amount"},
-                                      dict(SUMMARY, batches=1, unknownQuotes=1)),
+                    "verify": records(dict(SUMMARY, batches=1, unknownQuotes=1, findings={"quote_basis_unknown": 1})),
                 }[step]
                 status = 0
                 if history_fault and step == history_fault[0]:
@@ -254,20 +253,22 @@ class DeployReadModeTest(unittest.TestCase):
         self.assertEqual(events, ["ledger", "stop", "backup", "restore", "origin"])
         self.assertEqual(report, [])
 
+    def test_report_create_failure_before_stop(self):
+        with patch.object(deploy, "open_history_report", side_effect=ValueError("cannot create report")):
+            events, _, _ = self.exercise(error="cannot create report")
+        self.assertEqual(events, ["ledger"])
+
     def test_report_directory_requires_mode_0700(self):
         events, report, _ = self.exercise(report_mode=0o755, pending=False, error="mode 0700")
         self.assertEqual(events, ["ledger"])
         self.assertEqual(report, [])
 
     def test_history_failure_does_not_start_either_image(self):
-        differences = records({"code": "observed_amount_mismatch", "originalUsd": "private-amount"},
-                              dict(SUMMARY, batches=1, differences=1))
-        pending = records({"code": "batch_pending", "batchId": "private-batch-id"},
-                          dict(SUMMARY, batches=1, pending=1))
+        differences = records(dict(SUMMARY, batches=1, differences=1, findings={"observed_amount_mismatch": 1}))
+        pending = records(dict(SUMMARY, batches=1, pending=1, findings={"batch_pending": 1}))
         for step, status, data, error in (
             ("migrate", 1, b"private-dsn\n", "valid summary"),
-            ("rerun", 0, records({"batchId": "private-batch-id", "targetAt": "2026-12-17T01:00:00Z"},
-                                 {"convertedBatches": 1}), "converted additional"),
+            ("rerun", 0, records({"convertedBatches": 1}), "converted additional"),
             ("verify", 0, b'{"pending": 0, "differences": 0}\n', "valid summary"),
             ("verify", 0, differences, "pending batches or differences"),
             ("verify", 0, pending, "pending batches or differences"),
@@ -289,6 +290,8 @@ class DeployReadModeTest(unittest.TestCase):
             ("migrate", records({"convertedBatches": 0.0})),
             ("migrate", records({"batchId": "batch", "targetAt": "time"}, {"convertedBatches": 0})),
             ("verify", records({"code": "quote_conflict"}, SUMMARY)),
+            ("verify", records(dict(SUMMARY, findings={"quote_conflict": 1}))),
+            ("verify", records(dict(SUMMARY, findings={"private-amount": 1}))),
             ("verify", records(dict(SUMMARY, unexpected=0))),
             ("verify", records(SUMMARY) + b"\n"),
         ):

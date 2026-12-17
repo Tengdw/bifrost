@@ -27,7 +27,8 @@ func main() {
 
 func run(ctx context.Context, args []string, output, diagnostics io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(diagnostics, "usage: bifrost-history migrate (-all | -through RFC3339) [-limit N] | verify (-all | -through RFC3339) | legacy-read -batch UUID")
+		fmt.Fprintln(diagnostics, "usage: bifrost-history migrate (-all | -through RFC3339) [-limit N] [-summary-only] | "+
+			"verify (-all | -through RFC3339) [-summary-only] | legacy-read -batch UUID")
 		return 2
 	}
 	command := args[0]
@@ -35,12 +36,13 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 	// flag.Parse 的诊断可能回显误传到命令行的连接配置。
 	flags.SetOutput(io.Discard)
 	var cutoff, batchID string
-	var all bool
+	var all, summaryOnly bool
 	var limit int
 	switch command {
 	case "migrate", "verify":
 		flags.StringVar(&cutoff, "through", "", "inclusive legacy requested_at cutoff (RFC3339)")
 		flags.BoolVar(&all, "all", false, "include all legacy batches regardless of requested_at")
+		flags.BoolVar(&summaryOnly, "summary-only", false, "emit only the final JSON summary")
 		if command == "migrate" {
 			flags.IntVar(&limit, "limit", 0, "maximum number of new batches to commit per run (0 for all)")
 		}
@@ -101,6 +103,9 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 		emit := func(ref historymigration.BatchRef) error {
 			return encode.Encode(ref)
 		}
+		if summaryOnly {
+			emit = nil
+		}
 		if all {
 			count, err = store.MigrateAll(ctx, limit, emit)
 		} else {
@@ -114,13 +119,28 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 		emit := func(finding historymigration.Finding) error {
 			return encode.Encode(finding)
 		}
+		var findings map[string]int
+		if summaryOnly {
+			findings = make(map[string]int)
+			emit = func(finding historymigration.Finding) error {
+				findings[finding.Code]++
+				return nil
+			}
+		}
 		if all {
 			summary, err = store.VerifyAllWithFindings(ctx, emit)
 		} else {
 			summary, err = store.Verify(ctx, through, emit)
 		}
 		if err == nil {
-			err = encode.Encode(summary)
+			if summaryOnly {
+				err = encode.Encode(struct {
+					historymigration.Summary
+					Findings map[string]int `json:"findings"`
+				}{summary, findings})
+			} else {
+				err = encode.Encode(summary)
+			}
 			if err == nil && (summary.Differences != 0 || summary.Pending != 0) {
 				return 3
 			}
@@ -141,12 +161,11 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 		}
 	}
 	if err != nil {
-		var batchErr *historymigration.BatchError
-		if errors.As(err, &batchErr) && batchErr.ID != "" {
-			fmt.Fprintf(diagnostics, "%s failed for batch %s (%s)\n", command, batchErr.ID, applog.FailureReason(err))
-		} else {
-			fmt.Fprintf(diagnostics, "%s failed (%s)\n", command, applog.FailureReason(err))
+		reason := applog.FailureReason(err)
+		if errors.Is(err, historymigration.ErrWorkspaceLocked) {
+			reason = historymigration.ErrWorkspaceLocked.Error()
 		}
+		fmt.Fprintf(diagnostics, "%s failed (%s)\n", command, reason)
 		return 1
 	}
 	return 0

@@ -13,6 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// ErrWorkspaceLocked indicates that another process holds the workspace lock.
+var ErrWorkspaceLocked = errors.New("workspace lock held, retry after it is released")
+
 type BatchError struct {
 	BatchRef
 	Operation string
@@ -51,8 +54,12 @@ func (s *Store) migrate(ctx context.Context, through *time.Time, limit int, afte
 		var ref BatchRef
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			// 串行选择批次，钱包自身仍用数量存储的锁与正常写入协调。
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1578283632)`); err != nil {
+			var acquired bool
+			if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(1578283632)`).Scan(&acquired); err != nil {
 				return err
+			}
+			if !acquired {
+				return ErrWorkspaceLocked
 			}
 			next, err := nextBatch(ctx, tx, through, cursor, true)
 			if err != nil {

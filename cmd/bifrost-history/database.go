@@ -44,6 +44,10 @@ func databaseConfig(getenv func(string) string) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, errors.New("invalid history database configuration")
 	}
+	if path != "" {
+		// 每条文件配置的连接都限制等锁时间，包括钱包锁和账户行锁。
+		config.ConnConfig.RuntimeParams["lock_timeout"] = "5s"
+	}
 	if expected != "" {
 		// 每条连接都校验目标，连接池重连时也遵循同一保护。
 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -257,37 +258,21 @@ def unique_json_object(pairs):
 
 def history_summary(raw, action):
     required = {"convertedBatches"} if action == "migrate" else VERIFY_COUNTERS
-    summary = None
-    migrated = 0
-    findings = Counter()
-    for line in raw:
-        record = json.loads(line, object_pairs_hook=unique_json_object)
-        if summary is not None or not isinstance(record, dict):
-            raise ValueError("Expected the history summary on the final line")
-        if record.keys() == required:
-            if any(type(value) is not int or value < 0 for value in record.values()):
-                raise ValueError("Expected nonnegative integer history counters")
-            summary = record
-        elif action == "migrate" and record.keys() == {"batchId", "targetAt"}:
-            if not all(isinstance(value, str) and value for value in record.values()):
-                raise ValueError("Invalid migrated batch record")
-            migrated += 1
-        elif action == "verify" and isinstance(record.get("code"), str) and record["code"] in FINDING_COUNTER:
-            findings[record["code"]] += 1
-        else:
-            raise ValueError("Unrecognized history report record")
-    if summary is None:
-        raise ValueError("Missing history summary")
-    if action == "migrate":
-        if summary["convertedBatches"] != migrated:
-            raise ValueError("Migrated batch records do not match the summary")
-    else:
+    record = json.loads(raw.readline(), object_pairs_hook=unique_json_object)
+    if raw.read(1) or not isinstance(record, dict):
+        raise ValueError("Expected only one history summary")
+    findings = record.pop("findings", None) if action == "verify" else {}
+    if record.keys() != required or not isinstance(findings, dict) or not findings.keys() <= FINDING_COUNTER.keys():
+        raise ValueError("Unexpected history summary fields")
+    if any(type(value) is not int or value < 0 for value in (*record.values(), *findings.values())):
+        raise ValueError("Expected nonnegative integer history counters")
+    if action == "verify":
         counts = Counter()
         for code, count in findings.items():
             counts[FINDING_COUNTER[code]] += count
-        if any(summary[key] != counts[key] for key in set(FINDING_COUNTER.values())):
+        if any(record[key] != counts[key] for key in set(FINDING_COUNTER.values())):
             raise ValueError("History findings do not match the summary")
-    return summary, dict(findings)
+    return record, findings
 
 
 def history_report_path(attempt):
@@ -312,7 +297,7 @@ def run_history_gate(report, release_env):
         try:
             with tempfile.TemporaryFile() as raw:
                 process = subprocess.run((*COMPOSE, *COMPOSE_RUN, "--entrypoint", "/app/bifrost-history",
-                                          "app", action, "-all"), env=release_env, stdout=raw,
+                                          "app", action, "-all", "-summary-only"), env=release_env, stdout=raw,
                                          stderr=subprocess.DEVNULL, check=False)
                 result["exitCode"] = process.returncode
                 raw.seek(0)
@@ -384,7 +369,7 @@ def deploy(directory, release, release_id, version, manifest, expected):
     os.environ.pop("BIFROST_SNAPSHOT_READ_MODE", None)
     if not shutil.which("curl"):
         raise ValueError("The deployment host needs curl to check public HTTPS")
-    with Path(".deploy.lock").open("a") as lock:
+    with Path(".deploy.lock").open("a") as lock, ExitStack() as resources:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         config = json.loads(output(*COMPOSE, "config", "--format", "json"))
         app = config["services"]["app"]
@@ -443,6 +428,7 @@ def deploy(directory, release, release_id, version, manifest, expected):
         print(f"Previous production image: {previous}", flush=True)
         attempt = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(6)
         report_path = history_report_path(attempt) if mode == "independent" else None
+        report = resources.enter_context(open_history_report(report_path)) if report_path else None
         migration_started = False
         history_started = False
         configured = False
@@ -456,11 +442,10 @@ def deploy(directory, release, release_id, version, manifest, expected):
                     "-migrate", env=release_env)
                 if migration_ledger(client) != expected:
                     raise ValueError("The migration ledger does not match the new release")
-            if report_path is not None:
-                with open_history_report(report_path) as report:
-                    # A failing or interrupted migrator may already have committed some history.
-                    history_started = True
-                    run_history_gate(report, release_env)
+            if report is not None:
+                # A failing or interrupted migrator may already have committed some history.
+                history_started = True
+                run_history_gate(report, release_env)
             if image_id(release) != release_id:
                 raise ValueError("Candidate image tag changed during deployment")
             save_env(new_env)
