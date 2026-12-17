@@ -1127,11 +1127,11 @@ components:
         state:
           type: string
           enum: [observed, carried, unverified_distribution, backfilled, unknown, not_required]
-          description: unverified_distribution 表示可划转余额的跨钱包归属待核实，适用于币安单资产模式的分币种保证金权益与 OKX 分币种交易净权益，也包括可能划入此前为空且本轮未确认的钱包。无同币种划转风险时采用各钱包最近完整实采。币安多资产模式的汇总美元权益与资金钱包直接美股独立采用各自钱包最近完整实采。仍有效的休市收盘价显示 observed，历史回补的收盘价显示 backfilled，均不触发价格过期告警。较早目标轮的收盘观察仍保留原时间且不计为本轮严格实采。
+          description: unverified_distribution 表示可划转余额的跨钱包归属待核实，适用于币安单资产模式的分币种保证金权益与 OKX 分币种交易净权益，也包括可能划入此前为空且本轮未确认的钱包。无同币种划转风险时采用各钱包最近完整实采。币安多资产模式的汇总美元权益与资金钱包直接美股独立采用各自钱包最近完整实采。有效的休市或无成交回退报价无过期告警。新轮的行情失败时，仍可用的历史回退价格显示 carried 并附失败原因。较早目标轮的观察保留原时间，不计为本轮严格实采。历史回补价格显示 backfilled。
         sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
         targetAt: {type: [string, 'null'], format: date-time}
         observationId: {type: string, format: uuid}
-        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。长桥成功返回空日 K 时使用 no_eligible_equity_quote。}
+        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。权限拒绝使用 price_source_permission_denied，时段证据不可核实使用 equity_session_unverified，确认时段无成交且无合格回退报价时使用 equity_session_no_trades。长桥成功返回空日 K 时使用 no_eligible_equity_quote。}
         failureReason:
           type: string
           description: 最近钱包采集失败的首个分类。
@@ -1153,6 +1153,10 @@ components:
           type: string
           enum: [regular, pre_market, post_market, overnight]
           description: 美股行情所属时段。旧记录和无时段证据的来源省略此字段。
+        equityFallback:
+          type: string
+          enum: [market_closed, session_no_trades]
+          description: 美股使用此前已核验行情的依据。原成交或收盘时间仍由 marketAt 表示。字段随沿用的原报价保留，当前轮失败另见 reason。
         verifiedClose: {type: boolean}
         quoteCurrency: {type: string}
         referencePrice: {$ref: '#/components/schemas/Decimal'}
@@ -1806,6 +1810,10 @@ components:
               type: string
               enum: [regular, pre_market, post_market, overnight]
               description: 美股行情所属时段。旧记录和无时段证据的来源省略此字段。
+            equityFallback:
+              type: string
+              enum: [market_closed, session_no_trades]
+              description: 美股使用此前已核验行情的依据。pricedAt 仍为原成交或收盘时间。
             verifiedClose: {type: boolean}
             bidPrice: {"$ref": "#/components/schemas/NullableDecimal"}
             askPrice: {"$ref": "#/components/schemas/NullableDecimal"}

@@ -193,10 +193,11 @@ func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, p
 }
 
 func (h Holding) estimated(target time.Time) bool {
-	// 适用的休市收盘价不触发过期告警。旧目标轮的观察仍不计为本轮实采。
-	priorClose := h.PriceSource.VerifiedClose && h.PriceSource.TargetAt != nil && !h.PriceSource.TargetAt.Equal(target)
+	// 适用的美股回退价无过期告警。旧目标轮的观察仍不计为本轮实采。
+	priorReference := (h.PriceSource.VerifiedClose || h.PriceSource.EquityFallback != "") &&
+		h.PriceSource.TargetAt != nil && !h.PriceSource.TargetAt.Equal(target)
 	return h.QuantitySource.State == Carried || h.QuantitySource.State == Unverified ||
-		h.PriceSource.State == Carried || h.PriceSource.State == Backfilled || priorClose
+		h.PriceSource.State == Carried || h.PriceSource.State == Backfilled || priorReference
 }
 
 func priceSource(selected priceSelection, target time.Time) Source {
@@ -216,6 +217,7 @@ func priceSource(selected priceSelection, target time.Time) Source {
 	}
 	s.SourceAt, s.TargetAt, s.ReceivedAt = timePointer(q.PricedAt), &o.TargetAt, timePointer(q.ReceivedAt)
 	s.TradingDay, s.VerifiedClose, s.SourceSession = q.TradingDay, q.VerifiedClose, q.SourceSession
+	s.EquityFallback = q.EquityFallback
 	if q.Basis != nil {
 		s.MarketAt = timePointer(q.Basis.PricedAt)
 		s.QuoteCurrency, s.ReferencePrice = q.Basis.Currency, &q.Basis.Price
@@ -226,7 +228,8 @@ func priceSource(selected priceSelection, target time.Time) Source {
 		}
 	}
 	switch {
-	case !o.TargetAt.Equal(target) && !q.VerifiedClose:
+	case !o.TargetAt.Equal(target) && ((!q.VerifiedClose && q.EquityFallback == "") ||
+		(q.EquityFallback != "" && s.Reason != "price_never_observed")):
 		s.State = Carried
 		if s.Reason == "price_never_observed" {
 			s.Reason = "price_not_observed_at_target"
