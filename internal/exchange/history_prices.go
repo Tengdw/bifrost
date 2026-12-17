@@ -89,8 +89,9 @@ func (p *HistoricalPrices) closingSpot(ctx context.Context, r priceobservations.
 	firstFX, err := p.binanceFX(ctx, currency, at)
 	marketErr = errors.Join(marketErr, err)
 	var usdtUSD, usdcUSD *collection.Quote
+	var usdtFXErr error
 	if currency == "USDT" {
-		usdtUSD = firstFX
+		usdtUSD, usdtFXErr = firstFX, err
 		if r.Asset != "USDT" {
 			read(r.Asset, "USDT", usdt)
 		}
@@ -121,6 +122,7 @@ func (p *HistoricalPrices) closingSpot(ctx context.Context, r priceobservations.
 		}
 	} else {
 		usdtUSD, err = p.binanceFX(ctx, "USDT", at)
+		usdtFXErr = err
 		read(r.Asset, "USDT", usdt)
 		if len(usdt) == 0 {
 			read("USDT", "USDC", usdc)
@@ -136,7 +138,7 @@ func (p *HistoricalPrices) closingSpot(ctx context.Context, r priceobservations.
 	fallback := shared
 	fallback.Scope, fallback.Reason = priceobservations.OKXFallback, priceobservations.MissingFX
 	if usdtUSD == nil {
-		return []priceobservations.Observation{shared, fallback}, marketErr
+		return []priceobservations.Observation{shared, fallback}, closingErrors(marketErr, usdtFXErr)
 	}
 	q, err := okx.HistoricalUSDTClose(ctx, p.client, r.Asset, at)
 	fallback.Reason = priceobservations.MissingQuote
@@ -146,7 +148,14 @@ func (p *HistoricalPrices) closingSpot(ctx context.Context, r priceobservations.
 			fallback.Quote, fallback.Reason = &converted, ""
 		}
 	}
-	return []priceobservations.Observation{shared, fallback}, errors.Join(marketErr, err)
+	return []priceobservations.Observation{shared, fallback}, closingErrors(marketErr, err)
+}
+
+func closingErrors(shared, fallback error) error {
+	if shared == nil && fallback == nil {
+		return nil
+	}
+	return &priceobservations.ClosingErrors{Shared: shared, OKXFallback: fallback}
 }
 
 func (p *HistoricalPrices) binanceFX(ctx context.Context, currency string, at time.Time) (*collection.Quote, error) {

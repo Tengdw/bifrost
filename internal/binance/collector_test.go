@@ -27,7 +27,7 @@ func TestFundingStockIsCountedOnceAndMismatchRemainsIncomplete(t *testing.T) {
 		"/sapi/v1/asset/get-funding-asset":        `[{"asset":"USD","free":"800","locked":"0","freeze":"0","withdrawing":"0"},{"asset":"EQ_MU","free":"2","locked":"0","freeze":"0","withdrawing":"0"}]`,
 		"/sapi/v1/asset/wallet/balance":           `[{"walletName":"Funding","assetBalances":[{"asset":"EQ_MU","free":"2","locked":"0","freeze":"0","withdrawing":"0"}]}]`,
 		"/sapi/v1/equity/market/exchangeInfo":     `{"symbols":[{"symbol":"MU"}]}`}
-	at := time.Unix(1000, 0)
+	at := time.Date(2026, 3, 6, 15, 0, 0, 0, time.UTC)
 	book := FreezePrices(map[string]Quote{"us_equity:MU": {Price: d("100"), Source: "synthetic", PricedAt: at, MarketOpen: true}}, nil, nil)
 	c := Collector{Client: f, Prices: book, Now: func() time.Time { return at }}
 	r, e := c.Collect(context.Background(), "funding")
@@ -248,7 +248,7 @@ func TestFundingMarketDataUsesBatchTime(t *testing.T) {
 }
 
 func TestFundingHynixFormerTicker(t *testing.T) {
-	at := time.Unix(1000, 0)
+	at := time.Date(2026, 3, 6, 15, 0, 0, 0, time.UTC)
 	for _, ticker := range []string{"SKHY", "SKHYV"} {
 		t.Run(ticker, func(t *testing.T) {
 			c := Collector{Client: fixture{

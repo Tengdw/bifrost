@@ -18,6 +18,7 @@ import (
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 )
 
@@ -300,9 +301,31 @@ func (f closingPriceFixture) ClosingPrices(ctx context.Context, request priceobs
 func TestClosingBackfillKeepsSharedGapAfterOKXOnlyRecovery(t *testing.T) {
 	svc, pool := independentHistoryFixture(t)
 	day := time.Date(1999, 7, 7, 0, 0, 0, 0, beijing)
-	at := day.Add(time.Hour)
 	target := closingTarget(day)
-	instrument := "crypto:" + uuid()
+	seedClosingCoverage(t, pool, day)
+	svc.EnableClosingPriceBackfill(closingPriceFixture(func(ctx context.Context, r priceobservations.Request) ([]priceobservations.Observation, error) {
+		q := collection.Quote{Price: decimal.NewFromInt(5), Source: "synthetic", PricedAt: target, ReceivedAt: target}
+		book := collection.FreezeStablePrices(nil, nil, &q, nil).WithOKXUSDT(map[string]collection.Quote{r.Asset: q})
+		r.AsOf = r.TargetAt
+		results, err := priceobservations.ResolveLive(ctx, book, nil, r)
+		for i := range results {
+			results[i].Origin = priceobservations.Backfill
+		}
+		return results, err
+	}))
+	if err := svc.CheckClosingPrices(t.Context(), day.AddDate(0, 0, 1), false); err != nil {
+		t.Fatal(err)
+	}
+	status := svc.ClosingPriceBackfillStatus()
+	if status.State != "pending" || status.Pending != 1 || status.Filled != 1 || status.NextRetryAt == nil {
+		t.Fatalf("closing coverage: %+v", status)
+	}
+}
+
+func seedClosingCoverage(t *testing.T, pool *pgxpool.Pool, day time.Time) string {
+	t.Helper()
+	at := day.Add(time.Hour)
+	instrument := "crypto:" + strings.ToUpper(strings.ReplaceAll(uuid(), "-", ""))
 	t.Cleanup(func() {
 		for _, table := range []string{"price_observations", "price_observation_failures"} {
 			if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost."+table+" WHERE instrument=$1", instrument); err != nil {
@@ -343,21 +366,83 @@ func TestClosingBackfillKeepsSharedGapAfterOKXOnlyRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	svc.EnableClosingPriceBackfill(closingPriceFixture(func(ctx context.Context, r priceobservations.Request) ([]priceobservations.Observation, error) {
-		q := collection.Quote{Price: decimal.NewFromInt(5), Source: "synthetic", PricedAt: target, ReceivedAt: target}
-		book := collection.FreezeStablePrices(nil, nil, &q, nil).WithOKXUSDT(map[string]collection.Quote{r.Asset: q})
-		r.AsOf = r.TargetAt
-		results, err := priceobservations.ResolveLive(ctx, book, nil, r)
-		for i := range results {
-			results[i].Origin = priceobservations.Backfill
-		}
-		return results, err
-	}))
-	if err := svc.CheckClosingPrices(t.Context(), day.AddDate(0, 0, 1), false); err != nil {
+	return instrument
+}
+
+func TestClosingBackfillKeepsOKXCooldownAndRecoveryScoped(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	day := time.Date(1999, 7, 8, 0, 0, 0, 0, beijing)
+	target := closingTarget(day)
+	instrument := seedClosingCoverage(t, pool, day)
+	asset := strings.TrimPrefix(instrument, "crypto:")
+	store := priceobservations.NewStore(pool)
+	fallbackKey := priceobservations.Key{Instrument: instrument, Scope: priceobservations.OKXFallback}
+	if _, err := store.Write(t.Context(), priceobservations.Observation{Key: fallbackKey, TargetAt: target,
+		AttemptedAt: target, Origin: priceobservations.Live, Reason: priceobservations.MissingQuote}); err != nil {
 		t.Fatal(err)
 	}
-	status := svc.ClosingPriceBackfillStatus()
-	if status.State != "pending" || status.Pending != 1 || status.Filled != 1 || status.NextRetryAt == nil {
-		t.Fatalf("closing coverage: %+v", status)
+	var okxCalls int
+	var sharedAvailable bool
+	source := exchange.NewHistoricalPrices(&http.Client{Transport: backfillTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "openapi.okx.com" {
+			okxCalls++
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"1800"}},
+				Body: io.NopCloser(strings.NewReader("synthetic rate limit"))}, nil
+		}
+		body := "[]"
+		symbol := r.URL.Query().Get("symbol")
+		if symbol == "USDTUSD" || (sharedAvailable && symbol == asset+"USDT") {
+			body = fmt.Sprintf("[[%d,\"1\",\"1\",\"1\",\"10\",\"1\",%d,\"1\",1,\"1\",\"1\",\"0\"]]",
+				target.Add(-15*time.Minute).UnixMilli(), target.UnixMilli()-1)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}, nil)
+	svc.EnableClosingPriceBackfill(source)
+	now := day.AddDate(0, 0, 1)
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
 	}
+	sharedKey := priceobservations.Key{Instrument: instrument, Scope: priceobservations.Shared}
+	sharedRetry, err := store.BackfillRetryAt(t.Context(), sharedKey, target)
+	if err != nil || time.Until(sharedRetry) < 4*time.Minute || time.Until(sharedRetry) > 6*time.Minute {
+		t.Errorf("shared retry = %v, %v; want ordinary five-minute retry", sharedRetry, err)
+	}
+	fallbackRetry, err := store.BackfillRetryAt(t.Context(), fallbackKey, target)
+	if err != nil || time.Until(fallbackRetry) < 25*time.Minute || okxCalls != 1 {
+		t.Errorf("OKX retry = %v, calls = %d, err = %v", fallbackRetry, okxCalls, err)
+	}
+	for key, want := range map[priceobservations.Key]priceobservations.Reason{
+		sharedKey: priceobservations.MissingQuote, fallbackKey: priceobservations.SourceFailed,
+	} {
+		failure, err := store.LatestFailure(t.Context(), key, target)
+		if err != nil || failure == nil || failure.Reason != want {
+			t.Errorf("%s failure = %+v, %v; want %s", key.Scope, failure, err, want)
+		}
+	}
+	// Advance the stored shared deadline to simulate its expiry while OKX stays in cooldown.
+	if _, err := pool.Exec(t.Context(), `UPDATE bifrost.price_observation_failures SET next_backfill_at=now()-interval '1 second'
+		WHERE instrument=$1 AND scope='shared' AND target_at=$2 AND origin='backfill'`, instrument, target); err != nil {
+		t.Fatal(err)
+	}
+	sharedAvailable = true
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	if okxCalls != 1 {
+		t.Errorf("shared recovery retried OKX during cooldown: %d calls", okxCalls)
+	}
+	response := historyRequest(t, svc, "/api/v1/sync/diagnostics")
+	var diagnostics collectionDiagnosis
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &diagnostics) != nil {
+		t.Fatalf("closing diagnostics HTTP %d", response.Code)
+	}
+	for _, row := range diagnostics.ClosingFailures {
+		if row.Instrument == instrument && row.Scope == "okx_usdt_fallback" && row.Origin == "live" {
+			if row.Recovered == nil || row.Reason != string(priceobservations.MissingQuote) {
+				t.Errorf("original OKX failure not recovered by shared close: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("original OKX failure missing")
 }

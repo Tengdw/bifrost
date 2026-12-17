@@ -418,7 +418,13 @@ func TestRoundDeadlinePreservesSharedMissAndOKXFallbackTimeout(t *testing.T) {
 			{Wallet: "spot", Asset: asset, Key: asset, Class: "other", Quantity: decimal.NewFromInt(1)},
 		}}, nil
 	})
+	if _, err := pool.Exec(ctx, "UPDATE bifrost.accounts SET provider='okx' WHERE id=$1", account); err != nil {
+		t.Fatal(err)
+	}
 	singleSpotAccount(svc, account)
+	svc.LookupAccount = func(context.Context, string) (AccountMetadata, error) {
+		return AccountMetadata{Provider: "okx", Scopes: []string{"spot"}}, nil
+	}
 	svc.EnableIndependentSnapshots(nil)
 	timeouts := holdingrequest.DefaultTimeouts()
 	timeouts.Round = 350 * time.Millisecond
@@ -443,7 +449,10 @@ func TestRoundDeadlinePreservesSharedMissAndOKXFallbackTimeout(t *testing.T) {
 		if shared == nil {
 			return false
 		}
-		if *shared != "no_eligible_market_quote" || fallback == nil || *fallback != "price_source_timeout" {
+		if fallback == nil {
+			return false
+		}
+		if *shared != "no_eligible_market_quote" || *fallback != "price_source_timeout" {
 			t.Fatalf("shared reason = %v, fallback reason = %v", *shared, fallback)
 		}
 		return true
@@ -508,4 +517,55 @@ func TestValuationRetainsBothOKXPartialEarnReasons(t *testing.T) {
 	w := historyRequest(t, svc, "/api/v1/valuation?basis=latest&accountIds="+account)
 	assertHistoryJSON(t, w, `"availableTotalUsd":"5"`,
 		`"failureReasons":["okx_flexible_earn_balance_invalid","okx_fixed_earn_principal_unverified"]`)
+}
+
+func TestBinanceOnlyMissingPriceSkipsOKX(t *testing.T) {
+	ctx, pool, account := independentRegressionAccount(t)
+	asset := "BINANCE-ONLY-" + account
+	svc := NewService(ctx, pool, func(context.Context, string, string, *collection.PriceBook) (collection.Result, error) {
+		return collection.Result{ObservedAt: time.Now(), Complete: true, Items: []holdings.Item{
+			{Wallet: "spot", Asset: asset, Key: asset, Class: "other", Quantity: decimal.NewFromInt(1)},
+		}}, nil
+	})
+	singleSpotAccount(svc, account)
+	svc.EnableIndependentSnapshots(nil)
+	svc.LoadPrices = func(context.Context, bool) (*collection.PriceBook, error) {
+		return collection.FreezeStablePrices(nil, nil, nil, nil), nil
+	}
+	var fallbackCalls atomic.Int32
+	svc.LoadOKXPrices = func(context.Context) (map[string]collection.Quote, error) {
+		fallbackCalls.Add(1)
+		return nil, nil
+	}
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	task := refreshSpot(t, ctx, svc, account)
+	eventually(t, ctx, "legacy batch did not settle", func() bool {
+		_, err := svc.Load(ctx, task.Batch, []string{account})
+		return err == nil
+	})
+	if got := fallbackCalls.Load(); got != 0 {
+		t.Fatalf("Binance-only collection requested OKX %d times", got)
+	}
+	okxAccount := uuid()
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.accounts(id,provider,external_account_id,alias,enabled_from)
+		VALUES($1,'okx',$2,'synthetic late OKX account',now()-interval '1 hour')`, okxAccount, okxAccount); err != nil {
+		t.Fatal(err)
+	}
+	svc.LookupAccount = func(_ context.Context, id string) (AccountMetadata, error) {
+		provider := "binance"
+		if id == okxAccount {
+			provider = "okx"
+		}
+		return AccountMetadata{Provider: provider, Scopes: []string{"spot"}}, nil
+	}
+	okxTask := refreshSpot(t, ctx, svc, okxAccount)
+	eventually(t, ctx, "same-slot OKX batch did not settle", func() bool {
+		_, err := svc.Load(ctx, okxTask.Batch, []string{okxAccount})
+		return err == nil
+	})
+	if got := fallbackCalls.Load(); got != 1 {
+		t.Fatalf("same-slot OKX holding requested %d fallbacks, want one", got)
+	}
+
 }

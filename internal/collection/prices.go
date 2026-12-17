@@ -2,6 +2,7 @@ package collection
 
 import (
 	"maps"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -103,14 +104,51 @@ func (p *PriceBook) Resolve(asset, class string, at time.Time) (Quote, bool) {
 	return p.usdc.resolve(asset, "USDC", at)
 }
 
+var equityLocation = sync.OnceValues(func() (*time.Location, error) {
+	return time.LoadLocation("America/New_York")
+})
+
 func (q Quote) ApplicableEquityPrice(at time.Time) bool {
+	if !q.Price.IsPositive() || q.Source == "" || q.PricedAt.IsZero() || q.PricedAt.After(at) {
+		return false
+	}
 	if !q.ValidBefore.IsZero() && !at.Before(q.ValidBefore) {
 		return false
 	}
 	if q.VerifiedClose && q.TradingDay != "" {
-		return q.Price.IsPositive() && q.Source != "" && !q.PricedAt.IsZero() && !q.PricedAt.After(at)
+		if !q.ValidBefore.IsZero() {
+			return true
+		}
+		// 旧收盘记录没有交易日历给出的截止，按下一次可能开盘保守截断。
+		loc, err := equityLocation()
+		if err != nil {
+			return false
+		}
+		day := q.PricedAt.In(loc).AddDate(0, 0, 1)
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, 1)
+		}
+		open := time.Date(day.Year(), day.Month(), day.Day(), 9, 30, 0, 0, loc)
+		return at.Before(open)
 	}
-	return q.MarketOpen && valid(q, at)
+	if !q.MarketOpen || !valid(q, at) {
+		return false
+	}
+	if !q.ValidBefore.IsZero() {
+		return true
+	}
+	// 无已核验收盘时刻的盘中旧报价，跨过可能的半日收盘或常规收盘即失效。
+	loc, err := equityLocation()
+	if err != nil {
+		return false
+	}
+	market := q.PricedAt.In(loc)
+	closeHour := 16
+	if market.Hour() < 13 {
+		closeHour = 13
+	}
+	close := time.Date(market.Year(), market.Month(), market.Day(), closeHour, 0, 0, 0, loc)
+	return at.Before(close)
 }
 
 // HasSpotPrice distinguishes a missing USD conversion from a missing market quote.

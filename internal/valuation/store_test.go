@@ -348,3 +348,30 @@ func TestPartialBatchesInSameSlotDoNotFormCompleteDistribution(t *testing.T) {
 	f.quote(t, 2, "BTC", "120")
 	wantUSD(t, f.read(t, 2).StrictUSD, "120")
 }
+
+func TestValidClosingQuoteRemainsNormalOverWeekend(t *testing.T) {
+	f := setup(t, "funding")
+	f.at = time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC)
+	item := f.holding("EQ_MU", "2")
+	item.Class = "us_equity"
+	f.wallet(t, 0, "funding", quantity.Complete, item)
+	closeAt := time.Date(2026, 3, 6, 21, 0, 0, 0, time.UTC)
+	quote := (collection.Quote{Price: decimal.NewFromInt(90), Source: "synthetic close", Path: "MU/USD",
+		PricedAt: closeAt, ReceivedAt: closeAt, VerifiedClose: true, TradingDay: "2026-03-06"}).WithUSDBasis("us_equity")
+	_, err := priceobservations.NewStore(f.pool).Write(f.ctx, priceobservations.Observation{
+		Key:      priceobservations.Key{Instrument: "instrument:" + item.InstrumentID, Scope: priceobservations.Shared},
+		TargetAt: closeAt, AttemptedAt: closeAt, Origin: priceobservations.Live, Quote: &quote,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := f.read(t, 0)
+	source := result.Accounts[0].Wallets[0].Holdings[0].PriceSource
+	if source.State != valuation.Observed || source.Reason != "" || source.SourceAt == nil || !source.SourceAt.Equal(closeAt) {
+		t.Fatalf("valid weekend close should remain normal with its original time: %+v", source)
+	}
+	wantUSD(t, result.AvailableUSD, "180")
+	if result.StrictUSD != nil {
+		t.Fatalf("weekend valuation from the prior target counted as strict: %v", result.StrictUSD)
+	}
+}

@@ -150,7 +150,7 @@ func (c *Client) TradingDays(ctx context.Context, start, end time.Time) (map[str
 	return result, nil
 }
 
-// DailyClose 查询 day 在纽约时区对应日期的不复权常规时段日 K 收盘价。
+// DailyClose 查询 day 在纽约时区对应日期的不复权常规时段日 K 收盘价。空日 K 返回零且无错误。
 func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (decimal.Decimal, error) {
 	loc, err := newYorkLocation()
 	if err != nil {
@@ -171,6 +171,9 @@ func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (
 	})
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("longbridge daily close: %w", safeQuoteError(err))
+	}
+	if len(bars) == 0 {
+		return decimal.Zero, nil
 	}
 	if len(bars) != 1 || bars[0] == nil {
 		return decimal.Zero, fmt.Errorf("longbridge daily close: expected one candle for %s", day.Format(time.DateOnly))

@@ -12,8 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"bifrost/internal/collection"
 	"bifrost/internal/current"
+	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
+
+	"github.com/shopspring/decimal"
 )
 
 func TestTimePointValuationHTTP(t *testing.T) {
@@ -71,7 +75,15 @@ func TestValuationDistributionUsesOnePricedBasis(t *testing.T) {
 	stock := f.holding("EQ_MU", "2")
 	stock.Class = "us_equity"
 	f.wallet(t, 0, "funding", quantity.Complete, cash, stock)
-	f.quote(t, 0, "EQ_MU", "100")
+	closeAt := time.Date(2026, 1, 30, 21, 0, 0, 0, time.UTC) // Friday close, before the Sunday fixture.
+	quote := (collection.Quote{Price: decimal.NewFromInt(100), Source: "synthetic close", Path: "MU/USD",
+		PricedAt: closeAt, ReceivedAt: f.at, VerifiedClose: true, TradingDay: "2026-01-30"}).WithUSDBasis("us_equity")
+	if _, err := priceobservations.NewStore(f.pool).Write(f.ctx, priceobservations.Observation{
+		Key:      priceobservations.Key{Instrument: "instrument:" + stock.InstrumentID, Scope: priceobservations.Shared},
+		TargetAt: f.at, AttemptedAt: f.at, Origin: priceobservations.Live, Quote: &quote,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.wallet(t, 1, "funding", quantity.Complete, cash, stock)
 	f.quote(t, 1, "EQ_MU", "")
 	f.wallet(t, 2, "funding", quantity.Complete, cash, f.holding("BTC", "3"))

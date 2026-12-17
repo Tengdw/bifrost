@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"bifrost/internal/collection"
@@ -17,6 +18,7 @@ import (
 type DB interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
 type Store struct{ db DB }
@@ -94,30 +96,75 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 // Both the market quote and the FX leg must be at or before at. A later receipt
 // time remains visible for historical backfill. A missing row returns nil.
 func (s Store) LatestQuote(ctx context.Context, key Key, at time.Time) (*Observation, error) {
-	return s.readQuote(ctx, key, at, at, false, false, false)
+	return s.readQuote(ctx, key, "", at, at, false, false, false)
 }
 
 // LatestQuoteForProvider selects the latest applicable quote the provider can
 // use. When both scopes are available at the same target, use the shared quote.
 func (s Store) LatestQuoteForProvider(ctx context.Context, instrument, provider string, at time.Time) (*Observation, error) {
-	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, at, at, provider == "okx", false, false)
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, "", at, at, provider == "okx", false, false)
 }
 
 // QuoteAt enforces both the scheduled target and the actual valuation time.
-func (s Store) QuoteAt(ctx context.Context, instrument, provider string, target, asOf time.Time) (*Observation, error) {
-	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, target, asOf, provider == "okx", true, false)
+func (s Store) QuoteAt(ctx context.Context, instrument, provider, class string, target, asOf time.Time) (*Observation, error) {
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, class, target, asOf, provider == "okx", true, false)
 }
 
 // QuoteAtTarget returns the exact stored quote for reconciliation, including quotes
 // ineligible for valuation because a market time is later or unverified.
 func (s Store) QuoteAtTarget(ctx context.Context, key Key, at time.Time) (*Observation, error) {
-	return s.readQuote(ctx, key, at, at, false, false, true)
+	return s.readQuote(ctx, key, "", at, at, false, false, true)
 }
 
-func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, includeOKX, bounded, exact bool) (*Observation, error) {
+func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf time.Time, includeOKX, bounded, exact bool) (*Observation, error) {
 	if !key.valid() || at.IsZero() {
 		return nil, errors.New("invalid price lookup")
 	}
+	filter := `AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
+		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
+		AND (valid_before IS NULL OR $5 < valid_before)
+		AND (NOT market_open OR verified_close OR market_at >= $7)
+		AND (NOT verified_close OR valid_before IS NOT NULL OR market_at >= $8)
+		AND NOT (origin='legacy' AND fx_market_at IS NULL AND
+			(scope='okx_usdt_fallback' OR coalesce(path,'') LIKE '% × %' OR coalesce(path,'') LIKE '% ÷ %'))
+		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
+		     OR greatest(attempted_at,received_at,fx_received_at) <= $5)
+		ORDER BY target_at DESC, (origin <> 'backfill') DESC, (scope='shared') DESC`
+	args := []any{key.Instrument, key.Scope, at}
+	if exact {
+		filter = `AND scope=$2 AND target_at=$3 ORDER BY (origin <> 'backfill') DESC LIMIT 1`
+	} else {
+		// 仅收窄候选范围。无截止字段的收盘价至多跨周末，实际资格由 Go 判断。
+		args = append(args, includeOKX, asOf, bounded, asOf.Add(-5*time.Minute), asOf.AddDate(0, 0, -4))
+		if class != "" && class != "us_equity" {
+			filter += " LIMIT 1"
+		}
+	}
+	rows, err := s.db.Query(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
+		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
+		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
+		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close,valid_before
+		FROM bifrost.price_observations WHERE instrument=$1 `+filter, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query price observations: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		o, err := scanQuote(key, rows)
+		if err != nil {
+			return nil, err
+		}
+		q := o.Quote
+		equity := class == "us_equity" || q.MarketOpen || q.VerifiedClose || q.TradingDay != "" ||
+			(q.Basis != nil && q.Basis.Market == "us_equity") || strings.HasPrefix(key.Instrument, "legacy:us_equity:")
+		if exact || !equity || q.ApplicableEquityPrice(asOf) {
+			return o, nil
+		}
+	}
+	return nil, rows.Err()
+}
+
+func scanQuote(key Key, row pgx.Row) (*Observation, error) {
 	o := Observation{Key: key, Quote: &collection.Quote{}}
 	q := o.Quote
 	var basis collection.PriceBasis
@@ -125,34 +172,10 @@ func (s Store) readQuote(ctx context.Context, key Key, at, asOf time.Time, inclu
 	var attempted, received, fxMarketAt, fxReceived, validBefore pgtype.Timestamptz
 	var reference string
 	var fxRate *string
-	filter := `AND (scope=$2 OR ($4 AND scope='okx_usdt_fallback'))
-		AND target_at <= $3 AND market_at <= $5 AND (fx_market_at IS NULL OR fx_market_at <= $5)
-		AND ($5 < valid_before OR (valid_before IS NULL AND (NOT verified_close OR
-		  $5 < (((market_at AT TIME ZONE 'America/New_York')::date +
-		    CASE extract(isodow FROM market_at AT TIME ZONE 'America/New_York')
-		      WHEN 5 THEN 3 WHEN 6 THEN 2 ELSE 1 END + time '09:30') AT TIME ZONE 'America/New_York'))))
-		AND NOT (origin='legacy' AND fx_market_at IS NULL AND
-			(scope='okx_usdt_fallback' OR coalesce(path,'') LIKE '% × %' OR coalesce(path,'') LIKE '% ÷ %'))
-		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
-		     OR greatest(attempted_at,received_at,fx_received_at) <= $5)
-		ORDER BY target_at DESC, (origin <> 'backfill') DESC, (scope='shared') DESC LIMIT 1`
-	args := []any{key.Instrument, key.Scope, at}
-	if exact {
-		filter = `AND scope=$2 AND target_at=$3 ORDER BY (origin <> 'backfill') DESC LIMIT 1`
-	} else {
-		args = append(args, includeOKX, asOf, bounded)
-	}
-	err := s.db.QueryRow(ctx, `SELECT scope,target_at,attempted_at,origin,source,COALESCE(path,''),
-		COALESCE(market,''),COALESCE(quote_currency,''),reference_price::text,market_at,received_at,
-		COALESCE(fx_currency,''),fx_rate::text,COALESCE(fx_source,''),COALESCE(fx_market,''),
-		fx_market_at,fx_received_at,inverse,COALESCE(trading_day,''),market_open,verified_close,valid_before
-		FROM bifrost.price_observations WHERE instrument=$1 `+filter, args...).Scan(
+	err := row.Scan(
 		&o.Scope, &o.TargetAt, &attempted, &o.Origin, &q.Source, &q.Path, &basis.Market, &basis.Currency,
 		&reference, &basis.PricedAt, &received, &fx.Currency, &fxRate, &fx.Source, &fx.Market,
 		&fxMarketAt, &fxReceived, &basis.Inverse, &q.TradingDay, &q.MarketOpen, &q.VerifiedClose, &validBefore)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("read price observation: %w", err)
 	}

@@ -10,6 +10,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// ClosingErrors carries upstream failures without sharing their cooldowns across quote scopes.
+type ClosingErrors struct {
+	Shared, OKXFallback error
+}
+
+func (e *ClosingErrors) Error() string { return "historical price request failed" }
+
+func (e *ClosingErrors) Unwrap() []error {
+	var failures []error
+	if e.Shared != nil {
+		failures = append(failures, e.Shared)
+	}
+	if e.OKXFallback != nil {
+		failures = append(failures, e.OKXFallback)
+	}
+	return failures
+}
+
 // DeferBackfill preserves the first failure and records the earliest time the
 // same historical request can be retried. Live failure rows are independent.
 func (s Store) DeferBackfill(ctx context.Context, o Observation, next time.Time) error {

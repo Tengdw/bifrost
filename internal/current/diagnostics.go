@@ -235,13 +235,15 @@ func walletDiagnosticReason(state, reason, requestReason string) string {
 func (s *Service) priceDiagnostics(ctx context.Context) ([]priceDiagnosis, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH attempts AS (
-			SELECT p.instrument,p.target_at,p.started_at,p.finished_at,q.scope,q.state,q.reason,
-				q.retry_count,q.retry_reason,p.claim_id
+			SELECT p.instrument,p.target_at,q.started_at,q.finished_at,q.scope,q.state,q.reason,
+				q.retry_count,q.retry_reason,q.claim_id
 			FROM bifrost.collection_price_tasks p
 			CROSS JOIN LATERAL (VALUES
-				('shared',p.state,p.reason,p.diagnostic_retry_count,p.diagnostic_retry_reason),
-				('okx_usdt_fallback',COALESCE(p.okx_fallback_state,CASE WHEN p.state='running' THEN 'running' END),
-					p.okx_fallback_reason,p.okx_retry_count,p.okx_retry_reason)) q(scope,state,reason,retry_count,retry_reason)
+				('shared',p.state,p.reason,p.diagnostic_retry_count,p.diagnostic_retry_reason,p.started_at,p.finished_at,p.claim_id),
+				('okx_usdt_fallback',p.okx_fallback_state,p.okx_fallback_reason,p.okx_retry_count,p.okx_retry_reason,
+					COALESCE(p.okx_started_at,p.started_at),
+					CASE WHEN p.okx_started_at IS NULL THEN p.finished_at ELSE p.okx_finished_at END,p.okx_claim_id)
+			) q(scope,state,reason,retry_count,retry_reason,started_at,finished_at,claim_id)
 			WHERE q.state IS NOT NULL
 		), observations AS (
 			SELECT *,
@@ -278,10 +280,7 @@ func (s *Service) priceDiagnostics(ctx context.Context) ([]priceDiagnosis, error
 			continue
 		}
 		if row.State == "running" {
-			progress, tracked := s.livePriceProgress(priceProgressKey{claimID, priceobservations.Scope(row.Scope)})
-			if row.Scope == string(priceobservations.OKXFallback) && !tracked {
-				continue
-			}
+			progress, _ := s.livePriceProgress(priceProgressKey{claimID, priceobservations.Scope(row.Scope)})
 			if progress != nil {
 				row.RequestPhase, row.NextRetryAt, row.RetryCount = progress.RequestPhase, progress.NextRetryAt, &progress.RetryCount
 				if progress.RetryReason != nil {
@@ -315,8 +314,9 @@ func priceDiagnosticReason(reason string) string {
 func (s *Service) closingFailures(ctx context.Context) ([]closingFailure, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT f.instrument,f.scope,f.origin,f.target_at,f.attempted_at,f.reason,
-			(SELECT p.attempted_at FROM bifrost.price_observations p
-				WHERE p.instrument=f.instrument AND p.scope=f.scope AND p.target_at=f.target_at AND p.origin='backfill')
+			(SELECT min(p.attempted_at) FROM bifrost.price_observations p
+				WHERE p.instrument=f.instrument AND p.target_at=f.target_at AND p.origin='backfill'
+				AND (p.scope=f.scope OR (f.scope='okx_usdt_fallback' AND p.scope='shared')))
 		FROM bifrost.price_observation_failures f
 		WHERE f.origin IN ('live','backfill') AND (f.target_at AT TIME ZONE 'Asia/Shanghai')::time = '23:45'
 		ORDER BY f.target_at DESC,f.instrument,f.scope,f.origin LIMIT 100`)

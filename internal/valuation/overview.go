@@ -54,7 +54,7 @@ func (r Result) distribution() Distribution {
 					continue
 				}
 				negative = negative || (holding.ValueUSD != nil && holding.ValueUSD.IsNegative())
-				estimated := holding.estimated()
+				estimated := holding.estimated(r.TargetAt)
 				allocationFor(classes, holding.Class).add(holding.ValueUSD, estimated)
 				symbol := allocationFor(symbols, holding.InstrumentKey)
 				if symbol.row.Symbol == "" {

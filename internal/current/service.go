@@ -906,6 +906,11 @@ func (s *Service) recoverAttempts(ctx context.Context, active []string, restart 
 		}
 		_, err := tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET state='interrupted',reason='service_restarted',
 			finished_at=clock_timestamp() WHERE state='running'`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE bifrost.collection_price_tasks SET okx_fallback_state='interrupted',
+			okx_fallback_reason='service_restarted',okx_finished_at=clock_timestamp() WHERE okx_fallback_state='running'`)
 		return err
 	})
 	if err != nil {

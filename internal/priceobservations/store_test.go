@@ -154,9 +154,54 @@ func TestVerifiedCloseCannotCarryIntoNextRegularSession(t *testing.T) {
 		at       time.Time
 		eligible bool
 	}{{nextOpen.Add(-time.Second), true}, {nextOpen, false}, {nextOpen.Add(15 * time.Minute), false}} {
-		got, err := store.QuoteAt(ctx, key.Instrument, "binance", tc.at, tc.at)
+		got, err := store.QuoteAt(ctx, key.Instrument, "binance", "us_equity", tc.at, tc.at)
 		if err != nil || (got != nil) != tc.eligible {
 			t.Errorf("at %s got quote %v, error %v, want eligible %v", tc.at, got != nil, err, tc.eligible)
 		}
+	}
+}
+
+func TestEquityQuoteExpiresDuringSameQuarter(t *testing.T) {
+	dsn := os.Getenv("BIFROST_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	store := priceobservations.NewStore(pool)
+	at := time.Date(2026, 3, 6, 15, 0, 0, 0, time.UTC) // 10:00 New York
+	for _, origin := range []priceobservations.Origin{priceobservations.Live, priceobservations.Legacy, priceobservations.Backfill} {
+		t.Run(string(origin), func(t *testing.T) {
+			key := priceobservations.Key{Instrument: "synthetic:MU:" + uuid.NewString(), Scope: priceobservations.Shared}
+			quote := (collection.Quote{Price: decimal.NewFromInt(90), PricedAt: at, ReceivedAt: at,
+				Source: "synthetic intraday", Path: "MU/USD", TradingDay: "2026-03-06", MarketOpen: true}).WithUSDBasis("us_equity")
+			if origin != priceobservations.Legacy {
+				quote.ValidBefore = at.Add(6 * time.Hour)
+			}
+			if _, err := store.Write(ctx, priceobservations.Observation{
+				Key: key, TargetAt: at, AttemptedAt: at, Origin: origin, Quote: &quote,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, check := range []struct {
+				asOf time.Time
+				want bool
+			}{{at.Add(5 * time.Minute), true}, {at.Add(5*time.Minute + time.Second), false}, {at.AddDate(0, 0, 3), false}} {
+				got, err := store.QuoteAt(ctx, key.Instrument, "binance", "us_equity", at, check.asOf)
+				if err != nil || (got != nil) != check.want {
+					t.Errorf("at %s got eligible %v, error %v, want %v", check.asOf, got != nil, err, check.want)
+				}
+			}
+			if got, err := store.QuoteAtTarget(ctx, key, at); err != nil || got == nil {
+				t.Fatalf("original quote lost from reconciliation: %v, %v", got != nil, err)
+			}
+		})
 	}
 }

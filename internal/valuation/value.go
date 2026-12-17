@@ -173,7 +173,7 @@ func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, p
 		one := decimal.NewFromInt(1)
 		h.UnitUSD, h.ValueUSD = &one, h.Quantity
 	default:
-		selected, err := r.price(ctx, priceKey{h.InstrumentKey, provider})
+		selected, err := r.price(ctx, priceKey{h.InstrumentKey, provider, h.Class})
 		if err != nil {
 			return err
 		}
@@ -186,14 +186,17 @@ func (r reader) addHolding(ctx context.Context, wallet *Wallet, totals *total, p
 	}
 	// 清仓版本保留在明细中。它不会把其余持仓全部缺价的已知小计变成零。
 	if h.Present || h.ValueUSD == nil {
-		totals.add(h.ValueUSD, h.estimated())
+		totals.add(h.ValueUSD, h.estimated(r.request.TargetAt))
 	}
 	wallet.Holdings = append(wallet.Holdings, h)
 	return nil
 }
 
-func (h Holding) estimated() bool {
-	return h.QuantitySource.State == Carried || h.QuantitySource.State == Unverified || h.PriceSource.State == Carried || h.PriceSource.State == Backfilled
+func (h Holding) estimated(target time.Time) bool {
+	// 适用的休市收盘价不触发过期告警。旧目标轮的观察仍不计为本轮实采。
+	priorClose := h.PriceSource.VerifiedClose && h.PriceSource.TargetAt != nil && !h.PriceSource.TargetAt.Equal(target)
+	return h.QuantitySource.State == Carried || h.QuantitySource.State == Unverified ||
+		h.PriceSource.State == Carried || h.PriceSource.State == Backfilled || priorClose
 }
 
 func priceSource(selected priceSelection, target time.Time) Source {
@@ -223,7 +226,7 @@ func priceSource(selected priceSelection, target time.Time) Source {
 		}
 	}
 	switch {
-	case !o.TargetAt.Equal(target):
+	case !o.TargetAt.Equal(target) && !q.VerifiedClose:
 		s.State = Carried
 		if s.Reason == "price_never_observed" {
 			s.Reason = "price_not_observed_at_target"

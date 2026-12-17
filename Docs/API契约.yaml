@@ -343,7 +343,7 @@ paths:
     get:
       operationId: getTimePointValuation
       summary: 按时点读取独立数量与行情估值
-      description: 账号、钱包与持仓共享一次来源选择。缺价或首次失败时保留部分结果。正式只读工作区显式回退到旧读时返回 404。
+      description: 账号、钱包与持仓共享一次来源选择。常规盘中美股报价距实际估值时点最多 5 分钟，且必须属于适用交易时段。缺价或首次失败时保留部分结果。正式只读工作区显式回退到旧读时返回 404。
       parameters:
       - name: basis
         in: query
@@ -1096,11 +1096,11 @@ components:
         state:
           type: string
           enum: [observed, carried, unverified_distribution, backfilled, unknown, not_required]
-          description: unverified_distribution 表示跨钱包归属待核实，包括可能划入此前为空且本轮未确认的钱包。
+          description: unverified_distribution 表示跨钱包归属待核实，包括可能划入此前为空且本轮未确认的钱包。仍有效的休市收盘价显示 observed，历史回补的收盘价显示 backfilled，均不触发价格过期告警。较早目标轮的收盘观察仍保留原时间且不计为本轮严格实采。
         sourceAt: {type: [string, 'null'], format: date-time, description: 数量确认时间或美元单价所依赖的最早市场时刻。}
         targetAt: {type: [string, 'null'], format: date-time}
         observationId: {type: string, format: uuid}
-        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。}
+        reason: {type: string, description: 脱敏来源状态原因。公共行情请求失败或超时使用 price_source_failed 或 price_source_timeout。长桥成功返回空日 K 时使用 no_eligible_equity_quote。}
         failureReason:
           type: string
           description: 最近钱包采集失败的首个分类。
@@ -2003,7 +2003,7 @@ components:
                 requestPhase: {enum: [queued, requesting, waiting, null]}
         prices:
           type: array
-          description: 每个标的及报价口径的最近一次实采任务。日终回补不改写此处的失败状态。
+          description: 每个标的及报价口径的最近一次实采任务。只有需要回退的 OKX 持仓才启动 OKX 任务。行情写库失败记为 price_write_failed（状态更新可用时）。日终回补保留实采失败状态。
           items:
             allOf:
             - $ref: '#/components/schemas/DiagnosticRun'
@@ -2055,7 +2055,7 @@ components:
         closingFailures:
           type: array
           maxItems: 100
-          description: 最近的北京时间 23:45 实采及回补失败。相同标的、口径和时点补价后保留原失败，补取时间填入 recoveredAt。
+          description: 最近的北京时间 23:45 实采及回补失败。按标的和时点保留原失败，首次适用的回补时间填入 recoveredAt。共享回补可恢复共享及 OKX 回退，OKX 专用回补仅恢复 OKX 回退。
           items:
             type: object
             required: [instrument, scope, origin, targetAt, attemptedAt, reason, recoveredAt]
@@ -2106,7 +2106,7 @@ components:
               properties:
                 instrument: {type: string}
                 state: {enum: [running, succeeded, failed, interrupted]}
-                okxFallbackState: {type: [string, 'null'], enum: [succeeded, failed, null]}
+                okxFallbackState: {type: [string, 'null'], enum: [running, succeeded, failed, interrupted, null]}
                 okxFallbackReason: {type: [string, 'null']}
     Problem:
       type: object

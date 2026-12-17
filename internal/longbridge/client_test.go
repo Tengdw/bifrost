@@ -104,6 +104,10 @@ func TestClientDailyClose(t *testing.T) {
 				if err != nil || price.String() != closePrice {
 					t.Fatalf("DailyClose = %s, %v", price, err)
 				}
+			} else if tt.bars == "[]" {
+				if err != nil || !price.IsZero() {
+					t.Fatalf("empty daily candles should be a normal miss: %s, %v", price, err)
+				}
 			} else if err == nil || !price.IsZero() {
 				t.Fatalf("invalid candle accepted: %s, %v", price, err)
 			}

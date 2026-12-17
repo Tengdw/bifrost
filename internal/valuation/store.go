@@ -20,7 +20,7 @@ type Store struct{ pool *pgxpool.Pool }
 
 func NewStore(pool *pgxpool.Pool) Store { return Store{pool: pool} }
 
-type priceKey struct{ instrument, provider string }
+type priceKey struct{ instrument, provider, class string }
 type priceSelection struct {
 	quote   *priceobservations.Observation
 	failure *priceobservations.Observation
@@ -265,7 +265,7 @@ func (r reader) price(ctx context.Context, key priceKey) (priceSelection, error)
 	}
 	store := priceobservations.NewStore(r.tx)
 	target, asOf := r.request.TargetAt, r.request.AsOf
-	q, err := store.QuoteAt(ctx, key.instrument, key.provider, target, asOf)
+	q, err := store.QuoteAt(ctx, key.instrument, key.provider, key.class, target, asOf)
 	if err != nil {
 		return priceSelection{}, err
 	}

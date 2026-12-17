@@ -169,7 +169,7 @@ func TestStockMidpointAndVerifiedClose(t *testing.T) {
 }
 
 func TestAssetClassNamespacesDoNotShareTicker(t *testing.T) {
-	at := time.Unix(1000, 0)
+	at := time.Date(2026, 3, 6, 15, 0, 0, 0, time.UTC)
 	p := FreezePrices(map[string]Quote{"MU": {Price: d("5"), Source: "crypto", PricedAt: at}}, nil, nil)
 	if _, ok := p.Resolve("MU", "us_equity", at); ok {
 		t.Fatal("crypto ticker priced as equity")
