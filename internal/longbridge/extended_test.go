@@ -1,11 +1,13 @@
 package longbridge
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"bifrost/internal/collection"
 	"bifrost/internal/priceobservations"
 )
 
@@ -99,6 +101,11 @@ func TestExtendedQuoteUsesNewYorkSessions(t *testing.T) {
 						break
 					}
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, tt.field, parseClientTime(t, tt.trade).Unix())
+				case "/quote/trades":
+					if tt.field != "" {
+						t.Fatal("open extended session already supplied a verified quote")
+					}
+					body = `{"symbol":"MU.US","trades":[]}`
 				case "/quote/history-candlesticks":
 					if tt.field != "" {
 						t.Fatal("open extended session queried a daily close")
@@ -254,6 +261,111 @@ func TestFutureExtendedQuoteUsesLatestEligibleTick(t *testing.T) {
 			}
 			if q == nil || q.Price.String() != "103" || q.SourceSession != "pre_market" || !q.PricedAt.Equal(eligible) {
 				t.Fatalf("incorrect trade at target: %+v", q)
+			}
+		})
+	}
+}
+
+func TestResolveLiveRetainsTargetSessionAcrossRequestBoundary(t *testing.T) {
+	for _, tt := range []struct {
+		name, target, asOf, field, session, lateSnapshot string
+		tickSession                                      int
+	}{
+		{"overnight to premarket", "2026-07-08T07:45:00Z", "2026-07-08T08:00:10Z", "over_night_quote", "overnight", "", 3},
+		{"premarket to regular", "2026-07-08T13:15:00Z", "2026-07-08T13:30:01Z", "pre_market_quote", "pre_market", "", 1},
+		{"postmarket to next trading day", "2026-07-08T23:45:00Z", "2026-07-09T04:01:00Z", "post_market_quote", "post_market", "", 2},
+		{"postmarket snapshot replaced the next day", "2026-07-08T23:45:00Z", "2026-07-09T23:50:00Z", "post_market_quote", "post_market", "2026-07-09T23:48:00Z", 2},
+		{"overnight snapshot missing after midnight", "2026-07-08T03:45:00Z", "2026-07-08T04:01:00Z", "over_night_quote", "overnight", "missing", 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			target, asOf := parseClientTime(t, tt.target), parseClientTime(t, tt.asOf)
+			trade := target.Add(-time.Second)
+			for _, requestAt := range []time.Time{target, asOf} {
+				client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+					var body string
+					switch req.URL.Path {
+					case "/quote/markets/trading-days":
+						body = `{"trade_day":["20260707","20260708","20260709"]}`
+					case "/quote/static-info":
+						body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+					case "/quote/quotes":
+						point := fmt.Sprintf(`{"last_done":"103","timestamp":"%d","volume":"7"}`, trade.Unix())
+						if requestAt.Equal(asOf) && tt.lateSnapshot != "" {
+							point = "null"
+							if tt.lateSnapshot != "missing" {
+								point = fmt.Sprintf(`{"last_done":"104","timestamp":"%d","volume":"7"}`, parseClientTime(t, tt.lateSnapshot).Unix())
+							}
+						}
+						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:%s}]}`, tt.field, point)
+					case "/quote/trades":
+						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103","timestamp":"%d","volume":"1","trade_session":%d}]}`, trade.Unix(), tt.tickSession)
+					default:
+						t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+					}
+					return http.StatusOK, `{"code":0,"data":` + body + `}`
+				})
+				p := NewProviderWithExtendedTrades(client, target)
+				result, err := priceobservations.ResolveLive(t.Context(), nil, p, priceobservations.Request{
+					Asset: "MU", Instrument: "synthetic:MU", Provider: "binance", Class: "us_equity", TargetAt: target, AsOf: requestAt,
+				})
+				if err != nil || len(result) != 1 {
+					t.Fatalf("resolve = %+v, %v", result, err)
+				}
+				q := result[0].Quote
+				if q == nil || q.Price.String() != "103" || string(q.SourceSession) != tt.session || !q.PricedAt.Equal(trade) ||
+					!result[0].AttemptedAt.Equal(requestAt) || q.ReceivedAt.IsZero() {
+					t.Fatalf("request at %s: lost original quote: %+v, quote %+v", requestAt, result[0], q)
+				}
+				if q.ApplicableEquityPrice(q.ValidBefore) {
+					t.Fatalf("quote incorrectly valid at end of session: %+v", q)
+				}
+			}
+		})
+	}
+}
+
+func TestExtendedTargetBeforeFirstTradeUsesPreviousSession(t *testing.T) {
+	target := parseClientTime(t, "2026-07-08T08:00:00Z")
+	nightTrade := target.Add(-2 * time.Minute)
+	firstTrade := target.Add(time.Second)
+	for _, tt := range []struct {
+		name                          string
+		historyReachesPreviousSession bool
+	}{
+		{"covered since session start", true},
+		{"ticks only cover trades after target", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+				var body string
+				switch req.URL.Path {
+				case "/quote/markets/trading-days":
+					body = `{"trade_day":["20260707","20260708","20260709"]}`
+				case "/quote/static-info":
+					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+				case "/quote/quotes":
+					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"pre_market_quote":{"last_done":"104","timestamp":"%d","volume":"7"}}]}`, firstTrade.Unix())
+				case "/quote/trades":
+					earlier := ""
+					if tt.historyReachesPreviousSession {
+						earlier = fmt.Sprintf(`,{"price":"103","timestamp":"%d","volume":"1","trade_session":3}`, nightTrade.Unix())
+					}
+					body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"104","timestamp":"%d","volume":"1","trade_session":1}%s]}`, firstTrade.Unix(), earlier)
+				default:
+					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+				}
+				return http.StatusOK, `{"code":0,"data":` + body + `}`
+			})
+			q, ok, err := NewProviderWithExtendedTrades(client, target).LiveQuoteAt(t.Context(), "MU", target, target.Add(10*time.Second))
+			if !tt.historyReachesPreviousSession {
+				if ok || !errors.Is(err, collection.ErrEquitySessionUnverified) {
+					t.Fatalf("unverified gap produced %+v, %v, %v", q, ok, err)
+				}
+				return
+			}
+			if err != nil || !ok || q.Price.String() != "103" || q.SourceSession != collection.EquityOvernight ||
+				q.EquityFallback != collection.EquityNoTrades || !q.PricedAt.Equal(nightTrade) || q.TradingDay != "2026-07-08" {
+				t.Fatalf("previous trade = %+v, %v, %v", q, ok, err)
 			}
 		})
 	}

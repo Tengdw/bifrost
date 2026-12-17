@@ -92,3 +92,24 @@ git diff --check
 - `go vet`、变更 Go 文件格式、OpenAPI YAML 及内部引用、合成 Compose 配置和 `git diff --check` 均通过。
 - 正式 Web lint、格式检查、17 项单测、正式与离线生产构建均通过。上节六套浏览器检查及 `workspace-demo.sh verify-browser` 均通过，覆盖双账号与混合 Binance / OKX 合成采集、Passkey 和桌面、平板、窄屏交互。
 - 仅使用合成输入。真实库、账户、行情权限、夜盘和部署环境均未参与验证。
+
+### 2026-12-18 第二轮审查修复复验
+
+修复从集成分支 `6e426ce701365357ab3b18726f7fa75b6e2a908e` 起步。按专项 Testing Decisions，用长桥 HTTP mock、隔离 PostgreSQL 的 API 读回和桌面及窄屏浏览器交互逐项复现。重复发现合并列示。
+
+| 审查项 | 可观察的回归结果 |
+| --- | --- |
+| Standards P1、Spec P1 · 休市快照缺少盘后价 | `TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence` 验证周六北京时间 23:45，周五常规日 K 为 100 USD 时，实时逐笔与日终分钟线均支持盘后 103 USD。实时保留原成交时间。错误标的、错误时段和未来逐笔均不能替代历史证据。扩展证据均不可得时才使用已核验的常规收盘价。 |
+| Standards P1、Spec P1 · 达到目标后跨时段取价 | `TestResolveLiveRetainsTargetSessionAcrossRequestBoundary` 对比同一目标当时请求与稍后独立请求，覆盖夜盘转盘前、盘前转常规盘、盘后跨日、次日同类快照覆盖以及夜盘跨午夜后字段缺失。已核验的 103 USD 进入目标轮，记录实际尝试和取得时间，保留原时段的有效截止。 |
+| Spec P1 · 目标早于当前时段首笔成交 | `TestExtendedTargetBeforeFirstTradeUsesPreviousSession` 验证 04:00 盘前目标排除 04:00:01 的 104 USD。逐笔覆盖时段起点时采用 03:58 夜盘 103 USD，保留其成交时间和交易日。只有目标后的逐笔时返回时段未核验。 |
+| Standards P2、Spec P2 · 分批刷新遗漏已估值数量 | `TestHoldingSnapshotRetainsQuantitiesFromOtherBatchesAndSelectedAccounts` 只刷新 A 的现货后，选中 A、B 的资金钱包可读回 A 同轮其他批次的 13 USD 与 B 上轮的 17 USD。两行都保留原观察 ID 与时间，本批数量和金额留空，钱包状态为未采集。 |
+| Standards P2 · 读取期间同轮价格恢复 | `TestHoldingSnapshotStatusesUseTheBatchRoundAndValuationSources` 在读取价格任务后提交恢复事务。本次读取保持失败、严格金额空、覆盖缺价和原估值 22 USD。下一次读取见成功、严格金额 26 USD、完整覆盖和原批次缺价原因。 |
+| Spec P3 · 离线部分刷新抹掉其他账号进度 | `ui-preview/tests/preview.mjs` 在 1440 和 390 px 验证 A 采集完成后 B 仍显示原轮时点和「成功 3」，多账号范围显示有任务的最新轮，价格时点独立。 |
+
+复验使用本机 PostgreSQL 18.1 的 `postgres`、`initdb` 和 `pg_ctl`。隔离实例使用独有的临时目录和 Unix socket，禁用数据库 TCP 监听。全量验收另给调度用例一个空库。合成工作区烟测使用独立临时库与 localhost 服务。
+
+- `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 582 项（含子用例）和 22 个包，另有 2 个包无测试。`TestIndependentSchedulerSharesSlotAndReusesWallets` 原样参加全量测试，并用独立空库执行 `go test -race -count=1 ./internal/current -run '^TestIndependentSchedulerSharesSlotAndReusesWallets$'`，两次均通过。
+- Web lint、格式检查、17 项单测、正式与离线生产构建均通过。前述专项六套浏览器检查通过，`workspace-demo.sh verify-browser` 通过双账号、混合 Binance / OKX 采集及 Passkey 烟测。
+- 拓展至全部 16 个正式浏览器套件时，14 套通过。两个失败均在独立构建的基线 `6e426ce` 上复现同一断言。`account-replay.browser.mjs:457` 读取了 `/api/v1/sync/progress`，`display-precision.browser.mjs:193` 的「暂无成功观察」存在但不可见。
+- `go vet`、变更 Go 文件格式、OpenAPI 3.1.0 YAML 与 249 个内部引用、合成 Compose 配置及 `git diff --check` 通过。
+- 验证仅覆盖 mock、合成数据及隔离实例。真实库、账户、行情权限、夜盘和部署环境均未参与验证。

@@ -1,6 +1,7 @@
 package longbridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -147,5 +148,72 @@ func TestEmptyPremarketPrefersCompletedOvernightTrade(t *testing.T) {
 	if err != nil || !ok || q.Price.String() != "104" || q.SourceSession != "overnight" ||
 		q.TradingDay != "2026-11-30" || !q.PricedAt.Equal(overnight) {
 		t.Fatalf("overnight fallback = %+v, ok = %v, err = %v", q, ok, err)
+	}
+}
+
+func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
+	target := parseClientTime(t, "2026-07-11T15:45:00Z")
+	trade := parseClientTime(t, "2026-07-10T23:58:00Z")
+	for _, tt := range []struct {
+		name, tickSymbol string
+		tickSession      int
+		tickOffset       time.Duration
+		candleAvailable  bool
+		wantPrice        string
+	}{
+		{"live ticks and historical candles", "MU.US", 2, 0, true, "103"},
+		{"future tick cannot displace historical evidence", "MU.US", 2, 24 * time.Hour, true, "103"},
+		{"wrong session cannot displace historical evidence", "MU.US", 1, 0, true, "103"},
+		{"wrong symbol cannot displace historical evidence", "OTHER.US", 2, 0, true, "103"},
+		{"regular close only after checking extension", "MU.US", 0, -4 * time.Hour, false, "100"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+				var body string
+				switch req.URL.Path {
+				case "/quote/markets/trading-days":
+					body = `{"trade_day":["20260710","20260713"]}`
+				case "/quote/static-info":
+					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+				case "/quote/quotes":
+					body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+				case "/quote/trades":
+					tickPrice := "999"
+					if tt.tickSession == 2 && tt.tickSymbol == "MU.US" && tt.tickOffset == 0 {
+						tickPrice = "103"
+					}
+					body = fmt.Sprintf(`{"symbol":%q,"trades":[{"price":%q,"timestamp":"%d","volume":"1","trade_session":%d}]}`, tt.tickSymbol, tickPrice, trade.Add(tt.tickOffset).Unix(), tt.tickSession)
+				case "/quote/history-candlesticks":
+					var args struct{ Period string }
+					if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+						t.Fatal(err)
+					}
+					switch {
+					case args.Period == "DAY":
+						body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"100","volume":"7"}]}`, parseClientTime(t, "2026-07-10T04:00:00Z").Unix())
+					case tt.candleAvailable:
+						body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"103","volume":"7","trade_session":2}]}`, trade.Unix())
+					default:
+						body = `{"symbol":"MU.US","candlesticks":[]}`
+					}
+				default:
+					t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+				}
+				return http.StatusOK, `{"code":0,"data":` + body + `}`
+			})
+			provider := NewProviderWithExtendedTrades(client, target)
+			live, ok, err := provider.LiveQuoteAt(t.Context(), "MU", target, target.Add(48*time.Hour))
+			if err != nil || !ok || live.Price.String() != tt.wantPrice || live.EquityFallback != "market_closed" || live.TradingDay != "2026-07-10" {
+				t.Fatalf("live = %+v, %v, %v", live, ok, err)
+			}
+			if tt.name == "live ticks and historical candles" && (!live.PricedAt.Equal(trade) || live.SourceSession != "post_market") {
+				t.Fatalf("missing original trade evidence: %+v", live)
+			}
+			history, ok, err := provider.HistoricalQuote(t.Context(), "MU", target)
+			if err != nil || !ok || !history.Price.Equal(live.Price) || history.SourceSession != live.SourceSession ||
+				!history.ValidBefore.Equal(live.ValidBefore) {
+				t.Fatalf("history = %+v, %v, %v, live = %+v", history, ok, err, live)
+			}
+		})
 	}
 }

@@ -90,7 +90,7 @@ func (s *Service) collectionObservations(ctx context.Context, id string) (collec
 		return result, nil
 	}
 
-	err := s.readQuantityStatuses(ctx, &result)
+	err := readQuantityStatuses(ctx, s.pool, &result)
 	if err != nil {
 		return result, err
 	}
@@ -112,8 +112,10 @@ func (s *Service) collectionObservations(ctx context.Context, id string) (collec
 	return result, rows.Err()
 }
 
-func (s *Service) readQuantityStatuses(ctx context.Context, result *collectionObservations) error {
-	rows, err := s.pool.Query(ctx, `SELECT r.account_id::text,r.wallet,COALESCE(q.state,
+func readQuantityStatuses(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, result *collectionObservations) error {
+	rows, err := db.Query(ctx, `SELECT r.account_id::text,r.wallet,COALESCE(q.state,
 		CASE WHEN r.state IN ('running','interrupted') THEN r.state ELSE 'failed' END),
 		COALESCE(NULLIF(q.reason,''),CASE WHEN q.id IS NULL THEN r.reason END),
 		COALESCE(q.started_at,r.quantity_started_at),q.observed_at,q.finished_at

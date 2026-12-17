@@ -610,7 +610,7 @@ paths:
         schema: {type: string, format: uuid}
       - name: snapshotStatus
         in: query
-        description: 请求持仓数量与价格的同轮状态、估值实际使用的来源以及无持仓行的钱包状态。启用时可追加有历史数量依据的沿用持仓，其严格实采数量、金额和观察时间为 null。
+        description: 请求持仓数量与价格的同轮状态、估值实际使用的来源以及无持仓行的钱包状态。价格快照状态与估值使用同一数据库读取快照。若估值选用同轮其他批次或此前轮次的数量，可追加对应持仓，包括未参与本批的所选账号。追加行的严格实采数量、金额和观察时间为 null。
         schema: {type: boolean, enum: [true]}
       - name: asOf
         in: query
