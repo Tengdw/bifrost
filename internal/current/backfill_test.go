@@ -784,7 +784,8 @@ func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {
 
 func TestClosingBackfillPersistsProviderDeadlineWithPermissionFailure(t *testing.T) {
 	svc, pool := independentHistoryFixture(t)
-	target := time.Date(1997, 7, 12, 23, 45, 0, 0, beijing)
+	// Use a separate closing day from the other fixtures sharing this database.
+	target := time.Date(1984, 7, 12, 23, 45, 0, 0, beijing)
 	now := dayStart(target).AddDate(0, 0, 1)
 	svc.now = func() time.Time { return now }
 	at := target.Add(-time.Hour)
