@@ -140,11 +140,15 @@ try {
         return route.fulfill({ status: 503, json: { code: "read_failed" } });
       }
       if (stalledProgress) {
+        const stalled = stalledProgress;
         if (!pricesOnly && !quantityOnly) {
+          if (stalled.combinedTimeout) {
+            await stalled.release;
+            return route.abort().catch(() => {});
+          }
           return route.fulfill({ status: 503, json: { code: "read_failed" } });
         }
         const side = pricesOnly ? "prices" : "quantity";
-        const stalled = stalledProgress;
         stalled.calls[side]++;
         if (side === stalled.side && stalled.calls[side] === 1) {
           await stalled.release;
@@ -386,7 +390,12 @@ try {
     await panel.getByText("价格明细读取失败", { exact: true }).waitFor({ timeout: 5000 });
     await quantity.getByText("成功 1", { exact: true }).waitFor({ timeout: 5000 });
   }
-  for (const side of ["quantity", "prices"]) {
+  for (const [side, combinedTimeout] of [
+    ["quantity", true],
+    ["prices", true],
+    ["quantity", false],
+    ["prices", false],
+  ]) {
     const calls = { quantity: 0, prices: 0 };
     const fast = side === "quantity" ? "prices" : "quantity";
     const ready =
@@ -395,19 +404,20 @@ try {
         : quantity.getByText("成功 1", { exact: true });
     const hung = page.waitForEvent("requestfailed", {
       predicate: (request) => request.url().includes(side === "prices" ? "pricesOnly=true" : "quantityOnly=true"),
-      timeout: 8000,
+      timeout: combinedTimeout ? 13000 : 8000,
     });
     hung.catch(() => {});
     let release;
     stalledProgress = {
       side,
+      combinedTimeout,
       calls,
       release: new Promise((resolve) => { release = resolve; }),
     };
     scenario = "ready";
     try {
       await page.goto(origin + "/latest?tab=prices&accountId=" + accountId);
-      await ready.waitFor({ timeout: 2500 });
+      await ready.waitFor({ timeout: combinedTimeout ? 7500 : 2500 });
       assert.equal(calls[side], 1);
       await page.waitForFunction(() => document.readyState === "complete");
       await hung;

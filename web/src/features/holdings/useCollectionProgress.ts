@@ -71,11 +71,9 @@ export function useCollectionProgress({
       show: (data?: CollectionProgressData) => void,
       splitOnUnavailable = false,
     ) {
+      const deadline = AbortSignal.timeout(requestTimeout);
+      const requestSignal = AbortSignal.any([signal, deadline]);
       try {
-        const requestSignal = AbortSignal.any([
-          signal,
-          AbortSignal.timeout(requestTimeout),
-        ]);
         const data = await readCollectionProgress(readQuery, requestSignal);
         show(data);
       } catch (error) {
@@ -87,8 +85,8 @@ export function useCollectionProgress({
         }
         if (
           splitOnUnavailable &&
-          error instanceof RequestError &&
-          error.status === 503
+          (deadline.aborted ||
+            (error instanceof RequestError && error.status === 503))
         ) {
           void poll(quantityQuery, (data) =>
             update(quantityState(data?.quantity)),

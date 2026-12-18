@@ -173,21 +173,22 @@ func (w *Wallet) Finish(err error) Progress {
 // Do retries only this exchange request; prepare acquires any endpoint pacing
 // outside the shared request slots and its release learns if a request was sent.
 func Do(ctx context.Context, scope, rateKey string, prepare func(context.Context) (func(bool), error), send func(context.Context) error) error {
-	return do(ctx, scope, rateKey, nil, prepare, time.Time{}, send)
+	return do(ctx, scope, rateKey, nil, prepare, time.Time{}, 0, send)
 }
 
 // DoWithRetryDeadline limits retries to the time left before later sources
-// must start. The initial request retains its separate deadline.
-func DoWithRetryDeadline(ctx context.Context, scope, rateKey string, retryDeadline time.Time, send func(context.Context) error) error {
-	return do(ctx, scope, rateKey, nil, nil, retryDeadline, send)
+// must start. A required source can reserve a short retry window after its
+// first HTTP timeout. The context deadline still bounds all attempts.
+func DoWithRetryDeadline(ctx context.Context, scope, rateKey string, retryDeadline time.Time, timeoutRetryWindow time.Duration, send func(context.Context) error) error {
+	return do(ctx, scope, rateKey, nil, nil, retryDeadline, timeoutRetryWindow, send)
 }
 
 // DoWithCooldown shares endpoint cooldown with other users of the same client.
 func DoWithCooldown(ctx context.Context, scope string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) error {
-	return do(ctx, scope, "", cooldown, prepare, time.Time{}, send)
+	return do(ctx, scope, "", cooldown, prepare, time.Time{}, 0, send)
 }
 
-func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), retryDeadline time.Time, send func(context.Context) error) (result error) {
+func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), retryDeadline time.Time, timeoutRetryWindow time.Duration, send func(context.Context) error) (result error) {
 	w, _ := ctx.Value(walletKey{}).(*Wallet)
 	if w == nil {
 		return send(ctx)
@@ -229,6 +230,15 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		}
 		if !sent || ctx.Err() != nil || w.progress.RetryCount >= maxRetries {
 			return err
+		}
+		if retryErr == nil && timeoutRetryWindow > 0 && failure.Code == Timeout {
+			cutoff := time.Now().Add(timeoutRetryWindow)
+			if deadline, ok := ctx.Deadline(); ok && deadline.Before(cutoff) {
+				cutoff = deadline
+			}
+			if cutoff.After(retryDeadline) {
+				retryDeadline = cutoff
+			}
 		}
 		latest = w.latestStart(ctx, true)
 		if !retryDeadline.IsZero() {
