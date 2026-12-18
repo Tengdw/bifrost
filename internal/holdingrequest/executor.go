@@ -93,34 +93,46 @@ func TryParallel(ctx context.Context, first, second func(context.Context) error)
 	parent := ctx.Value(walletKey{}).(*Wallet)
 	var mu sync.Mutex
 	var retryProgress Progress
-	publish := func(progress Progress) {
+	var sources [2]Progress
+	publish := func(source int, progress Progress) {
 		mu.Lock()
 		defer mu.Unlock()
 		if progress.RetryReason != nil {
 			retryProgress = progress
-		} else {
-			progress.RetryReason, progress.RetryStage, progress.RetryPage = retryProgress.RetryReason, retryProgress.RetryStage, retryProgress.RetryPage
 		}
+		sources[source] = progress
 		if parent.publish != nil {
-			parent.publish(progress)
+			combined := retryProgress
+			combined.RequestPhase, combined.NextRetryAt = nil, nil
+			combined.RetryCount = int(parent.retries.Load())
+			for _, source := range sources {
+				if phasePriority(source.RequestPhase) > phasePriority(combined.RequestPhase) {
+					combined.RequestPhase = source.RequestPhase
+				}
+				if at := source.NextRetryAt; at != nil && (combined.NextRetryAt == nil || at.Before(*combined.NextRetryAt)) {
+					combined.NextRetryAt = at
+				}
+			}
+			parent.publish(combined)
 		}
 	}
-	run := func(work func(context.Context) error) (error, error) {
+	run := func(source int, work func(context.Context) error) (error, error) {
 		reader := &Wallet{
 			gate: parent.gate, acquire: parent.acquire, requestTimeout: parent.requestTimeout,
 			priority: parent.priority, deadline: parent.deadline, started: parent.started,
-			retries: parent.retries, publish: publish,
+			retries: parent.retries, publish: func(progress Progress) { publish(source, progress) },
 		}
 		err := Run(context.WithValue(ctx, walletKey{}, reader), work)
+		publish(source, reader.Finish(nil))
 		return err, reader.terminal
 	}
 	type outcome struct{ err, terminal error }
 	done := make(chan outcome, 1)
 	go func() {
-		err, terminal := run(first)
+		err, terminal := run(0, first)
 		done <- outcome{err, terminal}
 	}()
-	secondErr, terminal := run(second)
+	secondErr, terminal := run(1, second)
 	firstResult := <-done
 	if firstResult.terminal != nil {
 		terminal = firstResult.terminal
@@ -134,6 +146,20 @@ func TryParallel(ctx context.Context, first, second func(context.Context) error)
 		parent.progress.RetryStage, parent.progress.RetryPage = retryProgress.RetryStage, retryProgress.RetryPage
 	}
 	return firstResult.err, secondErr, true
+}
+
+func phasePriority(phase *string) int {
+	if phase != nil {
+		switch *phase {
+		case Requesting:
+			return 3
+		case Waiting:
+			return 2
+		case Queued:
+			return 1
+		}
+	}
+	return 0
 }
 
 // WithRequest bounds a collector which has no managed HTTP adapter.

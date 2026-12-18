@@ -343,22 +343,27 @@ func TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback(t *testing.T)
 	target := parseClientTime(t, "2026-07-11T15:45:00Z")
 	trade := parseClientTime(t, "2026-07-10T23:58:00Z")
 	day := parseClientTime(t, "2026-07-10T04:00:00Z")
+	regularTick := fmt.Sprintf(`{"timestamp":%d,"price":"100","volume":1,"trade_session":0}`, trade.Add(-4*time.Hour).Unix())
 	for _, tt := range []struct {
 		name, snapshot, ticks, minutes, daily, wantPrice string
 	}{
-		{name: "empty sources and legacy daily session field omitted", wantPrice: "100"},
+		{name: "all-zero snapshot and empty trade and minute lists"},
+		{name: "trade history reaches regular session and daily session field omitted",
+			ticks: regularTick, wantPrice: "100"},
+		{name: "qualified minute with all-zero snapshot and empty trades",
+			minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7,"trade_session":2}`, trade.Unix()), wantPrice: "103"},
 		{name: "post-market snapshot omitted", snapshot: "omitted"},
 		{name: "empty-looking snapshot volume omitted", snapshot: `{"timestamp":0,"last_done":"0"}`},
 		{name: "empty-looking snapshot timestamp omitted", snapshot: `{"volume":0,"last_done":"0"}`},
-		{name: "explicit regular daily candle", daily: `,"trade_session":0`, wantPrice: "100"},
-		{name: "post-market daily candle", daily: `,"trade_session":2`},
+		{name: "explicit regular daily candle", ticks: regularTick, daily: `,"trade_session":0`, wantPrice: "100"},
+		{name: "post-market daily candle", ticks: regularTick, daily: `,"trade_session":2`},
 		{name: "minute session missing", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7}`, trade.Unix())},
 		{name: "minute session conflicts with timestamp", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7,"trade_session":1}`, trade.Unix())},
 		{name: "minute price missing", minutes: fmt.Sprintf(`{"timestamp":%d,"volume":7,"trade_session":2}`, trade.Unix())},
 		{name: "minute volume missing", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","trade_session":2}`, trade.Unix())},
 		{name: "minute timestamp missing", minutes: `{"close":"103","volume":7,"trade_session":2}`},
-		{name: "confirmed zero minute volume", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"100","volume":0,"trade_session":2}`, trade.Unix()), wantPrice: "100"},
-		{name: "unrelated regular minute", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"100","volume":7,"trade_session":0}`, trade.Add(-4*time.Hour).Unix()), wantPrice: "100"},
+		{name: "confirmed zero minute volume", ticks: regularTick, minutes: fmt.Sprintf(`{"timestamp":%d,"close":"100","volume":0,"trade_session":2}`, trade.Unix()), wantPrice: "100"},
+		{name: "unrelated regular minute", ticks: regularTick, minutes: fmt.Sprintf(`{"timestamp":%d,"close":"100","volume":7,"trade_session":0}`, trade.Add(-4*time.Hour).Unix()), wantPrice: "100"},
 		{name: "trades session conflicts with timestamp", ticks: fmt.Sprintf(`{"timestamp":%d,"price":"103","volume":1,"trade_session":1}`, trade.Unix())},
 		{name: "post-market tick during regular session", ticks: fmt.Sprintf(`{"timestamp":%d,"price":"103","volume":1,"trade_session":2}`, trade.Add(-4*time.Hour).Unix())},
 		{name: "post-market minute during regular session", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7,"trade_session":2}`, trade.Add(-4*time.Hour).Unix())},

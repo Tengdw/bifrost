@@ -8,7 +8,6 @@ import (
 )
 
 type targetBudgetKey struct{}
-type shortRetryWindowKey struct{}
 
 type marketBudget struct {
 	remaining     int
@@ -24,7 +23,8 @@ func targetRequestBudget(ctx context.Context) (context.Context, context.CancelFu
 		deadline = time.Now().Add(holdingrequest.DefaultTimeouts().Price)
 	}
 	attempt, start := holdingrequest.RequestWindow(ctx)
-	budget := &marketBudget{remaining: 1, attempt: attempt}
+	// 日历之后至少需要核对币种并读取两种行情证据。
+	budget := &marketBudget{remaining: 4, attempt: attempt}
 	bounded, cancel := context.WithDeadline(ctx, deadline.Add(-start))
 	return context.WithValue(bounded, targetBudgetKey{}, budget), cancel
 }
@@ -38,29 +38,26 @@ func planMarketSources(ctx context.Context, sources int, minutePending bool) {
 	}
 }
 
-// source keeps time for a preferred minute and limits retries for this source.
-// The executor measures the HTTP attempt after admission.
-func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc, time.Duration) {
+// source reserves full attempts for the other planned sources before admitting
+// retries. Only the preferred minute can bound an initial source's deadline.
+func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc, time.Time) {
 	deadline, _ := ctx.Deadline()
-	available := time.Until(deadline)
-	retryWindow := max(b.attempt, available/time.Duration(max(1, b.remaining)))
-	b.remaining--
-	if ctx.Value(shortRetryWindowKey{}) != nil || path == "/quote/markets/trading-days" || path == "/quote/static-info" {
-		retryWindow = b.attempt
+	if path == "/quote/static-info" {
+		// 日历可能已由其他标的缓存，币种之后的行情仍需预留。
+		b.remaining = 3
 	}
+	b.remaining--
+	retryDeadline := deadline.Add(-time.Duration(max(0, b.remaining)) * b.attempt)
 	if path == "/quote/history-candlesticks" {
 		b.minutePending = false
 	}
 	if b.minutePending {
-		bounded, cancel := context.WithDeadline(ctx, deadline.Add(-b.attempt))
-		return bounded, cancel, retryWindow
+		sourceDeadline := deadline.Add(-b.attempt)
+		bounded, cancel := context.WithDeadline(ctx, sourceDeadline)
+		return bounded, cancel, retryDeadline
 	}
 	bounded, cancel := context.WithCancel(ctx)
-	return bounded, cancel, retryWindow
-}
-
-func shortMarketRetryWindow(ctx context.Context) context.Context {
-	return context.WithValue(ctx, shortRetryWindowKey{}, true)
+	return bounded, cancel, retryDeadline
 }
 
 // parallelMinutes uses separate source deadlines within the same target budget.

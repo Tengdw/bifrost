@@ -267,3 +267,16 @@ git diff --check
 - 正式 Web lint、Prettier、17 项 Web 单测、正式与离线生产构建、16 套正式 Chromium、离线浏览器均通过。
 - 定向 PostgreSQL 使用禁网的 18.1 容器及本轮独有 Unix socket。数据库全量竞态、三项升级迁移及本地合成工作区烟测未完成。OrbStack 的虚拟磁盘写入报空间不足后，Docker Unix socket 健康检查持续超时。清理本轮生成的依赖和 Go 缓存后仍无法连接。原生 PostgreSQL 18.1 的备用实例在初始化时因 macOS SysV 共享内存配额耗尽无法启动。
 - 全量复验沿用本记录的隔离库命令，设 `TZ=Asia/Shanghai`；两条时区回归另用 `TZ=UTC` 复验。真实库、真实账号、真实行情和部署环境未参与。
+
+### 2026-12-18 集成基线独立复验
+
+以下结果由用户提供，独立复验在主仓集成提交 `da35e3a65db69f2e4f7c5dbebdb781eabc276e6f` 上只读执行，前后工作树干净。
+
+| 验证 | 结果 |
+| --- | --- |
+| 23:45 日终回补 | `TestClosingBackfillChecksTargetDespiteEarlierMarketClosedPrice` 通过。已有 23:30 休市报价时仍请求 23:45 历史行情，连续扫描两次共请求一次，日终权益从 200 USD 更新为 206 USD。 |
+| 全量 Go 竞态 | Go 1.25.7 下运行 `go test -p 1 -race -count=1 -json ./...`，22 个包通过，共 792 项（含子用例）。三个自启数据库的迁移用例另行运行。 |
+| 三项迁移 | 停止主测试实例后串行通过从 024 升级、迁移 047 保留原报价及拒绝并发迁移。 |
+| 合成应用浏览器烟测 | Chrome 通过双币安账号各四钱包采集、混合 Binance / OKX 刷新、OKX 区域绑定与密钥轮换、Passkey 注册和登录、移除及注销，以及 1440、768、390 px 视口检查。 |
+
+使用隔离 PostgreSQL 18.1、mock 行情和合成账号。一次只运行一个数据库实例，各自仅监听独有 Unix socket。结束后临时应用和数据库均已停止。复验前后 31 个 SysV 共享内存段的 ID 一致，临时目录占用 205 MB。

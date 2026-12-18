@@ -98,6 +98,57 @@ func Classified(err error) *Failure {
 	return &Failure{Code: RequestFailed}
 }
 
+// MergeSourceFailures preserves the most actionable diagnosis and the latest
+// provider cooldown independently. Keep the underlying evidence errors searchable.
+func MergeSourceFailures(err error) error {
+	var selected *Failure
+	var retryAt time.Time
+	var shared bool
+	var visit func(error)
+	visit = func(err error) {
+		switch cause := err.(type) {
+		case *Failure:
+			if selected == nil || sourceFailurePriority(cause.Code) > sourceFailurePriority(selected.Code) {
+				selected = cause
+			}
+			if cause.RetryAt.After(retryAt) {
+				retryAt = cause.RetryAt
+			}
+			shared = shared || cause.SharedRateLimit
+		case interface{ Unwrap() []error }:
+			for _, child := range cause.Unwrap() {
+				visit(child)
+			}
+		default:
+			if child := errors.Unwrap(err); child != nil {
+				visit(child)
+			}
+		}
+	}
+	visit(err)
+	if selected == nil {
+		return err
+	}
+	merged := *selected
+	merged.RetryAt, merged.SharedRateLimit = retryAt, shared
+	return errors.Join(&merged, err)
+}
+
+func sourceFailurePriority(code string) int {
+	switch code {
+	case ExchangeBanned, CooldownUnavailable:
+		return 4
+	case PermissionDenied:
+		return 3
+	case Timeout, WindowExpired:
+		return 2
+	case RateLimited:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // HTTPFailure records only the status classification and a safe retry deadline.
 func HTTPFailure(status int, header string, now time.Time) *Failure {
 	switch status {

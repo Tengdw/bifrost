@@ -8,6 +8,7 @@ import (
 
 	"bifrost/internal/applog"
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 
 	"github.com/shopspring/decimal"
 )
@@ -132,6 +133,8 @@ func (p *Provider) targetQuote(ctx context.Context, symbol string, target time.T
 	}
 	if ok {
 		q.SelectedAt = target
+	} else {
+		err = holdingrequest.MergeSourceFailures(err)
 	}
 	return q, ok, err
 }
@@ -230,9 +233,9 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	history, supportsHistory := p.client.(historicalMarketData)
 	checkMinute := targetAware && supportsHistory && !at.Before(openedAt.Add(time.Minute))
 	if checkMinute {
-		planMarketSources(ctx, 2, true)
+		planMarketSources(ctx, 3, true)
 	} else {
-		planMarketSources(ctx, 1, false)
+		planMarketSources(ctx, 2, false)
 	}
 	source := "longbridge-intraday-minute-close"
 	var best pricePoint
@@ -261,7 +264,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 			intradayErr = readIntraday(ctx)
 			historyErr = readHistory(ctx)
 		} else {
-			intradayErr = readIntraday(shortMarketRetryWindow(ctx))
+			intradayErr = readIntraday(ctx)
 		}
 	}
 	if intradayErr != nil {
@@ -281,9 +284,9 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	}
 	intradayErr = errors.Join(intradayErr, historyErr)
 	if best.at.IsZero() {
-		planMarketSources(ctx, 1, false)
+		planMarketSources(ctx, 2, false)
 		source = "longbridge-regular-quote"
-		best, err = client.LatestPrice(shortMarketRetryWindow(ctx), key.symbol)
+		best, err = client.LatestPrice(ctx, key.symbol)
 		receivedAt = time.Now().UTC()
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))

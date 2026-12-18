@@ -3,6 +3,7 @@ package current
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -718,17 +719,25 @@ func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {
 	target := time.Date(1997, 7, 12, 23, 45, 0, 0, beijing)
 	now := dayStart(target).AddDate(0, 0, 1)
 	svc.now = func() time.Time { return now }
+	retryAt := now.Add(10 * time.Minute)
 	cases := []struct {
-		err  error
-		want string
+		err                 error
+		want                string
+		hasProviderCooldown bool
 	}{
-		{&holdingrequest.Failure{Code: holdingrequest.PermissionDenied}, "price_source_permission_denied"},
-		{collection.ErrEquitySessionUnverified, "equity_session_unverified"},
-		{collection.ErrEquitySessionNoTrades, "equity_session_no_trades"},
-		{context.DeadlineExceeded, "price_source_timeout"},
+		{&holdingrequest.Failure{Code: holdingrequest.PermissionDenied}, "price_source_permission_denied", false},
+		{collection.ErrEquitySessionUnverified, "equity_session_unverified", false},
+		{collection.ErrEquitySessionNoTrades, "equity_session_no_trades", false},
+		{context.DeadlineExceeded, "price_source_timeout", false},
+		{holdingrequest.MergeSourceFailures(errors.Join(
+			&holdingrequest.Failure{Code: holdingrequest.UpstreamUnavailable},
+			&holdingrequest.Failure{Code: holdingrequest.RateLimited, RetryAt: retryAt},
+			&holdingrequest.Failure{Code: holdingrequest.PermissionDenied},
+		)), "price_source_permission_denied", true},
 	}
 	failureByInstrument := make(map[string]error)
 	wantByInstrument := make(map[string]string)
+	var deferredInstrument string
 	for _, test := range cases {
 		at := target.Add(-time.Hour)
 		account := historyAccount(t, pool, at)
@@ -740,6 +749,9 @@ func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {
 		instrument := "instrument:" + account
 		failureByInstrument[instrument] = test.err
 		wantByInstrument[instrument] = test.want
+		if test.hasProviderCooldown {
+			deferredInstrument = instrument
+		}
 	}
 	calls := make(map[string]int)
 	source := closingPriceFixture(func(_ context.Context, req priceobservations.Request) ([]priceobservations.Observation, error) {
@@ -778,5 +790,19 @@ func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {
 	}
 	if len(wantByInstrument) != 0 {
 		t.Fatalf("missing persisted diagnostics: %v", wantByInstrument)
+	}
+	now = retryAt.Add(-time.Minute)
+	if err := reopened.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[deferredInstrument]; got != 1 {
+		t.Fatalf("provider cooldown was lost after restart: %d requests", got)
+	}
+	now = retryAt
+	if err := reopened.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[deferredInstrument]; got != 2 {
+		t.Fatalf("expected retry at the provider deadline, got %d requests", got)
 	}
 }
