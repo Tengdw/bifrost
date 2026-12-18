@@ -60,8 +60,12 @@ func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, err
 		// 网关可将数字编码为字符串，逐行解码以免坏行丢掉其他分钟。
 		var line struct {
 			Price, Timestamp, Volume json.Number
+			Session                  *quotev1.TradeSession `json:"trade_session"`
 		}
 		if err := json.Unmarshal(raw, &line); err != nil {
+			continue
+		}
+		if line.Session != nil && *line.Session != quotev1.TradeSession_NORMAL_TRADE {
 			continue
 		}
 		seconds, timeErr := line.Timestamp.Int64()

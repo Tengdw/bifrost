@@ -98,7 +98,7 @@ func TestExtendedQuoteUsesNewYorkSessions(t *testing.T) {
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/quotes":
 					if tt.field == "" {
-						body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+						body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":"0","timestamp":"0","volume":"0"}}]}`
 						break
 					}
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, tt.field, parseClientTime(t, tt.trade).Unix())
