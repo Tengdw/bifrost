@@ -102,27 +102,33 @@ func (s Store) writeQuote(ctx context.Context, o Observation) (bool, error) {
 // Both the market quote and the FX leg must be at or before at. A later receipt
 // time remains visible for historical backfill. A missing row returns nil.
 func (s Store) LatestQuote(ctx context.Context, key Key, at time.Time) (*Observation, error) {
-	return s.readQuote(ctx, key, "", at, at, false, false, false)
+	return s.readQuote(ctx, key, "", at, at, false, false, false, false)
 }
 
 // LatestQuoteForProvider selects the latest applicable quote the provider can
 // use. When both scopes are available at the same target, use the shared quote.
 func (s Store) LatestQuoteForProvider(ctx context.Context, instrument, provider string, at time.Time) (*Observation, error) {
-	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, "", at, at, provider == "okx", false, false)
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, "", at, at, provider == "okx", false, false, false)
 }
 
 // QuoteAt enforces both the scheduled target and the actual valuation time.
 func (s Store) QuoteAt(ctx context.Context, instrument, provider, class string, target, asOf time.Time) (*Observation, error) {
-	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, class, target, asOf, provider == "okx", true, false)
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, class, target, asOf, provider == "okx", true, false, false)
+}
+
+// ClosingEquityQuote reads a completed day's equity valuation. An exact live
+// quote with a verified selection cutoff can have a later receipt than the close.
+func (s Store) ClosingEquityQuote(ctx context.Context, instrument string, target time.Time) (*Observation, error) {
+	return s.readQuote(ctx, Key{Instrument: instrument, Scope: Shared}, "us_equity", target, target, false, true, false, true)
 }
 
 // QuoteAtTarget returns the exact stored quote for reconciliation, including quotes
 // ineligible for valuation because a market time is later or unverified.
 func (s Store) QuoteAtTarget(ctx context.Context, key Key, at time.Time) (*Observation, error) {
-	return s.readQuote(ctx, key, "", at, at, false, false, true)
+	return s.readQuote(ctx, key, "", at, at, false, false, true, false)
 }
 
-func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf time.Time, includeOKX, bounded, exact bool) (*Observation, error) {
+func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf time.Time, includeOKX, bounded, exact, completedClosing bool) (*Observation, error) {
 	if !key.valid() || at.IsZero() {
 		return nil, errors.New("invalid price lookup")
 	}
@@ -133,14 +139,18 @@ func (s Store) readQuote(ctx context.Context, key Key, class string, at, asOf ti
 		AND NOT (origin='legacy' AND fx_market_at IS NULL AND
 			(scope='okx_usdt_fallback' OR coalesce(path,'') LIKE '% × %' OR coalesce(path,'') LIKE '% ÷ %'))
 		AND (NOT $6 OR origin='backfill' OR greatest(attempted_at,received_at,fx_received_at) IS NULL
-		     OR greatest(attempted_at,received_at,fx_received_at) <= $5)
+		     OR greatest(attempted_at,received_at,fx_received_at) <= $5
+             OR ($8 AND origin='live' AND scope='shared' AND market='us_equity' AND quote_currency='USD'
+                 AND fx_rate IS NULL AND target_at=$3 AND selected_at=$3
+                 AND valid_before IS NOT NULL AND trading_day IS NOT NULL
+                 AND source_session IN ('regular','pre_market','post_market','overnight')))
 		ORDER BY target_at DESC, (origin <> 'backfill') DESC, (scope='shared') DESC`
 	args := []any{key.Instrument, key.Scope, at}
 	if exact {
 		filter = `AND scope=$2 AND target_at=$3 ORDER BY (origin <> 'backfill') DESC LIMIT 1`
 	} else {
 		// 仅收窄候选范围。无截止字段的收盘价至多跨周末，实际资格由 Go 判断。
-		args = append(args, includeOKX, asOf, bounded, asOf.AddDate(0, 0, -4))
+		args = append(args, includeOKX, asOf, bounded, asOf.AddDate(0, 0, -4), completedClosing)
 		if class != "" && class != "us_equity" {
 			filter += " LIMIT 1"
 		}

@@ -195,7 +195,7 @@ func (s *Service) backfillDay(ctx context.Context, date time.Time, priority hold
 // Use the same quantity selection and account scope as date detail, including
 // cross-wallet attribution and the priority of a reconciled manual estimate.
 func (s *Service) closingPriceGaps(ctx context.Context, date, target time.Time) ([]closingPriceGap, error) {
-	result, err := s.ValuationAt(ctx, valuation.Request{TargetAt: target, AsOf: target})
+	result, err := s.ValuationAt(ctx, valuation.Request{TargetAt: target, AsOf: target, CompletedClosing: true})
 	if err != nil {
 		return nil, err
 	}

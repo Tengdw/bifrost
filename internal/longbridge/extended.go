@@ -508,6 +508,11 @@ func (c *Client) recentTrades(ctx context.Context, symbol string, count int, at 
 		return nil, fmt.Errorf("%w: mismatched trades response", collection.ErrEquitySessionUnverified)
 	}
 	trades := make([]sessionTick, 0, len(result.Trades))
+	type tradeSecond struct {
+		at      time.Time
+		session wireSession
+	}
+	indexes := make(map[tradeSecond]int, len(result.Trades))
 	for _, raw := range result.Trades {
 		tradedAt, timed := marketRowTime(raw)
 		if timed && tradedAt.Add(time.Second).After(at) {
@@ -523,6 +528,20 @@ func (c *Client) recentTrades(ctx context.Context, symbol string, count int, at 
 		price, priceErr := decimal.NewFromString(trade.Price.String())
 		if timed && decodeErr == nil && volumeErr == nil && volume > 0 && priceErr == nil && price.IsPositive() {
 			tick.price = price
+		}
+		if timed {
+			key := tradeSecond{at: tradedAt, session: tick.session}
+			if index, exists := indexes[key]; exists {
+				prev := &trades[index]
+				// The wire timestamp has second precision and supplies no
+				// verified order for different prices within the same second.
+				if !prev.price.Equal(tick.price) {
+					prev.price = decimal.Zero
+					prev.session = wireSession{invalid: true}
+				}
+				continue
+			}
+			indexes[key] = len(trades)
 		}
 		trades = append(trades, tick)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"bifrost/internal/collection"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
+	"github.com/shopspring/decimal"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -113,16 +114,59 @@ func (row *marketRow) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// marketRowTime reads the timestamp alone so rows outside the cutoff do not
-// need to satisfy the candidate evidence schema.
+// uniqueTimestamp detects repeated fields even when their values agree.
+type uniqueTimestamp struct {
+	value   json.Number
+	present bool
+}
+
+func (t *uniqueTimestamp) UnmarshalJSON(raw []byte) error {
+	if t.present {
+		return fmt.Errorf("%w: duplicate timestamp", collection.ErrEquitySessionUnverified)
+	}
+	t.present = true
+	return json.Unmarshal(raw, &t.value)
+}
+
+// marketRowTime verifies the timestamp before ignoring out-of-window rows.
+// Other fields only need to meet the evidence schema inside the window.
 func marketRowTime(raw json.RawMessage) (time.Time, bool) {
-	var row struct{ Timestamp json.Number }
+	var row struct{ Timestamp uniqueTimestamp }
 	if json.Unmarshal(raw, &row) != nil {
 		return time.Time{}, false
 	}
-	seconds, err := row.Timestamp.Int64()
+	seconds, err := row.Timestamp.value.Int64()
 	if err != nil || seconds <= 0 {
 		return time.Time{}, false
 	}
 	return time.Unix(seconds, 0).UTC(), true
+}
+
+type minuteEvidence struct {
+	price decimal.Decimal
+	valid bool
+}
+
+// Zero volume is valid empty evidence. Conflicting rows invalidate their
+// shared timestamp without affecting other minutes.
+func (row marketRow) minuteEvidence(priceField json.Number) minuteEvidence {
+	volume, err := row.Volume.Int64()
+	if err != nil || volume < 0 {
+		return minuteEvidence{}
+	}
+	if volume == 0 {
+		return minuteEvidence{valid: true}
+	}
+	price, err := decimal.NewFromString(priceField.String())
+	return minuteEvidence{price: price, valid: err == nil && price.IsPositive()}
+}
+
+type minuteRows map[time.Time]minuteEvidence
+
+func (rows minuteRows) add(at time.Time, evidence minuteEvidence) bool {
+	if prev, exists := rows[at]; exists && (!prev.valid || !evidence.price.Equal(prev.price)) {
+		evidence = minuteEvidence{}
+	}
+	rows[at] = evidence
+	return evidence.valid
 }

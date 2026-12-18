@@ -49,15 +49,15 @@ func (b *marketBudget) source(ctx context.Context, path string) (context.Context
 	if left := deadline.Sub(now); left > 0 && left < (later+1)*b.attempt {
 		retryDeadline = now.Add(left / (later + 1))
 	}
-	var timeoutRetryWindow time.Duration
+	var firstFailureRetryWindow time.Duration
 	// Neither the calendar nor currency has a fallback. Keep a short retry
-	// window after the first HTTP timeout, including when admission queued.
+	// window after the first retryable HTTP failure, including when admission queued.
 	switch path {
 	case "/quote/markets/trading-days":
 		retryDeadline = now.Add(min(deadline.Sub(now), b.attempt))
-		timeoutRetryWindow = b.attempt / 2
+		firstFailureRetryWindow = b.attempt / 2
 	case "/quote/static-info":
-		timeoutRetryWindow = b.attempt / 2
+		firstFailureRetryWindow = b.attempt / 2
 	}
 	if path == "/quote/history-candlesticks" {
 		b.minutePending = false
@@ -65,10 +65,10 @@ func (b *marketBudget) source(ctx context.Context, path string) (context.Context
 	if b.minutePending {
 		sourceDeadline := deadline.Add(-b.attempt)
 		bounded, cancel := context.WithDeadline(ctx, sourceDeadline)
-		return bounded, cancel, retryDeadline, timeoutRetryWindow
+		return bounded, cancel, retryDeadline, firstFailureRetryWindow
 	}
 	bounded, cancel := context.WithCancel(ctx)
-	return bounded, cancel, retryDeadline, timeoutRetryWindow
+	return bounded, cancel, retryDeadline, firstFailureRetryWindow
 }
 
 // parallelMinutes uses separate source deadlines within the same target budget.
