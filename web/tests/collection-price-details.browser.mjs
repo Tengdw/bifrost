@@ -49,6 +49,7 @@ try {
   let delayOld;
   let releaseOld;
   let releaseHistory;
+  let stalledProgress;
   let historyScenario = "delayed";
   await page.route(origin + "/**", async (route) => {
     const url = new URL(route.request().url());
@@ -137,6 +138,18 @@ try {
         (scenario === "price-error" && !quantityOnly)
       ) {
         return route.fulfill({ status: 503, json: { code: "read_failed" } });
+      }
+      if (stalledProgress) {
+        if (!pricesOnly && !quantityOnly) {
+          return route.fulfill({ status: 503, json: { code: "read_failed" } });
+        }
+        const side = pricesOnly ? "prices" : "quantity";
+        const stalled = stalledProgress;
+        stalled.calls[side]++;
+        if (side === stalled.side && stalled.calls[side] === 1) {
+          await stalled.release;
+          return route.abort().catch(() => {});
+        }
       }
       if (quantityOnly) {
         assert.equal(include, false);
@@ -372,6 +385,42 @@ try {
     await reread.click();
     await panel.getByText("价格明细读取失败", { exact: true }).waitFor({ timeout: 5000 });
     await quantity.getByText("成功 1", { exact: true }).waitFor({ timeout: 5000 });
+  }
+  for (const side of ["quantity", "prices"]) {
+    const calls = { quantity: 0, prices: 0 };
+    const fast = side === "quantity" ? "prices" : "quantity";
+    const ready =
+      fast === "prices"
+        ? panel.getByRole("article", { name: "MU · 共享行情" }).getByText("104", { exact: true })
+        : quantity.getByText("成功 1", { exact: true });
+    const hung = page.waitForEvent("requestfailed", {
+      predicate: (request) => request.url().includes(side === "prices" ? "pricesOnly=true" : "quantityOnly=true"),
+      timeout: 8000,
+    });
+    hung.catch(() => {});
+    let release;
+    stalledProgress = {
+      side,
+      calls,
+      release: new Promise((resolve) => { release = resolve; }),
+    };
+    scenario = "ready";
+    try {
+      await page.goto(origin + "/latest?tab=prices&accountId=" + accountId);
+      await ready.waitFor({ timeout: 2500 });
+      assert.equal(calls[side], 1);
+      await page.waitForFunction(() => document.readyState === "complete");
+      await hung;
+      assert.ok(calls[fast] >= 2, "the responsive side should poll during the stall");
+      await page.waitForResponse(
+        (response) => response.url().includes(side === "prices" ? "pricesOnly=true" : "quantityOnly=true") && response.ok(),
+        { timeout: 5000 },
+      );
+      assert.equal(calls[side], 2);
+    } finally {
+      release();
+      stalledProgress = undefined;
+    }
   }
   scenario = "error";
   await reread.click();

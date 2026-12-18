@@ -2,6 +2,7 @@ package longbridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -172,7 +173,10 @@ func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (
 	if len(bars) != 1 {
 		return decimal.Zero, fmt.Errorf("longbridge daily close: expected one candle for %s", day.Format(time.DateOnly))
 	}
-	bar := bars[0]
+	var bar marketRow
+	if err := json.Unmarshal(bars[0], &bar); err != nil {
+		return decimal.Zero, fmt.Errorf("%w: invalid daily candle", collection.ErrEquitySessionUnverified)
+	}
 	if !bar.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
 		return decimal.Zero, fmt.Errorf("%w: non-regular daily candle", collection.ErrEquitySessionUnverified)
 	}

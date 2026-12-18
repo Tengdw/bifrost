@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	"github.com/longbridge/openapi-go/quote"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	"github.com/shopspring/decimal"
@@ -37,7 +38,7 @@ func (c *Client) Currency(ctx context.Context, symbol string) (string, error) {
 	return infos[0].Currency, nil
 }
 
-func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, error) {
+func (c *Client) intraday(ctx context.Context, symbol string, at time.Time) ([]pricePoint, error) {
 	api, err := c.quoteContext(ctx)
 	if err != nil {
 		return nil, err
@@ -58,6 +59,10 @@ func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, err
 	}
 	points := make([]pricePoint, 0, len(response.Lines))
 	for _, raw := range response.Lines {
+		start, timed := marketRowTime(raw)
+		if !timed || start.Add(time.Minute).After(at) {
+			continue
+		}
 		// 网关可将数字编码为字符串，逐行解码以免坏行丢掉其他分钟。
 		var line marketRow
 		if err := json.Unmarshal(raw, &line); err != nil {
@@ -66,14 +71,13 @@ func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, err
 		if !line.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
 			continue
 		}
-		seconds, timeErr := line.Timestamp.Int64()
 		volume, volumeErr := line.Volume.Int64()
 		price, priceErr := decimal.NewFromString(line.Price.String())
-		if timeErr != nil || seconds <= 0 || seconds%60 != 0 || volumeErr != nil || volume <= 0 ||
+		if start.Unix()%60 != 0 || volumeErr != nil || volume <= 0 ||
 			priceErr != nil || !price.IsPositive() {
 			continue
 		}
-		points = append(points, pricePoint{price: price, at: time.Unix(seconds, 0).UTC()})
+		points = append(points, pricePoint{price: price, at: start})
 	}
 	return points, nil
 }
@@ -90,13 +94,23 @@ func (c *Client) LatestPrice(ctx context.Context, symbol string) (pricePoint, er
 	if err != nil {
 		return pricePoint{}, err
 	}
-	var price decimal.Decimal
-	var seconds json.Number
-	if json.Unmarshal(raw, &price) != nil || json.Unmarshal(snapshot.quote["timestamp"], &seconds) != nil {
+	stampField := snapshot.quote["timestamp"]
+	if len(raw) == 0 && len(stampField) == 0 {
 		return pricePoint{}, nil
 	}
+	var price decimal.Decimal
+	var seconds json.Number
+	if err := json.Unmarshal(raw, &price); err != nil {
+		return pricePoint{}, fmt.Errorf("longbridge regular snapshot last_done: %w", holdingrequest.DecodeFailure(err))
+	}
+	if err := json.Unmarshal(stampField, &seconds); err != nil {
+		return pricePoint{}, fmt.Errorf("longbridge regular snapshot timestamp: %w", holdingrequest.DecodeFailure(err))
+	}
 	stamp, err := seconds.Int64()
-	if err != nil || stamp <= 0 || !price.IsPositive() {
+	if err != nil {
+		return pricePoint{}, fmt.Errorf("longbridge regular snapshot timestamp: %w", holdingrequest.DecodeFailure(err))
+	}
+	if stamp <= 0 || !price.IsPositive() {
 		return pricePoint{}, nil
 	}
 	return pricePoint{price: price, at: time.Unix(stamp, 0).UTC()}, nil

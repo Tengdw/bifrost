@@ -5,6 +5,15 @@ import {
 } from "../../api/collectionProgress";
 import { RequestError } from "../../api/snapshots";
 
+const refreshInterval = 3000;
+const requestTimeout = 5000;
+
+type ProgressState = Partial<CollectionProgressData> & {
+  query: string;
+  quantityError?: boolean;
+  priceError?: boolean;
+};
+
 export function useCollectionProgress({
   selected,
   enabled,
@@ -32,78 +41,82 @@ export function useCollectionProgress({
   const priceQuery = includePriceDetails
     ? "pricesOnly=true&includePriceDetails=true"
     : "pricesOnly=true";
-  const [latest, setLatest] = useState<{
-    query: string;
-    quantity?: CollectionProgressData["quantity"];
-    prices?: CollectionProgressData["prices"];
-    quantityError: boolean;
-    priceError: boolean;
-  }>();
+  const [latest, setLatest] = useState<ProgressState>();
 
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
     const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    function show(
-      quantity?: CollectionProgressData["quantity"],
-      prices?: CollectionProgressData["prices"],
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+
+    function update(progress: Partial<ProgressState>) {
+      if (signal.aborted) return;
+      setLatest((previous) => ({
+        prices: previous?.prices,
+        priceError: previous?.priceError,
+        ...(previous?.query === query ? previous : { query }),
+        ...progress,
+      }));
+    }
+    function quantityState(quantity?: CollectionProgressData["quantity"]) {
+      return { quantity, quantityError: !pricesOnly && !quantity };
+    }
+    function priceState(prices?: CollectionProgressData["prices"]) {
+      const valid = prices && (!includePriceDetails || prices.details);
+      return { prices: valid ? prices : undefined, priceError: !valid };
+    }
+
+    async function poll(
+      readQuery: string,
+      show: (data?: CollectionProgressData) => void,
+      splitOnUnavailable = false,
     ) {
-      if (signal.aborted) return;
-      const validPrices = prices && (!includePriceDetails || prices.details);
-      setLatest({
-        query,
-        quantity,
-        prices: validPrices ? prices : undefined,
-        quantityError: !pricesOnly && !quantity,
-        priceError: !validPrices,
-      });
-    }
-    function unauthorized(error: unknown) {
-      if (error instanceof RequestError && error.status === 401) {
-        if (!signal.aborted) onUnauthorized();
-        return true;
-      }
-      return false;
-    }
-    async function readSeparately() {
-      const [quantity, prices] = await Promise.allSettled([
-        readCollectionProgress(quantityQuery, signal),
-        readCollectionProgress(priceQuery, signal),
-      ]);
-      if (signal.aborted) return;
-      if (
-        (quantity.status === "rejected" && unauthorized(quantity.reason)) ||
-        (prices.status === "rejected" && unauthorized(prices.reason))
-      )
-        return;
-      show(
-        quantity.status === "fulfilled" ? quantity.value.quantity : undefined,
-        prices.status === "fulfilled" ? prices.value.prices : undefined,
-      );
-    }
-    async function poll() {
       try {
-        const data = await readCollectionProgress(query, signal);
-        show(pricesOnly ? undefined : data.quantity, data.prices);
+        const requestSignal = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(requestTimeout),
+        ]);
+        const data = await readCollectionProgress(readQuery, requestSignal);
+        show(data);
       } catch (error) {
-        if (signal.aborted || unauthorized(error)) return;
+        if (signal.aborted) return;
+        if (error instanceof RequestError && error.status === 401) {
+          controller.abort();
+          onUnauthorized();
+          return;
+        }
         if (
-          !pricesOnly &&
+          splitOnUnavailable &&
           error instanceof RequestError &&
           error.status === 503
         ) {
-          await readSeparately();
-        } else {
-          show();
+          void poll(quantityQuery, (data) =>
+            update(quantityState(data?.quantity)),
+          );
+          void poll(priceQuery, (data) => update(priceState(data?.prices)));
+          return;
         }
+        show();
       }
-      if (!signal.aborted) timer = setTimeout(() => void poll(), 3000);
+      if (signal.aborted) return;
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (!signal.aborted) void poll(readQuery, show, splitOnUnavailable);
+      }, refreshInterval);
+      timers.add(timer);
     }
-    void poll();
+    void poll(
+      query,
+      (data) =>
+        update({
+          ...quantityState(pricesOnly ? undefined : data?.quantity),
+          ...priceState(data?.prices),
+        }),
+      !pricesOnly,
+    );
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      for (const timer of timers) clearTimeout(timer);
     };
   }, [
     enabled,
