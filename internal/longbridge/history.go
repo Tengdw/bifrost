@@ -89,12 +89,13 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 	if err != nil {
 		return collection.Quote{}, false, err
 	}
-	var best pricePoint
-	seen := make(map[int64]struct{})
+	rows := make(minuteRows, len(bars))
+	var unverified bool
 	for _, raw := range bars {
 		start, timed := marketRowTime(raw)
 		if !timed {
-			return collection.Quote{}, false, fmt.Errorf("%w: missing minute time", collection.ErrEquitySessionUnverified)
+			unverified = true
+			continue
 		}
 		end := start.Add(time.Minute)
 		if end.After(at) || regular && at.Sub(end) > 5*time.Minute {
@@ -104,31 +105,30 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 		decodeErr := json.Unmarshal(raw, &bar)
 		if !window.contains(start) {
 			if bar.Session.matches(quotev1.TradeSession(session), false) && window.sameTradingDay(start) {
-				return collection.Quote{}, false, fmt.Errorf("%w: minute outside its session", collection.ErrEquitySessionUnverified)
+				unverified = true
 			}
 			continue
 		}
-		unix := start.Unix()
-		if decodeErr != nil || unix%60 != 0 || end.After(window.end) || !bar.Session.matches(quotev1.TradeSession(session), regular) {
-			return collection.Quote{}, false, fmt.Errorf("%w: invalid minute evidence", collection.ErrEquitySessionUnverified)
+		evidence := minuteEvidence{}
+		if decodeErr == nil && start.Unix()%60 == 0 && !end.After(window.end) &&
+			bar.Session.matches(quotev1.TradeSession(session), regular) {
+			evidence = bar.minuteEvidence(bar.Close)
 		}
-		if _, exists := seen[unix]; exists {
-			return collection.Quote{}, false, fmt.Errorf("%w: duplicate minute", collection.ErrEquitySessionUnverified)
+		if !rows.add(start, evidence) {
+			unverified = true
 		}
-		seen[unix] = struct{}{}
-		volume, volumeErr := bar.Volume.Int64()
-		if volumeErr == nil && volume == 0 {
-			continue
-		}
-		price, priceErr := decimal.NewFromString(bar.Close.String())
-		if volumeErr != nil || volume < 0 || priceErr != nil || !price.IsPositive() {
-			return collection.Quote{}, false, fmt.Errorf("%w: incomplete minute trade", collection.ErrEquitySessionUnverified)
-		}
-		if end.After(best.at) {
-			best = pricePoint{price: price, at: end}
+	}
+	var best pricePoint
+	for start, evidence := range rows {
+		end := start.Add(time.Minute)
+		if evidence.valid && evidence.price.IsPositive() && end.After(best.at) {
+			best = pricePoint{price: evidence.price, at: end}
 		}
 	}
 	if best.at.IsZero() {
+		if unverified {
+			return collection.Quote{}, false, fmt.Errorf("%w: invalid or conflicting minute evidence", collection.ErrEquitySessionUnverified)
+		}
 		return collection.Quote{}, false, nil
 	}
 	return collection.Quote{

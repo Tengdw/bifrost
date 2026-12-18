@@ -180,19 +180,25 @@ export async function get<T>(
 export async function latest(signal: AbortSignal, accountIds: string[] = []) {
   const query = selection(accountIds);
   query.set("basis", "latest");
-  let overview = await get("overview?" + query, signal, overviewSchema);
+  const initialOverview = await get(
+    "overview?" + query,
+    signal,
+    overviewSchema,
+  );
+  let overview = initialOverview;
   const items: Holding[] = [];
   const q = selection(accountIds);
   q.set("batchId", overview.batchId);
   q.set("snapshotStatus", "true");
   let targetAt: string | null | undefined;
   let quantitySnapshots: z.infer<typeof pageSchema>["quantitySnapshots"] = [];
-  let restarted = false;
+  const restartDelays = [100, 200, 400];
+  let restarts = 0;
   while (true) {
     try {
       const page = await get("holdings?" + q, signal, pageSchema);
       if (!q.has("cursor")) {
-        if (page.overview) overview = { ...overview, ...page.overview };
+        overview = { ...initialOverview, ...page.overview };
         targetAt = page.targetAt;
         quantitySnapshots = page.quantitySnapshots;
       }
@@ -201,7 +207,7 @@ export async function latest(signal: AbortSignal, accountIds: string[] = []) {
       q.set("cursor", page.nextCursor);
     } catch (error) {
       if (
-        restarted ||
+        restarts >= restartDelays.length ||
         !q.has("cursor") ||
         !(error instanceof RequestError) ||
         error.status !== 409 ||
@@ -209,12 +215,27 @@ export async function latest(signal: AbortSignal, accountIds: string[] = []) {
       ) {
         throw error;
       }
-      restarted = true;
+      await waitForHoldingRestart(restartDelays[restarts++], signal);
       items.length = 0;
       q.delete("cursor");
     }
   }
   return { overview, items, targetAt, quantitySnapshots };
+}
+
+function waitForHoldingRestart(delay: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
 }
 
 const accountFeatures = z.object({ tradeReplay: z.boolean() });

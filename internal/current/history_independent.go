@@ -81,7 +81,7 @@ func (s *Service) loadIndependentHistory(ctx context.Context, from, to, today ti
 	for date := from; !date.After(last); date = date.AddDate(0, 0, 1) {
 		target := closingTarget(date)
 		key := date.Format(dateLayout)
-		request := valuation.Request{TargetAt: target, AsOf: target, AccountIDs: selected}
+		request := valuation.Request{TargetAt: target, AsOf: target, AccountIDs: selected, CompletedClosing: true}
 		point, err := s.readIndependentPoint(ctx, request, manual[key], overview && date.Equal(to))
 		if err != nil {
 			return h, err

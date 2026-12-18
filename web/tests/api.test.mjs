@@ -192,3 +192,55 @@ test("OKX position metadata and coverage survive independently of nullable amoun
   assert.deepEqual(result.items, [first, second]);
   assert.deepEqual(result.coverage, [issue]);
 });
+
+test("holding pagination restarts the same batch after two changes", async () => {
+  let pageVersion = 0;
+  let overviewReads = 0;
+  const holding = (itemKey) => ({
+    accountId: id,
+    wallet: "spot",
+    itemKey,
+    asset: itemKey,
+    assetClass: "other",
+    quantity: "1",
+    valueUsd: null,
+    coverage,
+  });
+  globalThis.fetch = async (input) => {
+    const url = new URL(input, "https://bifrost.test");
+    if (url.pathname.endsWith("/overview")) {
+      overviewReads++;
+      return Response.json(overview);
+    }
+    assert.equal(url.searchParams.get("batchId"), batch);
+    assert.equal(url.searchParams.get("accountIds"), id);
+    const cursor = url.searchParams.get("cursor");
+    if (cursor === null) {
+      pageVersion++;
+      return Response.json({
+        ...(pageVersion === 1
+          ? { overview: { ...overview, pricedSubtotalUsd: "999" } }
+          : {}),
+        items: [holding("first" + pageVersion)],
+        quantitySnapshots: [
+          { accountId: id, wallet: "spot", state: "v" + pageVersion },
+        ],
+        nextCursor: "cursor" + pageVersion,
+      });
+    }
+    assert.equal(cursor, "cursor" + pageVersion);
+    if (pageVersion <= 2) {
+      return Response.json({ code: "holding_rows_changed" }, { status: 409 });
+    }
+    return Response.json({ items: [holding("last")], nextCursor: null });
+  };
+  const result = await api.latest(new AbortController().signal, [id]);
+  assert.equal(overviewReads, 1);
+  assert.equal(pageVersion, 3);
+  assert.deepEqual(
+    result.items.map((item) => item.itemKey),
+    ["first3", "last"],
+  );
+  assert.equal(result.quantitySnapshots[0].state, "v3");
+  assert.equal(result.overview.pricedSubtotalUsd, "800");
+});

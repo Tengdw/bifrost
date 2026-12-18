@@ -274,7 +274,13 @@ func (r reader) price(ctx context.Context, key priceKey) (priceSelection, error)
 	}
 	store := priceobservations.NewStore(r.tx)
 	target, asOf := r.request.TargetAt, r.request.AsOf
-	q, err := store.QuoteAt(ctx, key.instrument, key.provider, key.class, target, asOf)
+	var q *priceobservations.Observation
+	var err error
+	if r.request.CompletedClosing && !r.request.CurrentScope && target.Equal(asOf) && key.class == "us_equity" {
+		q, err = store.ClosingEquityQuote(ctx, key.instrument, target)
+	} else {
+		q, err = store.QuoteAt(ctx, key.instrument, key.provider, key.class, target, asOf)
+	}
 	if err != nil {
 		return priceSelection{}, err
 	}

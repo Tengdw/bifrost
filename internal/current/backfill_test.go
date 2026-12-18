@@ -838,3 +838,112 @@ func TestClosingBackfillPersistsProviderDeadlineWithPermissionFailure(t *testing
 	}
 	t.Fatal("missing persisted closing failure")
 }
+
+func TestCompletedClosingReadsVerifiedLiveQuoteReceivedAfterTarget(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	target := time.Date(2010, 7, 9, 23, 45, 0, 0, beijing)
+	prior := target.AddDate(0, 0, -1)
+	receipt := target.Add(time.Second)
+	now := receipt
+	svc.now = func() time.Time { return now }
+	account := historyAccount(t, pool, prior)
+	historyScope(t, pool, account, prior, "spot")
+	item := quantity.Holding{Identity: quantity.Identity{Key: "EQ_MU", Asset: "EQ_MU", InstrumentID: account},
+		Class: "us_equity", Quantity: decimal.NewFromInt(2)}
+	historyWallet(t, pool, account, prior, item)
+	historyWallet(t, pool, account, target, item)
+	item.Quantity = decimal.NewFromInt(9)
+	historyWallet(t, pool, account, receipt, item)
+
+	store := priceobservations.NewStore(pool)
+	key := priceobservations.Key{Instrument: "instrument:" + account, Scope: priceobservations.Shared}
+	for _, sample := range []struct {
+		target, receipt, selected time.Time
+		price                     int64
+	}{{prior, prior, time.Time{}, 100}, {target, receipt, target, 103}} {
+		quote := collection.Quote{Price: decimal.NewFromInt(sample.price), Source: "longbridge-regular-1m-close", Path: "MU/USD",
+			PricedAt: sample.target, ReceivedAt: sample.receipt, SelectedAt: sample.selected, MarketOpen: true,
+			ValidBefore: sample.target.Add(3 * time.Hour), TradingDay: sample.target.Format(dateLayout),
+			SourceSession: collection.EquityRegular}.WithUSDBasis("us_equity")
+		if _, err := store.Write(t.Context(), priceobservations.Observation{
+			Key: key, TargetAt: sample.target, AttemptedAt: sample.receipt, Origin: priceobservations.Live, Quote: &quote,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refetches int
+	source := equityClosingFixture{effective: target, closingPriceFixture: func(_ context.Context, req priceobservations.Request) ([]priceobservations.Observation, error) {
+		if req.Instrument == key.Instrument {
+			refetches++
+		}
+		return nil, nil
+	}}
+	svc.EnableClosingPriceBackfill(source)
+	point := "/api/v1/valuation?accountIds=" + account + "&targetAt=" + target.UTC().Format(time.RFC3339)
+	today := historyRequest(t, svc, point+"&basis=latest&asOf="+target.UTC().Format(time.RFC3339))
+	assertHistoryJSON(t, today, `"availableTotalUsd":null`)
+	assertHistoryJSON(t, historyRequest(t, svc, point), `"availableTotalUsd":null`)
+
+	now = dayStart(target).AddDate(0, 0, 1)
+	reopened := NewService(t.Context(), pool, nil)
+	reopened.IndependentSnapshots, reopened.now = true, svc.now
+	reopened.EnableClosingPriceBackfill(source)
+	for _, path := range []string{"/api/v1/calendar/2010-07-09?", "/api/v1/calendar?month=2010-07&", "/api/v1/performance?days=7&"} {
+		assertHistoryJSON(t, historyRequest(t, reopened, path+"accountIds="+account),
+			`"openingUsd":"200"`, `"closingUsd":"206"`, `"pnlUsd":"6"`)
+	}
+	assertHistoryJSON(t, historyRequest(t, reopened, point), `"availableTotalUsd":"206"`, `"origin":"live"`)
+	assertHistoryJSON(t, historyRequest(t, reopened, point+"&basis=latest&asOf="+target.UTC().Format(time.RFC3339)),
+		`"availableTotalUsd":null`)
+	for range 2 {
+		if err := reopened.CheckClosingPrices(t.Context(), now, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if refetches != 0 {
+		t.Fatalf("verified live closing quote requested again %d times", refetches)
+	}
+}
+
+func TestCompletedClosingRetainsObservationCutoffs(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	target := time.Date(2010, 7, 10, 23, 45, 0, 0, beijing)
+	svc.now = func() time.Time { return dayStart(target).AddDate(0, 0, 1) }
+	receipt := target.Add(time.Second)
+	for _, tt := range []struct {
+		name, class                                                string
+		roundOffset, selectionOffset, marketOffset, validityOffset time.Duration
+		unmarked                                                   bool
+	}{
+		{name: "old quote without a selection cutoff", class: "us_equity", validityOffset: time.Hour, unmarked: true},
+		{name: "different selection cutoff", class: "us_equity", selectionOffset: -time.Second, validityOffset: time.Hour},
+		{name: "earlier round", class: "us_equity", roundOffset: -15 * time.Minute, selectionOffset: -15 * time.Minute, validityOffset: time.Hour},
+		{name: "market time after close", class: "us_equity", marketOffset: time.Second, validityOffset: time.Hour},
+		{name: "expired at target", class: "us_equity", marketOffset: -time.Minute},
+		{name: "non-equity holding", class: "other", validityOffset: time.Hour},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			account := historyAccount(t, pool, target)
+			historyScope(t, pool, account, target, "spot")
+			historyWallet(t, pool, account, target, quantity.Holding{
+				Identity: quantity.Identity{Key: "SYNTH", Asset: "SYNTH", InstrumentID: account},
+				Class:    tt.class, Quantity: decimal.NewFromInt(2),
+			})
+			quote := collection.Quote{Price: decimal.NewFromInt(103), Source: "synthetic", Path: "SYNTH/USD",
+				PricedAt: target.Add(tt.marketOffset), ReceivedAt: receipt,
+				MarketOpen: true, ValidBefore: target.Add(tt.validityOffset), TradingDay: target.Format(dateLayout),
+				SourceSession: collection.EquityRegular}.WithUSDBasis("us_equity")
+			if !tt.unmarked {
+				quote.SelectedAt = target.Add(tt.selectionOffset)
+			}
+			if _, err := priceobservations.NewStore(pool).Write(t.Context(), priceobservations.Observation{
+				Key:      priceobservations.Key{Instrument: "instrument:" + account, Scope: priceobservations.Shared},
+				TargetAt: target.Add(tt.roundOffset), AttemptedAt: receipt, Origin: priceobservations.Live, Quote: &quote,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			assertHistoryJSON(t, historyRequest(t, svc, "/api/v1/calendar/2010-07-10?accountIds="+account),
+				`"closingUsd":null`)
+		})
+	}
+}

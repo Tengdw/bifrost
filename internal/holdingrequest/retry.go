@@ -178,9 +178,9 @@ func Do(ctx context.Context, scope, rateKey string, prepare func(context.Context
 
 // DoWithRetryDeadline limits retries to the time left before later sources
 // must start. A required source can reserve a short retry window after its
-// first HTTP timeout. The context deadline still bounds all attempts.
-func DoWithRetryDeadline(ctx context.Context, scope, rateKey string, retryDeadline time.Time, timeoutRetryWindow time.Duration, send func(context.Context) error) error {
-	return do(ctx, scope, rateKey, nil, nil, retryDeadline, timeoutRetryWindow, send)
+// first retryable HTTP failure. The context deadline still bounds all attempts.
+func DoWithRetryDeadline(ctx context.Context, scope, rateKey string, retryDeadline time.Time, firstFailureRetryWindow time.Duration, send func(context.Context) error) error {
+	return do(ctx, scope, rateKey, nil, nil, retryDeadline, firstFailureRetryWindow, send)
 }
 
 // DoWithCooldown shares endpoint cooldown with other users of the same client.
@@ -188,7 +188,7 @@ func DoWithCooldown(ctx context.Context, scope string, cooldown func() time.Time
 	return do(ctx, scope, "", cooldown, prepare, time.Time{}, 0, send)
 }
 
-func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), retryDeadline time.Time, timeoutRetryWindow time.Duration, send func(context.Context) error) (result error) {
+func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), retryDeadline time.Time, firstFailureRetryWindow time.Duration, send func(context.Context) error) (result error) {
 	w, _ := ctx.Value(walletKey{}).(*Wallet)
 	if w == nil {
 		return send(ctx)
@@ -218,6 +218,7 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		if err == nil {
 			return nil
 		}
+		failedAt := time.Now()
 		failure := Classified(err)
 		if !retryDeadline.IsZero() && failure.RetryAt.After(retryAt) {
 			// Retain the provider's deadline if admission later fails.
@@ -231,8 +232,13 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		if !sent || ctx.Err() != nil || w.progress.RetryCount >= maxRetries {
 			return err
 		}
-		if retryErr == nil && timeoutRetryWindow > 0 && failure.Code == Timeout {
-			cutoff := time.Now().Add(timeoutRetryWindow)
+		switch failure.Code {
+		case Timeout, UpstreamUnavailable, ConnectionInterrupted, RateLimited:
+		default:
+			return err
+		}
+		if retryErr == nil && firstFailureRetryWindow > 0 {
+			cutoff := failedAt.Add(firstFailureRetryWindow)
 			if deadline, ok := ctx.Deadline(); ok && deadline.Before(cutoff) {
 				cutoff = deadline
 			}
@@ -265,8 +271,6 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 			}
 		case RateLimited:
 			// After the first failure, the next attempt waits on the shared gate.
-		default:
-			return err
 		}
 		retryErr = err
 	}

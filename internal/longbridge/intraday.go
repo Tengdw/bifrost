@@ -58,7 +58,10 @@ func (c *Client) intraday(ctx context.Context, symbol string, openedAt, at time.
 	if response.Symbol != symbol {
 		return nil, errors.New("longbridge intraday: response symbol mismatch")
 	}
-	points := make([]pricePoint, 0, len(response.Lines))
+	if response.Lines == nil {
+		return nil, fmt.Errorf("longbridge intraday: missing lines: %w", holdingrequest.DecodeFailure(nil))
+	}
+	rows := make(minuteRows, len(response.Lines))
 	var unreadable, conflicting bool
 	for _, raw := range response.Lines {
 		start, timed := marketRowTime(raw)
@@ -72,25 +75,23 @@ func (c *Client) intraday(ctx context.Context, symbol string, openedAt, at time.
 		}
 		// 网关可将数字编码为字符串，逐行解码以免坏行丢掉其他分钟。
 		var line marketRow
-		if err := json.Unmarshal(raw, &line); err != nil {
+		evidence := minuteEvidence{}
+		if err := json.Unmarshal(raw, &line); err == nil && start.Unix()%60 == 0 {
+			if line.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
+				evidence = line.minuteEvidence(line.Price)
+			} else {
+				conflicting = true
+			}
+		}
+		if !rows.add(start, evidence) {
 			unreadable = true
-			continue
 		}
-		if !line.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
-			conflicting = true
-			continue
+	}
+	points := make([]pricePoint, 0, len(rows))
+	for start, evidence := range rows {
+		if evidence.valid && evidence.price.IsPositive() {
+			points = append(points, pricePoint{price: evidence.price, at: start})
 		}
-		volume, volumeErr := line.Volume.Int64()
-		if volumeErr == nil && volume == 0 {
-			continue
-		}
-		price, priceErr := decimal.NewFromString(line.Price.String())
-		if start.Unix()%60 != 0 || volumeErr != nil || volume < 0 ||
-			priceErr != nil || !price.IsPositive() {
-			unreadable = true
-			continue
-		}
-		points = append(points, pricePoint{price: price, at: start})
 	}
 	if len(points) == 0 {
 		if conflicting {

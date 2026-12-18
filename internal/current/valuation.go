@@ -64,7 +64,9 @@ func (s *Service) serveValuation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	request := valuation.Request{TargetAt: target, AsOf: asOf, AccountIDs: selected, CurrentScope: currentScope}
+	completedClosing := !currentScope && target.Equal(asOf) &&
+		target.Equal(closingTarget(dayStart(target))) && dayStart(target).Before(dayStart(now))
+	request := valuation.Request{TargetAt: target, AsOf: asOf, AccountIDs: selected, CurrentScope: currentScope, CompletedClosing: completedClosing}
 	key := newValuationAnchorKey(target, asOf, selected)
 	if currentScope {
 		if pin, ok := s.valuationAnchors.get(key, now); ok {

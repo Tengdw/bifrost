@@ -356,7 +356,7 @@ paths:
       - name: asOf
         in: query
         schema: {type: string, format: date-time}
-        description: 显式时点查询时限定实际观察和市场时刻，默认等于 targetAt。不得早于 targetAt，latest 也不得晚于服务端当前时间。首次发现标的后取得的合格行情可在该轮用于独立估值，实际截止时间须覆盖行情和数量观察。已验证的历史行情回补可以事后取得。
+        description: 显式时点查询时限定实际观察和市场时刻，默认等于 targetAt。不得早于 targetAt，latest 也不得晚于服务端当前时间。首次发现标的后取得的合格行情可在该轮用于独立估值，实际截止时间须覆盖行情和数量观察。已验证的历史行情回补可以事后取得。省略 basis 且 asOf 与 targetAt 同为已结束日期的北京时间 23:45 时，可采用同轮按新规核验、在目标时点有效且稍后取得的直接美股实采报价。
       - name: accountIds
         in: query
         style: form
@@ -642,7 +642,7 @@ paths:
               schema:
                 "$ref": "#/components/schemas/HoldingPage"
         '409':
-          description: 批次正在运行，或同批次的持仓行内容已变化（包括数量、报价状态或估值证据）。收到 holding_rows_changed 时丢弃已读页面并从无游标的第一页重读。
+          description: 批次正在运行，或同批次的持仓行内容已变化（包括数量、报价状态或估值证据）。收到 holding_rows_changed 时丢弃已读页面并从同批次无游标的第一页有限退避重读。
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}

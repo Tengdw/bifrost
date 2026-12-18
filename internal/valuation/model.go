@@ -26,6 +26,8 @@ type Request struct {
 	// CurrentScope selects accounts enabled at AsOf for the current dashboard.
 	// Observation targets are still bounded by TargetAt.
 	CurrentScope bool
+	// CompletedClosing permits a target-verified live equity quote that arrived after the historical close.
+	CompletedClosing bool
 	// Scopes pins the caller's recorded account and wallet scope, if supplied.
 	Scopes []AccountScope
 }
