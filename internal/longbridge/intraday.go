@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"bifrost/internal/collection"
 	"github.com/longbridge/openapi-go/quote"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	"github.com/shopspring/decimal"
@@ -58,14 +59,11 @@ func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, err
 	points := make([]pricePoint, 0, len(response.Lines))
 	for _, raw := range response.Lines {
 		// 网关可将数字编码为字符串，逐行解码以免坏行丢掉其他分钟。
-		var line struct {
-			Price, Timestamp, Volume json.Number
-			Session                  *quotev1.TradeSession `json:"trade_session"`
-		}
+		var line marketRow
 		if err := json.Unmarshal(raw, &line); err != nil {
 			continue
 		}
-		if line.Session != nil && *line.Session != quotev1.TradeSession_NORMAL_TRADE {
+		if !line.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
 			continue
 		}
 		seconds, timeErr := line.Timestamp.Int64()
@@ -81,24 +79,25 @@ func (c *Client) Intraday(ctx context.Context, symbol string) ([]pricePoint, err
 }
 
 func (c *Client) LatestPrice(ctx context.Context, symbol string) (pricePoint, error) {
-	api, err := c.quoteContext(ctx)
+	snapshot, err := c.quoteSnapshot(ctx, symbol)
 	if err != nil {
 		return pricePoint{}, err
 	}
-	quotes, err := marketRequest(ctx, "/quote/quotes", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
-		return api.Quote(ctx, []string{symbol})
-	})
+	if !snapshot.quote.tradeSession().matches(quotev1.TradeSession_NORMAL_TRADE, true) {
+		return pricePoint{}, fmt.Errorf("%w: invalid regular snapshot session", collection.ErrEquitySessionUnverified)
+	}
+	raw, err := snapshot.quote.field("last_done", "lastDone")
 	if err != nil {
-		return pricePoint{}, fmt.Errorf("longbridge quote: %w", safeQuoteError(err))
+		return pricePoint{}, err
 	}
-	if len(quotes) != 1 || quotes[0] == nil || quotes[0].Symbol != symbol {
-		return pricePoint{}, errors.New("longbridge quote: response symbol mismatch")
-	}
-	q := quotes[0]
-	// 美股常规报价在顶层，延长时段由独立字段返回。
-	if q.TradeStatus != quote.TradeStatus(quotev1.TradeStatus_NORMAL) ||
-		q.Timestamp <= 0 || q.LastDone == nil || !q.LastDone.IsPositive() {
+	var price decimal.Decimal
+	var seconds json.Number
+	if json.Unmarshal(raw, &price) != nil || json.Unmarshal(snapshot.quote["timestamp"], &seconds) != nil {
 		return pricePoint{}, nil
 	}
-	return pricePoint{price: *q.LastDone, at: time.Unix(q.Timestamp, 0).UTC()}, nil
+	stamp, err := seconds.Int64()
+	if err != nil || stamp <= 0 || !price.IsPositive() {
+		return pricePoint{}, nil
+	}
+	return pricePoint{price: price, at: time.Unix(stamp, 0).UTC()}, nil
 }

@@ -176,8 +176,8 @@ func Do(ctx context.Context, scope, rateKey string, prepare func(context.Context
 	return do(ctx, scope, rateKey, nil, prepare, time.Time{}, send)
 }
 
-// DoWithRetryDeadline admits retries only if a full HTTP attempt fits before
-// the cutoff. Initial admission and the timeout of an admitted send are separate.
+// DoWithRetryDeadline limits retries to the time left before later sources
+// must start. The initial request retains its separate deadline.
 func DoWithRetryDeadline(ctx context.Context, scope, rateKey string, retryDeadline time.Time, send func(context.Context) error) error {
 	return do(ctx, scope, rateKey, nil, nil, retryDeadline, send)
 }
@@ -213,7 +213,7 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 	var retryErr error
 	latest := w.latestStart(ctx, false)
 	for {
-		err, sent := w.attempt(ctx, scope, rateKey, key, retryErr, latest, cooldown, prepare, send)
+		err, sent := w.attempt(ctx, scope, rateKey, key, retryErr, latest, retryDeadline, cooldown, prepare, send)
 		if err == nil {
 			return nil
 		}
@@ -232,7 +232,8 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		}
 		latest = w.latestStart(ctx, true)
 		if !retryDeadline.IsZero() {
-			limit := retryDeadline.Add(-w.requestTimeout)
+			// Allow a short retry when a full attempt would consume another source's window.
+			limit := retryDeadline.Add(-min(w.requestTimeout/4, time.Second))
 			if latest.IsZero() || limit.Before(latest) {
 				latest = limit
 			}
@@ -301,7 +302,7 @@ func endpointHold(cooldown func() time.Time) blocked {
 	return blocked{}
 }
 
-func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoint, retryErr error, latest time.Time, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
+func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoint, retryErr error, latest, retryDeadline time.Time, cooldown func() time.Time, prepare func(context.Context) (func(bool), error), send func(context.Context) error) (error, bool) {
 	waitCtx, cancel := withLatestStart(ctx, latest)
 	defer cancel()
 	// A source's deadline can be earlier than the wallet's latest start.
@@ -415,7 +416,11 @@ func (w *Wallet) attempt(ctx context.Context, scope, rateKey string, key endpoin
 			return retryErr, false
 		}
 		w.progress.RetryCount = int(w.retries.Load())
-		request, cancelRequest := context.WithTimeout(context.WithValue(ctx, managedRequestKey{}, true), w.requestTimeout)
+		deadline := time.Now().Add(w.requestTimeout)
+		if retryErr != nil && !retryDeadline.IsZero() && retryDeadline.Before(deadline) {
+			deadline = retryDeadline
+		}
+		request, cancelRequest := context.WithDeadline(context.WithValue(ctx, managedRequestKey{}, true), deadline)
 		started := time.Now().UTC()
 		w.diagnostic.send(w.progress.RetryCount, started)
 		err = Run(request, func(request context.Context) error {

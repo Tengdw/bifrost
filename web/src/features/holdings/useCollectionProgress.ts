@@ -25,10 +25,19 @@ export function useCollectionProgress({
   else for (const id of selected) params.append("accountIds", id);
   if (includePriceDetails) params.set("includePriceDetails", "true");
   const query = params.toString();
+  const accountQuery = new URLSearchParams();
+  for (const id of selected) accountQuery.append("accountIds", id);
+  accountQuery.set("quantityOnly", "true");
+  const quantityQuery = accountQuery.toString();
+  const priceQuery = includePriceDetails
+    ? "pricesOnly=true&includePriceDetails=true"
+    : "pricesOnly=true";
   const [latest, setLatest] = useState<{
     query: string;
-    data?: CollectionProgressData;
-    error: boolean;
+    quantity?: CollectionProgressData["quantity"];
+    prices?: CollectionProgressData["prices"];
+    quantityError: boolean;
+    priceError: boolean;
   }>();
 
   useEffect(() => {
@@ -36,35 +45,81 @@ export function useCollectionProgress({
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
+    function show(
+      quantity?: CollectionProgressData["quantity"],
+      prices?: CollectionProgressData["prices"],
+    ) {
+      if (signal.aborted) return;
+      const validPrices = prices && (!includePriceDetails || prices.details);
+      setLatest({
+        query,
+        quantity,
+        prices: validPrices ? prices : undefined,
+        quantityError: !pricesOnly && !quantity,
+        priceError: !validPrices,
+      });
+    }
+    function unauthorized(error: unknown) {
+      if (error instanceof RequestError && error.status === 401) {
+        if (!signal.aborted) onUnauthorized();
+        return true;
+      }
+      return false;
+    }
+    async function readSeparately() {
+      const [quantity, prices] = await Promise.allSettled([
+        readCollectionProgress(quantityQuery, signal),
+        readCollectionProgress(priceQuery, signal),
+      ]);
+      if (signal.aborted) return;
+      if (
+        (quantity.status === "rejected" && unauthorized(quantity.reason)) ||
+        (prices.status === "rejected" && unauthorized(prices.reason))
+      )
+        return;
+      show(
+        quantity.status === "fulfilled" ? quantity.value.quantity : undefined,
+        prices.status === "fulfilled" ? prices.value.prices : undefined,
+      );
+    }
     async function poll() {
       try {
         const data = await readCollectionProgress(query, signal);
-        if (signal.aborted) return;
-        if (includePriceDetails && !data.prices.details) {
-          setLatest({ query, error: true });
-        } else {
-          setLatest({ query, data, error: false });
-        }
+        show(pricesOnly ? undefined : data.quantity, data.prices);
       } catch (error) {
-        if (signal.aborted) return;
-        if (error instanceof RequestError && error.status === 401) {
-          onUnauthorized();
-          return;
+        if (signal.aborted || unauthorized(error)) return;
+        if (
+          !pricesOnly &&
+          error instanceof RequestError &&
+          error.status === 503
+        ) {
+          await readSeparately();
+        } else {
+          show();
         }
-        setLatest({ query, error: true });
       }
-      timer = setTimeout(() => void poll(), 3000);
+      if (!signal.aborted) timer = setTimeout(() => void poll(), 3000);
     }
     void poll();
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [enabled, includePriceDetails, query, revision, onUnauthorized]);
+  }, [
+    enabled,
+    includePriceDetails,
+    onUnauthorized,
+    priceQuery,
+    pricesOnly,
+    quantityQuery,
+    query,
+    revision,
+  ]);
 
   return {
-    quantity: latest?.query === query ? latest.data?.quantity : undefined,
-    prices: latest?.data?.prices,
-    error: latest?.error,
+    quantity: latest?.query === query ? latest.quantity : undefined,
+    quantityError: latest?.query === query && latest.quantityError,
+    prices: latest?.prices,
+    error: latest?.priceError,
   };
 }

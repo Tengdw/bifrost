@@ -216,6 +216,16 @@ func (p *Provider) closeQuote(ctx context.Context, symbol string, closedAt time.
 
 func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData, symbol string, day sessions, at time.Time, targetAware bool) (collection.Quote, bool, error) {
 	openedAt := day.open
+	history, supportsHistory := p.client.(historicalMarketData)
+	checkMinute := targetAware && supportsHistory && !at.Before(openedAt.Add(time.Minute))
+	sources := 2 // 分时和快照
+	if targetAware {
+		sources++ // 常规快照不足时仍可查逐笔
+	}
+	if checkMinute {
+		sources++
+	}
+	planMarketSources(ctx, sources+1, false) // 含币种核对
 	key := securityDay{symbol: symbol + ".US", day: openedAt.Format(time.DateOnly)}
 	currency, ok, err := p.currencies.get(ctx, key, func() (string, bool, error) {
 		currency, err := client.Currency(ctx, key.symbol)
@@ -230,13 +240,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	}
 
 	window := sessionWindow{collection.EquityRegular, day.open, day.close, midnight(at)}
-	history, supportsHistory := p.client.(historicalMarketData)
-	checkMinute := targetAware && supportsHistory && !at.Before(openedAt.Add(time.Minute))
-	if checkMinute {
-		planMarketSources(ctx, 3, true)
-	} else {
-		planMarketSources(ctx, 2, false)
-	}
+	planMarketSources(ctx, sources, checkMinute)
 	source := "longbridge-intraday-minute-close"
 	var best pricePoint
 	var lines []pricePoint
@@ -284,7 +288,11 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	}
 	intradayErr = errors.Join(intradayErr, historyErr)
 	if best.at.IsZero() {
-		planMarketSources(ctx, 2, false)
+		fallbackSources := 1
+		if targetAware {
+			fallbackSources++
+		}
+		planMarketSources(ctx, fallbackSources, false)
 		source = "longbridge-regular-quote"
 		best, err = client.LatestPrice(ctx, key.symbol)
 		receivedAt = time.Now().UTC()

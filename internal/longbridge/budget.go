@@ -23,8 +23,8 @@ func targetRequestBudget(ctx context.Context) (context.Context, context.CancelFu
 		deadline = time.Now().Add(holdingrequest.DefaultTimeouts().Price)
 	}
 	attempt, start := holdingrequest.RequestWindow(ctx)
-	// 日历之后至少需要核对币种并读取两种行情证据。
-	budget := &marketBudget{remaining: 4, attempt: attempt}
+	// 日历尚未知时，预留币种、快照、逐笔、当前分钟、最多两段此前分钟和日 K。
+	budget := &marketBudget{remaining: 8, attempt: attempt}
 	bounded, cancel := context.WithDeadline(ctx, deadline.Add(-start))
 	return context.WithValue(bounded, targetBudgetKey{}, budget), cancel
 }
@@ -42,10 +42,6 @@ func planMarketSources(ctx context.Context, sources int, minutePending bool) {
 // retries. Only the preferred minute can bound an initial source's deadline.
 func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc, time.Time) {
 	deadline, _ := ctx.Deadline()
-	if path == "/quote/static-info" {
-		// 日历可能已由其他标的缓存，币种之后的行情仍需预留。
-		b.remaining = 3
-	}
 	b.remaining--
 	retryDeadline := deadline.Add(-time.Duration(max(0, b.remaining)) * b.attempt)
 	if path == "/quote/history-candlesticks" {
@@ -69,7 +65,8 @@ func parallelMinutes(ctx context.Context, intraday, history func(context.Context
 	}
 	source := func(work func(context.Context) error) func(context.Context) error {
 		return func(ctx context.Context) error {
-			child := &marketBudget{attempt: budget.attempt, remaining: 2}
+			// 两份分钟同时发出，各自给快照和逐笔保留时间。
+			child := &marketBudget{attempt: budget.attempt, remaining: budget.remaining - 1}
 			return work(context.WithValue(ctx, targetBudgetKey{}, child))
 		}
 	}
