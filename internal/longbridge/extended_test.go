@@ -447,8 +447,8 @@ func TestResolveLiveKeepsRegularTargetAfterClose(t *testing.T) {
 				t.Fatalf("resolve = %+v, %v", result, err)
 			}
 			if tt.wantSource == "" {
-				if result[0].Quote != nil || result[0].Reason != priceobservations.MissingEquity {
-					t.Fatalf("unverified prices must remain missing: %+v", result)
+				if result[0].Quote != nil || result[0].Reason != priceobservations.EquitySessionUnverified {
+					t.Fatalf("conflicting eligible-time trade must report an unverified session: %+v", result)
 				}
 				return
 			}

@@ -40,16 +40,24 @@ func planMarketSources(ctx context.Context, sources int, minutePending bool) {
 
 // source reserves full attempts for later sources when the budget permits.
 // An early failure can retry within its share when not all attempts fit.
-func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc, time.Time) {
+func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc, time.Time, time.Duration) {
 	deadline, _ := ctx.Deadline()
 	b.remaining--
 	now := time.Now()
 	later := time.Duration(max(0, b.remaining))
 	retryDeadline := deadline.Add(-later * b.attempt)
-	if path == "/quote/markets/trading-days" {
-		retryDeadline = now.Add(min(deadline.Sub(now), b.attempt))
-	} else if left := deadline.Sub(now); left > 0 && left < (later+1)*b.attempt {
+	if left := deadline.Sub(now); left > 0 && left < (later+1)*b.attempt {
 		retryDeadline = now.Add(left / (later + 1))
+	}
+	var timeoutRetryWindow time.Duration
+	// Neither the calendar nor currency has a fallback. Keep a short retry
+	// window after the first HTTP timeout, including when admission queued.
+	switch path {
+	case "/quote/markets/trading-days":
+		retryDeadline = now.Add(min(deadline.Sub(now), b.attempt))
+		timeoutRetryWindow = b.attempt / 2
+	case "/quote/static-info":
+		timeoutRetryWindow = b.attempt / 2
 	}
 	if path == "/quote/history-candlesticks" {
 		b.minutePending = false
@@ -57,10 +65,10 @@ func (b *marketBudget) source(ctx context.Context, path string) (context.Context
 	if b.minutePending {
 		sourceDeadline := deadline.Add(-b.attempt)
 		bounded, cancel := context.WithDeadline(ctx, sourceDeadline)
-		return bounded, cancel, retryDeadline
+		return bounded, cancel, retryDeadline, timeoutRetryWindow
 	}
 	bounded, cancel := context.WithCancel(ctx)
-	return bounded, cancel, retryDeadline
+	return bounded, cancel, retryDeadline, timeoutRetryWindow
 }
 
 // parallelMinutes uses separate source deadlines within the same target budget.

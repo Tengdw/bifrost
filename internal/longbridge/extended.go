@@ -130,7 +130,7 @@ func (p *Provider) extendedQuote(ctx context.Context, symbol string, day session
 		return collection.Quote{}, false, err
 	}
 	// 快照可能是在目标之后才更新。逐笔必须覆盖时段起点，才能确认目标前无成交。
-	if !tradesVerifyNoSessionTrades(trades, window) {
+	if !day.tradesVerifyNoSessionTrades(trades, window) {
 		return collection.Quote{}, false, collection.ErrEquitySessionUnverified
 	}
 	q, ok, err := p.priorSessionQuote(ctx, symbol, day, day.lastClose(at), at, prices, trades, collection.EquityNoTrades, nil)
@@ -229,7 +229,7 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 	validBefore := day.closeValidBefore(at)
 	windows := day.priorExtendedWindows(closedAt, at)
 	for i, window := range windows {
-		point, verificationErr := priorSessionTrade(prices, window, at, trades)
+		point, verificationErr := day.priorSessionTrade(prices, window, at, trades)
 		sources := 1
 		// 这一段若有成交或已有不可恢复的核验错误，不会再查询更早证据。
 		if point.at.IsZero() && sourceErr == nil && verificationErr == nil {
@@ -292,11 +292,11 @@ func latestSessionTick(trades []sessionTick, window sessionWindow) (pricePoint, 
 			}
 			continue
 		}
-		if !tick.price.IsPositive() || !tick.session.present || tick.session.invalid {
+		if !tick.price.IsPositive() || !tick.session.matches(wireSessionFor(window.session), false) {
 			err = collection.ErrEquitySessionUnverified
 			continue
 		}
-		if tick.session.value == wireSessionFor(window.session) && tick.at.After(latest.at) {
+		if tick.at.After(latest.at) {
 			latest = tick.pricePoint
 			latest.fromTrades = true
 		}
@@ -304,13 +304,13 @@ func latestSessionTick(trades []sessionTick, window sessionWindow) (pricePoint, 
 	return latest, err
 }
 
-func priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Time, trades []sessionTick) (pricePoint, error) {
+func (day sessions) priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Time, trades []sessionTick) (pricePoint, error) {
 	point, err := sessionTrade(prices, window, at)
 	if tick, _ := latestSessionTick(trades, window); tick.at.After(point.at) {
 		return tick, nil
 	}
 	// Absence requires both session snapshot evidence and trade coverage.
-	if err == nil || errors.Is(err, errEmptyExtendedQuote) && tradesVerifyNoSessionTrades(trades, window) {
+	if err == nil || errors.Is(err, errEmptyExtendedQuote) && day.tradesVerifyNoSessionTrades(trades, window) {
 		return point, nil
 	}
 	return point, errors.Join(collection.ErrEquitySessionUnverified, err)
@@ -455,7 +455,7 @@ type sessionTick struct {
 	session wireSession
 }
 
-func tradesVerifyNoSessionTrades(trades []sessionTick, window sessionWindow) bool {
+func (day sessions) tradesVerifyNoSessionTrades(trades []sessionTick, window sessionWindow) bool {
 	coversStart := false
 	for _, tick := range trades {
 		inWindow := window.contains(tick.at)
@@ -463,8 +463,14 @@ func tradesVerifyNoSessionTrades(trades []sessionTick, window sessionWindow) boo
 		if tick.at.IsZero() || inWindow || matchesSession && window.sameTradingDay(tick.at) {
 			return false
 		}
-		if tick.at.Before(window.start) && tick.price.IsPositive() && tick.session.present && !tick.session.invalid {
-			coversStart = true
+		if !coversStart && tick.at.Before(window.start) && tick.price.IsPositive() {
+			at := tick.at.In(window.day.Location())
+			tickDay := sessionsOn(day.calendar, midnight(at))
+			session := collection.EquityRegular
+			if !tickDay.regularAt(at) {
+				session = tickDay.extendedWindow(at).session
+			}
+			coversStart = session != "" && tick.session.matches(wireSessionFor(session), false)
 		}
 	}
 	return coversStart

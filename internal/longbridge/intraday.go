@@ -1,6 +1,7 @@
 package longbridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +39,7 @@ func (c *Client) Currency(ctx context.Context, symbol string) (string, error) {
 	return infos[0].Currency, nil
 }
 
-func (c *Client) intraday(ctx context.Context, symbol string, at time.Time) ([]pricePoint, error) {
+func (c *Client) intraday(ctx context.Context, symbol string, openedAt, at time.Time) ([]pricePoint, error) {
 	api, err := c.quoteContext(ctx)
 	if err != nil {
 		return nil, err
@@ -58,26 +59,46 @@ func (c *Client) intraday(ctx context.Context, symbol string, at time.Time) ([]p
 		return nil, errors.New("longbridge intraday: response symbol mismatch")
 	}
 	points := make([]pricePoint, 0, len(response.Lines))
+	var unreadable, conflicting bool
 	for _, raw := range response.Lines {
 		start, timed := marketRowTime(raw)
-		if !timed || start.Add(time.Minute).After(at) {
+		if !timed {
+			unreadable = true
+			continue
+		}
+		end := start.Add(time.Minute)
+		if start.Before(openedAt) || end.After(at) || at.Sub(end) > 5*time.Minute {
 			continue
 		}
 		// 网关可将数字编码为字符串，逐行解码以免坏行丢掉其他分钟。
 		var line marketRow
 		if err := json.Unmarshal(raw, &line); err != nil {
+			unreadable = true
 			continue
 		}
 		if !line.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
+			conflicting = true
 			continue
 		}
 		volume, volumeErr := line.Volume.Int64()
+		if volumeErr == nil && volume == 0 {
+			continue
+		}
 		price, priceErr := decimal.NewFromString(line.Price.String())
-		if start.Unix()%60 != 0 || volumeErr != nil || volume <= 0 ||
+		if start.Unix()%60 != 0 || volumeErr != nil || volume < 0 ||
 			priceErr != nil || !price.IsPositive() {
+			unreadable = true
 			continue
 		}
 		points = append(points, pricePoint{price: price, at: start})
+	}
+	if len(points) == 0 {
+		if conflicting {
+			return nil, collection.ErrEquitySessionUnverified
+		}
+		if unreadable {
+			return nil, holdingrequest.DecodeFailure(nil)
+		}
 	}
 	return points, nil
 }
@@ -97,6 +118,9 @@ func (c *Client) LatestPrice(ctx context.Context, symbol string) (pricePoint, er
 	stampField := snapshot.quote["timestamp"]
 	if len(raw) == 0 && len(stampField) == 0 {
 		return pricePoint{}, nil
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return pricePoint{}, fmt.Errorf("longbridge regular snapshot last_done: %w", holdingrequest.DecodeFailure(nil))
 	}
 	var price decimal.Decimal
 	var seconds json.Number

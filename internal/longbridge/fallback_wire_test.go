@@ -3,13 +3,14 @@ package longbridge
 import (
 	"context"
 	"encoding/json"
-
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"bifrost/internal/collection"
 	"bifrost/internal/exchange"
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/priceobservations"
@@ -198,5 +199,80 @@ func TestClosedMarketShortMinuteRetryLeavesTimeForRegularClose(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestClosedMarketRequiresCalendarVerifiedTradeCoverage(t *testing.T) {
+	target := parseClientTime(t, "2026-07-11T15:45:00Z")
+	friday := parseClientTime(t, "2026-07-10T04:00:00Z")
+	for _, tt := range []struct {
+		name, tradeAt, row string
+		session            int
+		verified           bool
+	}{
+		{"regular before close", "2026-07-10T19:00:00Z", "", 0, true},
+		{"overnight on its trading date", "2026-07-10T02:00:00Z", "", 3, true},
+		{"overnight label during regular hours", "2026-07-10T19:00:00Z", "", 3, false},
+		{"overnight label after an actual close at 4am", "2026-07-10T08:05:00Z", "", 3, false},
+		{"overnight on Saturday", "2026-07-04T06:00:00Z", "", 3, false},
+		{"regular on Sunday", "2026-07-05T19:00:00Z", "", 0, false},
+		{"regular during the previous half-day post-market", "2026-07-09T19:00:00Z", "", 0, false},
+		{"post-market during the previous half-day post-market", "2026-07-09T19:00:00Z", "", 2, true},
+		{"post-market after the previous half-day closes at 5pm", "2026-07-09T22:00:00Z", "", 2, false},
+		{"missing trade volume", "2026-07-10T19:00:00Z", `,"volume":null`, 0, false},
+		{"trade after target", "2026-07-11T16:00:00Z", "", 0, false},
+	} {
+		for _, entry := range []string{"live", "closing"} {
+			t.Run(tt.name+"/"+entry, func(t *testing.T) {
+				dailyRequests := 0
+				client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+					var body string
+					switch req.URL.Path {
+					case "/quote/markets/trading-days":
+						body = `{"trade_day":["20260710","20260713"],"half_trade_day":["20260709"]}`
+					case "/quote/static-info":
+						body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+					case "/quote/quotes":
+						body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"timestamp":0,"last_done":"0","volume":0}}]}`
+					case "/quote/trades":
+						volume := tt.row
+						if volume == "" {
+							volume = `,"volume":1`
+						}
+						tradedAt := parseClientTime(t, tt.tradeAt)
+						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"timestamp":%d,"price":"100","trade_session":%d%s}]}`, tradedAt.Unix(), tt.session, volume)
+					case "/quote/history-candlesticks":
+						var args struct{ Period string }
+						if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+							t.Fatal(err)
+						}
+						body = `{"symbol":"MU.US","candlesticks":[]}`
+						if args.Period == "DAY" {
+							dailyRequests++
+							body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":%d,"close":"100","volume":42}]}`, friday.Unix())
+						}
+					default:
+						t.Fatalf("unexpected quote request %s", req.URL.Path)
+					}
+					return http.StatusOK, `{"code":0,"data":` + body + `}`
+				})
+				p := NewProviderWithExtendedTrades(client, target)
+				obs, err := resolveEquityAtCollectionEntry(t.Context(), p, target, entry)
+				if len(obs) != 1 {
+					t.Fatalf("obs=%+v err=%v", obs, err)
+				}
+				q := obs[0].Quote
+				unverified := obs[0].Reason == priceobservations.EquitySessionUnverified
+				if entry == "closing" {
+					unverified = errors.Is(err, collection.ErrEquitySessionUnverified)
+				}
+				if !tt.verified && (q != nil || dailyRequests != 0 || !unverified) {
+					t.Errorf("trade did not verify post-market coverage: obs=%+v dailyRequests=%d err=%v", obs, dailyRequests, err)
+				}
+				if tt.verified && (err != nil || q == nil || q.Price.String() != "100" || dailyRequests != 1) {
+					t.Errorf("verified no-trade control expected regular close: quote=%+v dailyRequests=%d err=%v", q, dailyRequests, err)
+				}
+			})
+		}
 	}
 }

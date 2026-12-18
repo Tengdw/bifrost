@@ -23,7 +23,7 @@ type MarketData interface {
 
 type intradayMarketData interface {
 	Currency(ctx context.Context, symbol string) (string, error)
-	intraday(ctx context.Context, symbol string, at time.Time) ([]pricePoint, error)
+	intraday(ctx context.Context, symbol string, openedAt, at time.Time) ([]pricePoint, error)
 	LatestPrice(ctx context.Context, symbol string) (pricePoint, error)
 }
 
@@ -40,6 +40,7 @@ type Provider struct {
 
 type sessions struct {
 	open, close, previousClose, nextOpen time.Time
+	calendar                             map[string]bool
 }
 
 type securityDay struct {
@@ -247,7 +248,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	var receivedAt time.Time
 	readIntraday := func(ctx context.Context) error {
 		var err error
-		lines, err = client.intraday(ctx, key.symbol, at)
+		lines, err = client.intraday(ctx, key.symbol, openedAt, at)
 		receivedAt = time.Now().UTC()
 		return err
 	}
@@ -342,11 +343,8 @@ func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessio
 		slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "trading_days", "reason", applog.FailureReason(err))
 		return sessions{}, false, err
 	}
-	var day sessions
-	if half, ok := days[today.Format(time.DateOnly)]; ok {
-		day.open = regularOpen(today)
-		day.close = regularClose(today, half)
-	}
+	day := sessionsOn(days, today)
+	day.calendar = days
 	for prior := today.AddDate(0, 0, -1); !prior.Before(start); prior = prior.AddDate(0, 0, -1) {
 		if half, ok := days[prior.Format(time.DateOnly)]; ok {
 			day.previousClose = regularClose(prior, half)
@@ -360,6 +358,21 @@ func (p *Provider) tradingSessions(ctx context.Context, today time.Time) (sessio
 		}
 	}
 	return day, !day.close.IsZero() || !day.previousClose.IsZero(), nil
+}
+
+// sessionsOn uses the actual trading date and the next calendar date,
+// including the next date's opening for overnight session recognition.
+func sessionsOn(calendar map[string]bool, day time.Time) sessions {
+	var result sessions
+	if half, ok := calendar[day.Format(time.DateOnly)]; ok {
+		result.open = regularOpen(day)
+		result.close = regularClose(day, half)
+	}
+	tomorrow := day.AddDate(0, 0, 1)
+	if _, ok := calendar[tomorrow.Format(time.DateOnly)]; ok {
+		result.nextOpen = regularOpen(tomorrow)
+	}
+	return result
 }
 
 func (s sessions) lastClose(at time.Time) time.Time {
