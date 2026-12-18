@@ -311,3 +311,20 @@ git diff --check
 - Go 1.25.7、PostgreSQL 18.1、`TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...`。通过 22 个包、859 项（含子用例）。先停止全量实例，再直接以 `require_escalated` 运行三项自启库迁移。三项均通过。
 - 全部 16 套正式 Chromium、离线浏览器、Web lint、Prettier、17 项 Web 单测及正式与离线生产构建通过。合成应用烟测通过双账号采集、混合 Binance / OKX 刷新、OKX 区域绑定与轮换、Passkey 及 1440、768、390 px 视口。
 - `go vet ./...`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、`git diff --check` 通过。数据库均使用独有 Unix socket，禁用 TCP，一次仅运行一个实例。验证结束后本轮实例和临时应用已停止，前后 31 个 SysV 共享内存段 ID 一致。验收范围为模拟行情与合成账号，真实行情权限及夜盘未实测。
+
+
+### 2026-12-18 第十三轮审查修复复验
+
+在独立工作树 `codex/price-fix13` 实施。集成分支最新提交 `d81a6ef6315c2d69d5405409ef03424d5adeaeb6` 已包含在本次验证的修复提交 `f2de80ae382384d49aad5e97a16ca38f5b7f0369` 中。使用专项 Testing Decisions 已确认的实采、历史取价、23:45 日终回补、持久化后受保护读取和正式浏览器入口。
+
+| 审查项 | 回归结果 |
+| --- | --- |
+| Standards P1 · 日历和来源重试准入 | 基线在默认 60 秒预算内，日历首发 HTTP 408 后实采和 23:45 回补均未再请求日历。修复后日历先获得短重试窗口，时段已知后再分配余量。`TestTargetSourcesRetryImmediateTimeoutAndKeepLaterWindows` 逐路由对照日历、USD 币种、常规分时和历史分钟、常规快照与逐笔、扩展币种、快照、逐笔和分钟，以及休市日 K。实采与历史均拾取 103 USD，并可读到耗时 9.5 秒的后续证据，仍为落库保留至少 5 秒。复验单源慢请求、403 归因、供应商 600 秒及更长退避、共享重试额度与并行分钟。 |
+| Standards P2 · 常规快照解码 | `TestMalformedRegularSnapshotReportsDecodeFailure` 对照合法零价和对象类型的价格或时间戳。类型错误按无效响应处理，实采可见行情源失败，回补保留无效响应原因。独立逐笔有合格 103 USD 时仍可用于两入口。 |
+| Spec P1 · 行情证据截止 | `TestFutureRowsCannotSuppressEligibleTargetEvidence` 覆盖常规和扩展逐笔、实时分时、常规和扩展历史分钟。目标后才完成的分钟和秒级成交在候选字段核验前排除，即使字段畸形或没有时段，仍保留目标前的合格 103 USD。 |
+| Spec P1 · 已结束扩展时段 | `TestClosedFallbackRequiresPostMarketSnapshotAndTrades` 在周末实采和 23:45 回补复现仅有常规逐笔及空分钟时误取 100 USD。修复后盘后快照缺失时保留时段未核验，查询常规日 K 的次数为零。全零快照和覆盖盘后起点的逐笔共同确认无成交时，两入口仍采用 100 USD。既有用例复验独立盘后逐笔或分钟可恢复 103 USD，以及未核验夜盘不能被更早的盘后成交覆盖。 |
+| Standards P3、Spec P3 · 分读与轮询 | 正式 Chromium 先复现双进度 503 后价格与数量一起卡在加载。修复后数量和价格各自提交结果、限制每次请求为 5 秒、每次完成后独立轮询。对照两个方向的挂起，一侧超时期间另一侧可首次显示并继续刷新，慢侧也可在下次读取恢复。既有单侧 503、过期响应、账号切换和历史读回复验通过。 |
+
+- PostgreSQL 18.1 使用本轮专属 Unix socket，关闭 TCP。Go 1.25.7 和 `TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...`，22 个包通过，共 907 项（含子用例）。同一隔离实例内另用空库执行三项 UTC 回归。停库后串行通过从 024 升级、047 保留旧观察和拒绝并发迁移。
+- 16 套正式 Chromium、离线浏览器、17 项 Web 单测、Web lint、Prettier、正式及离线生产构建通过。本地合成应用烟测通过双币安账号采集、混合 Binance / OKX、区域绑定和密钥轮换、Passkey 及 1440、768、390 px 视口。
+- `go vet`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、Compose YAML 解析和 `git diff --check` 通过。全量测试、迁移和合成烟测一次只运行一个 PostgreSQL 进程树。完成后应用与数据库均已停止，前后 31 个 SysV 共享内存段 ID 一致。验收使用合成账号、隔离库和 mock 行情。真实账户权限及夜盘尚未实测。

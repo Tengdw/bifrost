@@ -23,7 +23,7 @@ type MarketData interface {
 
 type intradayMarketData interface {
 	Currency(ctx context.Context, symbol string) (string, error)
-	Intraday(ctx context.Context, symbol string) ([]pricePoint, error)
+	intraday(ctx context.Context, symbol string, at time.Time) ([]pricePoint, error)
 	LatestPrice(ctx context.Context, symbol string) (pricePoint, error)
 }
 
@@ -247,7 +247,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	var receivedAt time.Time
 	readIntraday := func(ctx context.Context) error {
 		var err error
-		lines, err = client.Intraday(ctx, key.symbol)
+		lines, err = client.intraday(ctx, key.symbol, at)
 		receivedAt = time.Now().UTC()
 		return err
 	}
@@ -306,9 +306,9 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 		}
 		// 只有缺少合格分钟时才比较常规快照和逐笔，选择最近且已结束的一秒。
 		if targetAware && best.at.Before(at.Truncate(time.Second).Add(-time.Second)) {
-			trades, tradesErr := p.sessionTrades(ctx, symbol)
-			intradayErr = errors.Join(intradayErr, tradesErr)
-			tick := latestSessionTick(trades, window, at)
+			trades, tradesErr := p.sessionTrades(ctx, symbol, at)
+			tick, evidenceErr := latestSessionTick(trades, window)
+			intradayErr = errors.Join(intradayErr, tradesErr, evidenceErr)
 			if tick.at.After(best.at) && validIntradayPrice(tick.price, tick.at, openedAt, at) {
 				best, source, receivedAt = tick, "longbridge-regular-trade", tick.receivedAt
 			}

@@ -80,7 +80,7 @@ func TestEmptyExtendedSessionUsesVerifiedPreviousTrade(t *testing.T) {
 					if tt.overnightTrade != "" {
 						overnight = fmt.Sprintf(`{"last_done":"104","timestamp":"%d","volume":"1"}`, parseClientTime(t, tt.overnightTrade).Unix())
 					}
-					post := "null"
+					post := `{"last_done":"0","timestamp":"0","volume":"0"}`
 					if tt.postAvailable {
 						post = fmt.Sprintf(`{"last_done":"103","timestamp":"%d","volume":"7"}`, fridayTrade.Unix())
 					}
@@ -171,7 +171,7 @@ func TestUnverifiedCompletedOvernightCannotUseOlderPostMarketQuote(t *testing.T)
 		{"independent overnight minute",
 			fmt.Sprintf(`{"price":"104","timestamp":"%d","volume":"1","trade_session":2}`, overnight.Unix()),
 			fmt.Sprintf(`{"close":"104","timestamp":"%d","volume":"1","trade_session":3}`, overnight.Unix()), "104"},
-		{"independent coverage confirms no overnight trades", "", "", "103"},
+		{"snapshot and coverage confirm no overnight trades", "", "", "103"},
 	} {
 		for _, entry := range []string{"live", "historical"} {
 			t.Run(tt.name+"/"+entry, func(t *testing.T) {
@@ -183,7 +183,7 @@ func TestUnverifiedCompletedOvernightCannotUseOlderPostMarketQuote(t *testing.T)
 					case "/quote/static-info":
 						body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 					case "/quote/quotes":
-						snapshot := "null"
+						snapshot := `{"last_done":"0","timestamp":"0","volume":"0"}`
 						if tt.ticks != "" {
 							snapshot = fmt.Sprintf(`{"timestamp":"%d","volume":"1"}`, overnight.Unix())
 						}
@@ -272,6 +272,9 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 						return http.StatusOK, `{"code":0,"data":{"secu_quote":[{"symbol":"OTHER.US","trade_status":0}]}}`
 					}
 					body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+					if tt.wantPrice == "100" {
+						body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":"0","timestamp":"0","volume":"0"}}]}`
+					}
 					if tt.snapshot != "" {
 						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":{"last_done":%q,"timestamp":"%d","volume":"1"}}]}`, tt.snapshot, trade.Add(-time.Minute).Unix())
 					}

@@ -23,8 +23,8 @@ func targetRequestBudget(ctx context.Context) (context.Context, context.CancelFu
 		deadline = time.Now().Add(holdingrequest.DefaultTimeouts().Price)
 	}
 	attempt, start := holdingrequest.RequestWindow(ctx)
-	// 日历尚未知时，预留币种、快照、逐笔、当前分钟、最多两段此前分钟和日 K。
-	budget := &marketBudget{remaining: 8, attempt: attempt}
+	// 先核验交易日历，取得实际时段后再规划行情来源。
+	budget := &marketBudget{remaining: 1, attempt: attempt}
 	bounded, cancel := context.WithDeadline(ctx, deadline.Add(-start))
 	return context.WithValue(bounded, targetBudgetKey{}, budget), cancel
 }
@@ -38,12 +38,19 @@ func planMarketSources(ctx context.Context, sources int, minutePending bool) {
 	}
 }
 
-// source reserves full attempts for the other planned sources before admitting
-// retries. Only the preferred minute can bound an initial source's deadline.
+// source reserves full attempts for later sources when the budget permits.
+// An early failure can retry within its share when not all attempts fit.
 func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc, time.Time) {
 	deadline, _ := ctx.Deadline()
 	b.remaining--
-	retryDeadline := deadline.Add(-time.Duration(max(0, b.remaining)) * b.attempt)
+	now := time.Now()
+	later := time.Duration(max(0, b.remaining))
+	retryDeadline := deadline.Add(-later * b.attempt)
+	if path == "/quote/markets/trading-days" {
+		retryDeadline = now.Add(min(deadline.Sub(now), b.attempt))
+	} else if left := deadline.Sub(now); left > 0 && left < (later+1)*b.attempt {
+		retryDeadline = now.Add(left / (later + 1))
+	}
 	if path == "/quote/history-candlesticks" {
 		b.minutePending = false
 	}

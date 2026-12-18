@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"bifrost/internal/collection"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
@@ -99,6 +100,7 @@ func (row *marketRow) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
+	row.Session = fields.tradeSession()
 	for key, dest := range map[string]*json.Number{
 		"timestamp": &row.Timestamp, "close": &row.Close, "volume": &row.Volume, "price": &row.Price,
 	} {
@@ -108,6 +110,19 @@ func (row *marketRow) UnmarshalJSON(data []byte) error {
 			}
 		}
 	}
-	row.Session = fields.tradeSession()
 	return nil
+}
+
+// marketRowTime reads the timestamp alone so rows outside the cutoff do not
+// need to satisfy the candidate evidence schema.
+func marketRowTime(raw json.RawMessage) (time.Time, bool) {
+	var row struct{ Timestamp json.Number }
+	if json.Unmarshal(raw, &row) != nil {
+		return time.Time{}, false
+	}
+	seconds, err := row.Timestamp.Int64()
+	if err != nil || seconds <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(seconds, 0).UTC(), true
 }

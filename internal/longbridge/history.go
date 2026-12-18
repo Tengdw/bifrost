@@ -2,6 +2,7 @@ package longbridge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 type historicalMarketData interface {
 	Currency(context.Context, string) (string, error)
 	historicalClose(context.Context, string, time.Time, time.Time, string) (decimal.Decimal, error)
-	historyCandlesForSession(context.Context, string, time.Time, string, int) ([]marketRow, error)
+	historyCandlesForSession(context.Context, string, time.Time, string, int) ([]json.RawMessage, error)
 }
 
 // HistoricalQuote retrieves fresh evidence using the policy in effect at the target.
@@ -90,24 +91,26 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 	}
 	var best pricePoint
 	seen := make(map[int64]struct{})
-	for _, bar := range bars {
-		unix, timeErr := bar.Timestamp.Int64()
-		start := time.Unix(unix, 0)
-		end := start.Add(time.Minute)
-		if timeErr != nil || unix <= 0 {
+	for _, raw := range bars {
+		start, timed := marketRowTime(raw)
+		if !timed {
 			return collection.Quote{}, false, fmt.Errorf("%w: missing minute time", collection.ErrEquitySessionUnverified)
 		}
-		if end.After(at) {
+		end := start.Add(time.Minute)
+		if end.After(at) || regular && at.Sub(end) > 5*time.Minute {
 			continue
 		}
+		var bar marketRow
+		decodeErr := json.Unmarshal(raw, &bar)
 		if !window.contains(start) {
 			if bar.Session.matches(quotev1.TradeSession(session), false) && window.sameTradingDay(start) {
 				return collection.Quote{}, false, fmt.Errorf("%w: minute outside its session", collection.ErrEquitySessionUnverified)
 			}
 			continue
 		}
-		if unix%60 != 0 || end.After(window.end) || !bar.Session.matches(quotev1.TradeSession(session), regular) {
-			return collection.Quote{}, false, fmt.Errorf("%w: invalid minute session", collection.ErrEquitySessionUnverified)
+		unix := start.Unix()
+		if decodeErr != nil || unix%60 != 0 || end.After(window.end) || !bar.Session.matches(quotev1.TradeSession(session), regular) {
+			return collection.Quote{}, false, fmt.Errorf("%w: invalid minute evidence", collection.ErrEquitySessionUnverified)
 		}
 		if _, exists := seen[unix]; exists {
 			return collection.Quote{}, false, fmt.Errorf("%w: duplicate minute", collection.ErrEquitySessionUnverified)
@@ -120,9 +123,6 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 		price, priceErr := decimal.NewFromString(bar.Close.String())
 		if volumeErr != nil || volume < 0 || priceErr != nil || !price.IsPositive() {
 			return collection.Quote{}, false, fmt.Errorf("%w: incomplete minute trade", collection.ErrEquitySessionUnverified)
-		}
-		if regular && !validIntradayPrice(price, end, window.start, at) {
-			continue
 		}
 		if end.After(best.at) {
 			best = pricePoint{price: price, at: end}
@@ -139,11 +139,11 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 }
 
 // The SDK discards the response symbol when it returns history candles.
-func (c *Client) historyCandles(ctx context.Context, symbol string, date time.Time, period string) ([]marketRow, error) {
+func (c *Client) historyCandles(ctx context.Context, symbol string, date time.Time, period string) ([]json.RawMessage, error) {
 	return c.historyCandlesForSession(ctx, symbol, date, period, 0)
 }
 
-func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, date time.Time, period string, session int) ([]marketRow, error) {
+func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, date time.Time, period string, session int) ([]json.RawMessage, error) {
 	api, err := c.quoteContext(ctx)
 	if err != nil {
 		return nil, err
@@ -155,7 +155,7 @@ func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, da
 	}
 	var result struct {
 		Symbol       string
-		Candlesticks []marketRow
+		Candlesticks []json.RawMessage
 	}
 	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, api.http.Post(ctx, path, request, &result)
@@ -179,10 +179,14 @@ func (c *Client) historicalClose(ctx context.Context, symbol string, date, start
 	}
 	var price decimal.Decimal
 	matched := false
-	for _, candle := range candles {
-		unix, err := candle.Timestamp.Int64()
-		if err != nil || unix != start.Unix() {
+	for _, raw := range candles {
+		stamp, timed := marketRowTime(raw)
+		if !timed || stamp.Unix() != start.Unix() {
 			continue
+		}
+		var candle marketRow
+		if err := json.Unmarshal(raw, &candle); err != nil {
+			return decimal.Zero, fmt.Errorf("%w: invalid historical candle", collection.ErrEquitySessionUnverified)
 		}
 		if !candle.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
 			return decimal.Zero, fmt.Errorf("%w: non-regular historical candle", collection.ErrEquitySessionUnverified)
