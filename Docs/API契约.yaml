@@ -815,7 +815,7 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Problem"
-      description: 省略 wallets 表示每个账号的全部采集范围。每个账号/钱包分别返回 batchId、状态和适用的 targetAt。可按批次读取同目标时点的独立观察，顶部价格进度的时点以工作区实际开始的行情任务为准。
+      description: 省略 wallets 表示每个账号的全部采集范围。每个账号/钱包分别返回 batchId、状态和适用的 targetAt。可按批次读取同目标时点的独立观察，每项的 priceTargetAt 相同，来自工作区最近一个已记录的实采价格轮次，与价格进度口径一致。无行情任务或辅助读取未及时完成时为 null。
       requestBody:
         required: true
         content:
@@ -1191,6 +1191,7 @@ components:
         fxMarketAt: {type: string, format: date-time, description: 汇率腿的市场时刻。市场和汇率两腿均受实际估值截止约束。}
         receivedAt: {type: string, format: date-time}
         attemptedAt: {type: string, format: date-time}
+        validBefore: {type: string, format: date-time, description: 所用报价已记录的失效时点，沿用时保留原时点。}
         tradingDay: {type: string, description: 美股行情所属的纽约交易日，夜盘归入次一交易日。}
         sourceSession:
           type: string
@@ -2015,6 +2016,7 @@ components:
       - accountId
       - wallet
       - state
+      - priceTargetAt
       properties:
         requestPhase: {$ref: '#/components/schemas/SyncStatus/properties/requestPhase'}
         retryCount: {$ref: '#/components/schemas/SyncStatus/properties/retryCount'}
@@ -2023,6 +2025,7 @@ components:
         retryPage: {$ref: '#/components/schemas/SyncStatus/properties/retryPage'}
         nextRetryAt: {$ref: '#/components/schemas/SyncStatus/properties/nextRetryAt'}
         targetAt: {type: string, format: date-time, description: 独立采集目标时点。复用在途任务时随原批次返回。}
+        priceTargetAt: {type: [string, 'null'], format: date-time, description: 工作区实采价格轮次时点。}
         batchId:
           type: string
           format: uuid
@@ -2054,6 +2057,7 @@ components:
         nextRetryAt: {type: [string, 'null'], format: date-time, description: 运行中任务等待再次发起请求的预计时间。}
         positionReason: {type: string, description: 独立仓位明细存在覆盖缺口时返回}
         targetAt: {type: string, format: date-time, description: 独立采集目标时点。复用在途任务时随原批次返回。}
+        priceTargetAt: {type: [string, 'null'], format: date-time, description: 工作区实采价格轮次时点。}
         batchId:
           type: string
           format: uuid
@@ -2252,6 +2256,7 @@ components:
                 route: {type: string, description: 固定路径，无查询字符串。}
                 accountId: {type: string, description: 工作区账号 UUID。公共请求为空字符串。}
                 lastFailureReason: {type: string, description: 最近实际请求失败的分类码。探测成功后保留。}
+                retrySkippedReason: {type: string, enum: [window_expired], description: 最近一次上游不可用后未能在本轮窗口发出重试。}
                 lastExecutedAt: {$ref: '#/components/schemas/DiagnosticTime'}
                 state: {enum: [queued, requesting, waiting, succeeded, failed, rate_limited, exchange_banned, circuit_open, awaiting_probe, probing]}
         closingBackfill:

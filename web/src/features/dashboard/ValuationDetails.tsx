@@ -40,6 +40,8 @@ function sourceStatus(source: ValuationSource, at: string) {
   if (source.state === "backfilled")
     return { level: "backfilled", label: "已回补" };
   if (!source.sourceAt) return { level: "unknown", label: "无可用来源" };
+  if (source.verifiedClose || source.equityFallback)
+    return { level: "carried", label: "沿用" };
   const hours =
     Math.max(0, Date.parse(at) - Date.parse(source.sourceAt)) / 3_600_000;
   const prefix = source.state === "unverified_distribution" ? "待核实" : "沿用";
@@ -121,6 +123,9 @@ function SourceHint({
           <time dateTime={source.sourceAt}>{displayTime(source.sourceAt)}</time>
         ) : (
           "—"
+        )}
+        {source.state === "carried" && source.validBefore && (
+          <span>有效至 {displayTime(source.validBefore)}</span>
         )}
         {source.state === "backfilled" && source.receivedAt && (
           <span>回补时间 {displayTime(source.receivedAt)}</span>

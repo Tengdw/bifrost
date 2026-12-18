@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
+	"bifrost/internal/holdingrequest"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	"github.com/shopspring/decimal"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -22,7 +23,7 @@ func (fields *quoteFields) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
-		return fmt.Errorf("%w: expected quote object", collection.ErrEquitySessionUnverified)
+		return fmt.Errorf("expected quote object: %w", holdingrequest.DecodeFailure(err))
 	}
 	result := make(quoteFields)
 	for decoder.More() {
@@ -32,7 +33,7 @@ func (fields *quoteFields) UnmarshalJSON(data []byte) error {
 		}
 		name := key.(string)
 		if _, exists := result[name]; exists {
-			return fmt.Errorf("%w: duplicate quote field", collection.ErrEquitySessionUnverified)
+			return fmt.Errorf("duplicate quote field: %w", holdingrequest.DecodeFailure(nil))
 		}
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err != nil {
@@ -54,6 +55,19 @@ func (fields quoteFields) field(protoName, jsonName string) (json.RawMessage, er
 		return protoValue, nil
 	}
 	return jsonValue, nil
+}
+
+// symbolRows shares the response identity and array checks across market sources.
+func (fields quoteFields) symbolRows(symbol, key string) ([]json.RawMessage, error) {
+	var actual string
+	if json.Unmarshal(fields["symbol"], &actual) != nil || actual != symbol {
+		return nil, fmt.Errorf("%w: mismatched market symbol", collection.ErrEquitySessionUnverified)
+	}
+	var rows []json.RawMessage
+	if json.Unmarshal(fields[key], &rows) != nil || rows == nil {
+		return nil, fmt.Errorf("missing or invalid market rows: %w", holdingrequest.DecodeFailure(nil))
+	}
+	return rows, nil
 }
 
 func quoteEnum(raw json.RawMessage, values protoreflect.EnumValueDescriptors) protoreflect.EnumValueDescriptor {

@@ -200,7 +200,16 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 	key, _ := ctx.Value(endpointKey{}).(endpoint)
 	w.diagnostic = w.gate.beginRequest(scope, rateKey, key, w.progress.RetryCount)
 	var retryAt time.Time
+	var lastSentError error
 	defer func() {
+		var admissionReason string
+		if result != nil && lastSentError != nil && Classified(result).Code == WindowExpired &&
+			Classified(lastSentError).Code == UpstreamUnavailable {
+			// The retry never reached the upstream. Keep the actual response
+			// for callers and expose the exhausted window in route diagnostics.
+			result = lastSentError
+			admissionReason = WindowExpired
+		}
 		if result != nil && !retryAt.IsZero() {
 			failure := *Classified(result)
 			if retryAt.After(failure.RetryAt) {
@@ -208,7 +217,7 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 				result = errors.Join(&failure, result)
 			}
 		}
-		w.diagnostic.finish(result)
+		w.diagnostic.finishWithReason(result, admissionReason)
 		w.diagnostic = nil
 	}()
 	var retryErr error
@@ -217,6 +226,9 @@ func do(ctx context.Context, scope, rateKey string, cooldown func() time.Time, p
 		err, sent := w.attempt(ctx, scope, rateKey, key, retryErr, latest, retryDeadline, cooldown, prepare, send)
 		if err == nil {
 			return nil
+		}
+		if sent {
+			lastSentError = err
 		}
 		failedAt := time.Now()
 		failure := Classified(err)

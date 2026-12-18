@@ -45,25 +45,21 @@ func (c *Client) intraday(ctx context.Context, symbol string, openedAt, at time.
 		return nil, err
 	}
 	// SDK 的 Intraday 只返回分时行，保留 HTTP 响应标的以核对身份。
-	var response struct {
-		Symbol string
-		Lines  []json.RawMessage
-	}
-	_, err = marketRequest(ctx, "/quote/intraday", func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, api.http.Post(ctx, "/quote/intraday", map[string]string{"symbol": symbol}, &response)
+	response, err := marketRequest(ctx, "/quote/intraday", func(ctx context.Context) (quoteFields, error) {
+		var fields quoteFields
+		err := api.http.Post(ctx, "/quote/intraday", map[string]string{"symbol": symbol}, &fields)
+		return fields, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("longbridge intraday: %w", safeQuoteError(err))
 	}
-	if response.Symbol != symbol {
-		return nil, errors.New("longbridge intraday: response symbol mismatch")
+	wireRows, err := response.symbolRows(symbol, "lines")
+	if err != nil {
+		return nil, err
 	}
-	if response.Lines == nil {
-		return nil, fmt.Errorf("longbridge intraday: missing lines: %w", holdingrequest.DecodeFailure(nil))
-	}
-	rows := make(minuteRows, len(response.Lines))
+	rows := make(minuteRows, len(wireRows))
 	var unreadable, conflicting bool
-	for _, raw := range response.Lines {
+	for _, raw := range wireRows {
 		start, timed := marketRowTime(raw)
 		if !timed {
 			unreadable = true

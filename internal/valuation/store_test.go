@@ -522,3 +522,45 @@ func TestConfirmedBinanceEquitySaleSurvivesFailureInAnotherWallet(t *testing.T) 
 	}
 	t.Fatal("confirmed equity liquidation is missing from funding")
 }
+
+func TestWeekendCloseCarryRetainsNewFailure(t *testing.T) {
+	f := setup(t, "funding")
+	stock := f.holding("EQ_MU", "2")
+	stock.Class = "us_equity"
+	for step := range 3 {
+		f.wallet(t, step, "funding", quantity.Complete, stock)
+	}
+	closeAt := time.Date(2026, 1, 30, 21, 0, 0, 0, time.UTC)
+	validBefore := f.at.Add(30 * time.Minute)
+	q := (collection.Quote{Price: decimal.NewFromInt(100), Source: "longbridge-daily-close", Path: "MU/USD",
+		PricedAt: closeAt, ReceivedAt: f.at, VerifiedClose: true, TradingDay: "2026-01-30", ValidBefore: validBefore}).WithUSDBasis("us_equity")
+	key := priceobservations.Key{Instrument: "instrument:" + stock.InstrumentID, Scope: priceobservations.Shared}
+	store := priceobservations.NewStore(f.pool)
+	next := f.at.Add(15 * time.Minute)
+	attempt := next.Add(time.Second)
+	for _, obs := range []priceobservations.Observation{
+		{Key: key, TargetAt: f.at, AttemptedAt: f.at, Origin: priceobservations.Live, Quote: &q},
+		{Key: key, TargetAt: next, AttemptedAt: attempt, Origin: priceobservations.Live, Reason: priceobservations.TimedOut},
+	} {
+		if _, err := store.Write(f.ctx, obs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := f.read(t, 0)
+	wantUSD(t, previous.StrictUSD, "200")
+	if src := previous.Accounts[0].Wallets[0].Holdings[0].PriceSource; src.State != valuation.Observed || src.Reason != "" {
+		t.Fatalf("original observation changed: %+v", src)
+	}
+	current := f.read(t, 1)
+	wantUSD(t, current.AvailableUSD, "200")
+	src := current.Accounts[0].Wallets[0].Holdings[0].PriceSource
+	if src.State != valuation.Carried || src.Reason != "price_source_timeout" || !src.VerifiedClose ||
+		!src.TargetAt.Equal(f.at) || !src.SourceAt.Equal(closeAt) || !src.AttemptedAt.Equal(attempt) ||
+		src.ValidBefore == nil || !src.ValidBefore.Equal(validBefore) || current.StrictUSD != nil {
+		t.Fatalf("carried close lost original quote or new failure: %+v", src)
+	}
+	expired := f.read(t, 2)
+	if expired.AvailableUSD != nil || expired.Accounts[0].Wallets[0].Holdings[0].PriceSource.State != valuation.Unknown {
+		t.Fatalf("expired close was carried past its verified cutoff: %+v", expired)
+	}
+}

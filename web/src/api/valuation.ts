@@ -28,6 +28,7 @@ const source = z.object({
   failureReasons: z.array(z.string()).optional(),
   receivedAt: dateTime.optional(),
   verifiedClose: z.boolean().optional(),
+  validBefore: dateTime.optional(),
   sourceSession: equityQuoteSession.optional(),
   equityFallback: equityFallback.optional(),
 });

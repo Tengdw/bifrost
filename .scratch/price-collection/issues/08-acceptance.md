@@ -362,3 +362,20 @@ git diff --check
 - 停止全量实例后，直接以 `require_escalated` 串行执行自启库迁移。从 024 升级、迁移 047 保留旧观察及拒绝并发迁移均通过。随后独立实例的合成应用烟测通过双币安账号各四钱包、混合 Binance / OKX 刷新、OKX 区域绑定和密钥轮换、Passkey 及 1440、768、390 px 视口。
 - 16 套正式 Chrome、离线浏览器、18 项 Web 单测、Web lint、Prettier、正式及离线生产构建、`go vet ./...`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用、Compose YAML 解析及 `git diff --check` 均通过。
 - 验收使用隔离库、合成账号和 mock 行情。数据库实例各用独有 Unix socket 并关闭 TCP，一次仅运行一个。全部测试实例及应用已停止，验收前后 31 个 SysV 共享内存段 ID 一致。真实账户行情权限及夜盘待实测。
+
+### 2026-12-18 第十六轮审查修复复验
+
+在独立工作树 `codex/price-fix16` 实施。验证代码提交为 `86d91d7162a9788a0399e8544a74aabebe7aac0d`，包含集成分支 `codex/price-collection` 的 `56ef276cec2db242ddef77dc1ec79f84b5eea407`。测试使用专项 Testing Decisions 确认的实采、北京时间 23:45 回补、持久化后受保护读取及浏览器入口。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Spec P1 · 常规盘末笔 | `TestSpecPriorRegularLastTradeBeforeDailyClose` 在盘后实采、周末实采和周末 23:45 回补先复现误用 100 USD 日 K 或无报价。确认较新时段无成交后，正常交易日和半日市均采用收盘最后一秒内价格无歧义的 103 USD 常规逐笔，保留原成交与取得时间、纽约交易日、常规盘来源和下一常规开盘截止。日 K 有无均通过。较早逐笔、仅有常规快照、同秒冲突和生效前目标继续按适用的日 K 或缺价规则处理。 `TestEquityFallbackEvidenceAfterReopen` 从隔离库经受保护估值读回实际金额、休市依据、常规时段和原成交时刻。 |
+| Standards P2 · 字段覆盖 | `TestStandardsEnvelopeEvidence` 在实采与历史取价复现错误标的和重复 `candlesticks` 覆盖。核对重复响应容器（含 SDK 识别的大小写变体）、标的、分时与逐笔数组、行价格、币种和日历。两入口拒绝歧义价格，最近时段的独立合格盘后逐笔仍可恢复 103 USD。重复时间戳、冲突分钟和合格分钟与坏行共存的既有回归一并通过。 |
+| Standards P2 · 503 与重试窗口 | `TestStandardsRetryAfterPreservesUpstreamFailure` 用可控时钟让日历首发在 9.5 秒返回 503 与 `Retry-After: 20`。实采和回补都只发送一次，保留上游不可用和 29.5 秒退避截止，请求诊断另有 `retrySkippedReason=window_expired`。既有迟到 503 在预算可用时的重试用例通过。 |
+| Spec P2 · 跨生效点沿用 | `TestWeekendCloseCarryRetainsNewFailure` 在隔离库核对旧收盘价仍提供 200 USD 可用金额，来源为沿用，保留本轮超时与尝试时刻、原行情时间和有效截止，到截止后缺价。正式 `independent-valuation.browser.mjs` 在 1440 和 390 px 核对沿用提示、超时原因及有效截止。 |
+| Spec P3 · 刷新价格轮次 | `TestRefreshReportsOnlyPersistedWorkspacePriceRound` 在隔离库核对新钱包批次尚无价格任务及跨刻钟复用时，钱包保留原 `targetAt`，价格时点为空。实际价格任务出现后，附上独立的 `priceTargetAt`。价格表短时不可读时，辅助读取受 100 毫秒截止约束，仍返回钱包 HTTP 202 及空价格时点。任务数组结构保持兼容。 |
+
+- Go 1.25.7、PostgreSQL 18.1 与 `TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...`，通过 22 个包及 1,098 项（含子用例）。同一实例的独立空库在 `TZ=UTC` 下通过 22 项，涵盖 23:45 回补、实采晚到读回、估值截止、重启读回与旧价沿用。
+- 停止全量测试实例后，以 `require_escalated` 串行通过三个自启迁移用例，覆盖从 024 升级、047 保留旧观察和拒绝并发迁移。随后启动独立实例执行本地合成应用烟测，双币安账号各四钱包、混合 Binance / OKX 刷新、OKX 区域绑定与密钥轮换、Passkey 和 1440、768、390 px 视口通过。
+- 全部 16 套正式 Chrome 浏览器、离线浏览器、18 项 Web 单测、Web lint、Prettier、正式与离线生产构建、`go vet ./...`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、Compose YAML 解析和 `git diff --check` 通过。
+- 验收使用隔离 PostgreSQL、mock 行情和合成账号。数据库一次仅运行一个实例，使用独有 Unix socket 并禁用 TCP。应用与数据库已停止，验收前后 31 个 SysV 共享内存段 ID 一致。真实账户行情权限及夜盘待实测。
