@@ -104,6 +104,13 @@ func TestExtendedQuoteUsesNewYorkSessions(t *testing.T) {
 					body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,%q:{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, tt.field, parseClientTime(t, tt.trade).Unix())
 				case "/quote/trades":
 					body = `{"symbol":"MU.US","trades":[]}`
+					if tt.field == "" {
+						regularTick := time.Date(target.Year(), target.Month(), target.Day(), 17, 0, 0, 0, time.UTC)
+						if target.Hour() == 2 {
+							regularTick = regularTick.AddDate(0, 0, -1)
+						}
+						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"100","timestamp":"%d","volume":1,"trade_session":0}]}`, regularTick.Unix())
+					}
 				case "/quote/history-candlesticks":
 					var args struct{ Period string }
 					if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
@@ -531,6 +538,8 @@ func TestExtendedPriceRetainsSelectedSourceReceipt(t *testing.T) {
 		historyCode  int
 	}{
 		{"snapshot followed by empty history", "snapshot", 200},
+		{"snapshot with ProtoJSON enum", "snapshot-enum", 200},
+		{"snapshot with ProtoJSON field names", "snapshot-camel", 200},
 		{"snapshot with denied history", "snapshot", 403},
 		{"tick followed by empty history", "tick", 200},
 		{"tick with timed-out history", "tick", 408},
@@ -548,8 +557,14 @@ func TestExtendedPriceRetainsSelectedSourceReceipt(t *testing.T) {
 					body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 				case "/quote/quotes":
 					body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
-					if tt.source == "snapshot" {
-						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"pre_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, target.Add(-2*time.Minute).Unix())
+					timestamp := target.Add(-2 * time.Minute).Unix()
+					switch tt.source {
+					case "snapshot":
+						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"pre_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, timestamp)
+					case "snapshot-enum":
+						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":"NORMAL","pre_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, timestamp)
+					case "snapshot-camel":
+						body = fmt.Sprintf(`{"secuQuote":[{"symbol":"MU.US","tradeStatus":"NORMAL","preMarketQuote":{"lastDone":"103","timestamp":"%d","volume":"7"}}]}`, timestamp)
 					}
 				case "/quote/trades":
 					tradesAt = time.Now()
@@ -582,7 +597,7 @@ func TestExtendedPriceRetainsSelectedSourceReceipt(t *testing.T) {
 				t.Fatalf("quote = %+v, %t, %v", q, ok, err)
 			}
 			switch tt.source {
-			case "snapshot":
+			case "snapshot", "snapshot-enum", "snapshot-camel":
 				if q.ReceivedAt.After(tradesAt) {
 					t.Errorf("snapshot receipt %s includes later trades request at %s", q.ReceivedAt, tradesAt)
 				}

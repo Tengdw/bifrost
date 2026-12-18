@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -63,6 +64,8 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 						minuteStarted := make(chan struct{})
 						intradayStarted := make(chan struct{})
 						var overlap bool
+						var historyInFlight atomic.Bool
+						var waitingDuringHistory bool
 						var limitedAt time.Time
 						client.config.Client = &http.Client{Transport: clientRoundTripper(func(req *http.Request) (*http.Response, error) {
 							path := req.URL.Path
@@ -76,6 +79,9 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 									<-intradayStarted
 								}
 								if parallelRetries {
+									historyInFlight.Store(true)
+									time.Sleep(2500 * time.Millisecond)
+									historyInFlight.Store(false)
 									headers.Set("Retry-After", "1")
 									return &http.Response{StatusCode: http.StatusRequestTimeout, Header: headers, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 								}
@@ -181,7 +187,11 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 							slots = 2
 						}
 						executor := holdingrequest.NewExecutor(timeouts, nil, slots, 1)
-						ctx, wallet := executor.Requests(ctx, holdingrequest.Normal, nil)
+						ctx, wallet := executor.Requests(ctx, holdingrequest.Normal, func(progress holdingrequest.Progress) {
+							if parallelRetries && historyInFlight.Load() && progress.RequestPhase != nil && *progress.RequestPhase == holdingrequest.Waiting {
+								waitingDuringHistory = true
+							}
+						})
 						provider := NewProviderWithExtendedTrades(client, target.Add(-time.Hour))
 						request := priceobservations.Request{Instrument: "synthetic:MU", Asset: "MU", Class: "us_equity", Provider: "binance", TargetAt: target, AsOf: target}
 						var result []priceobservations.Observation
@@ -207,6 +217,9 @@ func TestTargetQuoteRetainsEvidenceWhenASourceTimesOut(t *testing.T) {
 							return
 						}
 						if parallelRetries {
+							if waitingDuringHistory {
+								t.Error("running history request was counted as waiting for retry")
+							}
 							if retries := wallet.Finish(err).RetryCount; retries != 2 || attempts+minuteCalls != 4 {
 								t.Fatalf("parallel minutes did not share two retries: retries=%d intraday=%d history=%d", retries, attempts, minuteCalls)
 							}

@@ -3,6 +3,7 @@ package current
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -779,4 +780,61 @@ func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {
 	if len(wantByInstrument) != 0 {
 		t.Fatalf("missing persisted diagnostics: %v", wantByInstrument)
 	}
+}
+
+func TestClosingBackfillPersistsProviderDeadlineWithPermissionFailure(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	// Use a separate closing day from the other fixtures sharing this database.
+	target := time.Date(1984, 7, 12, 23, 45, 0, 0, beijing)
+	now := dayStart(target).AddDate(0, 0, 1)
+	svc.now = func() time.Time { return now }
+	at := target.Add(-time.Hour)
+	account := historyAccount(t, pool, at)
+	historyScope(t, pool, account, at, "spot")
+	historyWallet(t, pool, account, at, quantity.Holding{
+		Identity: quantity.Identity{Key: "EQ_MU", Asset: "EQ_MU", InstrumentID: account},
+		Class:    "us_equity", Quantity: decimal.NewFromInt(2),
+	})
+	retryAt := time.Now().UTC().Truncate(time.Second).Add(10 * time.Minute)
+	failure := holdingrequest.MergeSourceFailures(errors.Join(
+		&holdingrequest.Failure{Code: holdingrequest.UpstreamUnavailable},
+		&holdingrequest.Failure{Code: holdingrequest.RateLimited, RetryAt: retryAt},
+		&holdingrequest.Failure{Code: holdingrequest.PermissionDenied},
+	))
+	calls := 0
+	source := closingPriceFixture(func(_ context.Context, request priceobservations.Request) ([]priceobservations.Observation, error) {
+		calls++
+		return []priceobservations.Observation{{
+			Key:      priceobservations.Key{Instrument: request.Instrument, Scope: priceobservations.Shared},
+			TargetAt: request.TargetAt, Origin: priceobservations.Backfill, Reason: priceobservations.MissingEquity,
+		}}, failure
+	})
+	svc.EnableClosingPriceBackfill(source)
+	if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := NewService(t.Context(), pool, nil)
+	reopened.IndependentSnapshots, reopened.now = true, svc.now
+	reopened.EnableClosingPriceBackfill(source)
+	if err := reopened.CheckClosingPrices(t.Context(), now, false); err != nil {
+		t.Fatal(err)
+	}
+	response := historyRequest(t, reopened, "/api/v1/sync/diagnostics")
+	var diagnostics collectionDiagnosis
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &diagnostics) != nil {
+		t.Fatalf("closing diagnostics: HTTP %d %s", response.Code, response.Body)
+	}
+	if next := diagnostics.ClosingBackfill.NextRetryAt; next == nil || !next.Equal(retryAt) || calls != 1 {
+		t.Fatalf("after reopening: retry at %v, requests %d, want %v and one request", next, calls, retryAt)
+	}
+	for _, row := range diagnostics.ClosingFailures {
+		if row.Instrument == "instrument:"+account && row.TargetAt.Equal(target) && row.Origin == "backfill" {
+			if row.Reason != "price_source_permission_denied" {
+				t.Errorf("closing failure reason = %q, want permission denied", row.Reason)
+			}
+			return
+		}
+	}
+	t.Fatal("missing persisted closing failure")
 }
