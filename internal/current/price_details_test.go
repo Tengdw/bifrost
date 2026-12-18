@@ -3,6 +3,7 @@ package current
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -180,12 +181,42 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	get(pricesOnly, false, http.StatusUnauthorized)
 	get(pricesOnly+"&accountIds="+uuid(), true, http.StatusBadRequest)
 	get(pricesOnly+"&pricesOnly=false", true, http.StatusBadRequest)
+	get("progress?quantityOnly=true", false, http.StatusUnauthorized)
+	get(pricesOnly+"&quantityOnly=true", true, http.StatusBadRequest)
+	get(details+"&quantityOnly=true", true, http.StatusBadRequest)
+	get("progress?quantityOnly=true&quantityOnly=false", true, http.StatusBadRequest)
+	t.Run("selected quantity remains readable when prices fail", func(t *testing.T) {
+		account, batch := uuid(), uuid()
+		exec(`INSERT INTO bifrost.current_batches(id,requested_at,accounts,target_at)
+            VALUES($1,$2,to_jsonb($3::text[]),$2)`, batch, target, []string{account})
+		defer exec("DELETE FROM bifrost.current_batches WHERE id=$1", batch)
+		exec(`INSERT INTO bifrost.current_runs(batch_id,account_id,wallet,state)
+            VALUES($1,$2,'spot','complete')`, batch, account)
+		defer exec("DELETE FROM bifrost.current_runs WHERE batch_id=$1", batch)
+		// Only the dedicated synthetic test database has its price table renamed.
+		exec("ALTER TABLE bifrost.collection_price_tasks RENAME TO unavailable_price_tasks")
+		defer exec("ALTER TABLE bifrost.unavailable_price_tasks RENAME TO collection_price_tasks")
+		selected := "progress?accountIds=" + account
+		get(selected, true, http.StatusServiceUnavailable)
+		body := get(selected+"&quantityOnly=true", true, http.StatusOK)
+		var response struct {
+			Quantity collectionRoundProgress
+			Prices   priceRoundProgress
+		}
+		if err := json.Unmarshal([]byte(body), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Quantity.TargetAt == nil || !response.Quantity.TargetAt.Equal(target) ||
+			response.Quantity.Total != 1 || response.Quantity.Succeeded != 1 || response.Prices != (priceRoundProgress{}) {
+			t.Fatalf("quantity-only round = %+v", response)
+		}
+	})
 	t.Run("workspace prices without quantity scope", func(t *testing.T) {
 		service.AllAccounts = func(context.Context) ([]string, error) {
-			t.Error("price-only request attempted to enumerate the account scope")
-			return nil, nil
+			return nil, errors.New("synthetic quantity read failure")
 		}
 		defer func() { service.AllAccounts = nil }()
+		get(details, true, http.StatusServiceUnavailable)
 		_, rows := read(pricesOnly)
 		if rows[3].Instrument != stock.Instrument {
 			t.Fatalf("workspace prices: %+v", rows)

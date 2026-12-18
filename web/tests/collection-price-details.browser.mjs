@@ -130,7 +130,18 @@ try {
       const selected = url.searchParams.has("accountIds");
       const empty = scenario === "empty";
       const pricesOnly = url.searchParams.get("pricesOnly") === "true";
+      const quantityOnly = url.searchParams.get("quantityOnly") === "true";
       const include = url.searchParams.has("includePriceDetails");
+      if (
+        (scenario === "quantity-error" && !pricesOnly) ||
+        (scenario === "price-error" && !quantityOnly)
+      ) {
+        return route.fulfill({ status: 503, json: { code: "read_failed" } });
+      }
+      if (quantityOnly) {
+        assert.equal(include, false);
+        assert.equal(url.searchParams.get("accountIds"), accountId);
+      }
       const old = include && !selected && delayOld;
       if (old) await old;
       const shared = empty
@@ -348,6 +359,20 @@ try {
   ]);
   await records.first().getByText("104", { exact: true }).waitFor();
   await muHistory.click();
+  const quantity = page.getByRole("group", { name: "数量 · 所选账号" });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    scenario = "quantity-error";
+    await reread.click();
+    await quantity.getByText("读取失败", { exact: true }).waitFor({ timeout: 5000 });
+    await round.getByText("成功 2", { exact: true }).waitFor({ timeout: 5000 });
+    await panel.getByRole("article", { name: "MU · 共享行情" })
+      .getByText("104", { exact: true }).waitFor({ timeout: 5000 });
+    scenario = "price-error";
+    await reread.click();
+    await panel.getByText("价格明细读取失败", { exact: true }).waitFor({ timeout: 5000 });
+    await quantity.getByText("成功 1", { exact: true }).waitFor({ timeout: 5000 });
+  }
   scenario = "error";
   await reread.click();
   await panel.getByText("价格明细读取失败", { exact: true }).waitFor();

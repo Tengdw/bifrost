@@ -2,18 +2,18 @@ package longbridge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"bifrost/internal/collection"
+	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	"github.com/shopspring/decimal"
 )
 
 type historicalMarketData interface {
 	Currency(context.Context, string) (string, error)
 	historicalClose(context.Context, string, time.Time, time.Time, string) (decimal.Decimal, error)
-	historyCandlesForSession(context.Context, string, time.Time, string, int) ([]historicalCandle, error)
+	historyCandlesForSession(context.Context, string, time.Time, string, int) ([]marketRow, error)
 }
 
 // HistoricalQuote retrieves fresh evidence using the policy in effect at the target.
@@ -101,13 +101,12 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 			continue
 		}
 		if !window.contains(start) {
-			if bar.Session != nil && *bar.Session == session && window.sameTradingDay(start) {
+			if bar.Session.matches(quotev1.TradeSession(session), false) && window.sameTradingDay(start) {
 				return collection.Quote{}, false, fmt.Errorf("%w: minute outside its session", collection.ErrEquitySessionUnverified)
 			}
 			continue
 		}
-		if unix%60 != 0 || end.After(window.end) || (bar.Session == nil && !regular) ||
-			(bar.Session != nil && *bar.Session != session) {
+		if unix%60 != 0 || end.After(window.end) || !bar.Session.matches(quotev1.TradeSession(session), regular) {
 			return collection.Quote{}, false, fmt.Errorf("%w: invalid minute session", collection.ErrEquitySessionUnverified)
 		}
 		if _, exists := seen[unix]; exists {
@@ -139,17 +138,12 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 	}, true, nil
 }
 
-type historicalCandle struct {
-	Timestamp, Close, Volume json.Number
-	Session                  *int `json:"trade_session"`
-}
-
 // The SDK discards the response symbol when it returns history candles.
-func (c *Client) historyCandles(ctx context.Context, symbol string, date time.Time, period string) ([]historicalCandle, error) {
+func (c *Client) historyCandles(ctx context.Context, symbol string, date time.Time, period string) ([]marketRow, error) {
 	return c.historyCandlesForSession(ctx, symbol, date, period, 0)
 }
 
-func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, date time.Time, period string, session int) ([]historicalCandle, error) {
+func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, date time.Time, period string, session int) ([]marketRow, error) {
 	api, err := c.quoteContext(ctx)
 	if err != nil {
 		return nil, err
@@ -161,7 +155,7 @@ func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, da
 	}
 	var result struct {
 		Symbol       string
-		Candlesticks []historicalCandle
+		Candlesticks []marketRow
 	}
 	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, api.http.Post(ctx, path, request, &result)
@@ -190,7 +184,7 @@ func (c *Client) historicalClose(ctx context.Context, symbol string, date, start
 		if err != nil || unix != start.Unix() {
 			continue
 		}
-		if candle.Session != nil && *candle.Session != 0 {
+		if !candle.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
 			return decimal.Zero, fmt.Errorf("%w: non-regular historical candle", collection.ErrEquitySessionUnverified)
 		}
 		volume, volumeErr := candle.Volume.Int64()

@@ -296,3 +296,18 @@ git diff --check
 - 验证代码为 `a5c3c8103e905ba9fd5c659dce08bc0a440fa7ca`。Go 1.25.7、PostgreSQL 18.1 和 `TZ=Asia/Shanghai` 下，`mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...` 通过 22 个包、814 项（含子用例）。停止全量数据库后，三个自启库迁移用例串行通过，合计 817 项。另用 `TZ=UTC` 通过 23:45 回补缺口、跨生效点历史读回及重启保留扩展行情时刻三项定向复验。
 - 16 套正式 Chromium、离线浏览器、Web lint、Prettier、17 项 Web 单测与正式及离线生产构建通过。localhost 合成烟测通过双账号、混合 Binance / OKX 刷新、OKX 区域绑定与密钥轮换、Passkey 及三种视口。
 - `go vet ./...`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用和 `git diff --check` 通过。数据库、迁移及本地合成烟测实例逐个运行，仅使用各自的 Unix socket。测试结束后本轮数据库及本地应用均已停止，前后 31 个 SysV 共享内存段的 ID 一致。
+
+### 2026-12-18 第十二轮审查修复复验
+
+在独立分支 `codex/price-fix12` 从集成提交 `02f82d9b4a883e0b15479a8c0549e00e6c4d66ad` 修复。按专项 Testing Decisions 在实采、日终回补、受保护 API 和桌面及窄屏浏览器验收。共同发现合并列出。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1、Spec P1 · 时段冲突 | `TestRegularHistoricalMinuteRejectsPostMarketAliases` 在实采和回补验证，蛇形和驼峰字段别名及枚举编码均不会把 999 USD 的盘后分钟用于常规估值，两入口均取得 103 USD 常规快照。`TestEquityEvidenceRequiresMatchingWireSession` 覆盖分时、历史分钟、日 K、逐笔及快照，核对省略、空值、显式常规、未知枚举、重复字段、冲突别名与冲突时段。 |
+| Spec P2 · 合格扩展时段证据 | `TestEquityEvidenceRequiresMatchingWireSession` 用合成 103 USD 盘前分钟、逐笔和快照验证 ProtoJSON 驼峰及枚举名称可用。要求显式时段的来源在省略、空值或冲突时不会提供合格报价。 |
+| Standards P1 · 末级逐笔窗口 | `TestRegularRetryLeavesTimeForFallbackTrade` 在 60 秒、10 秒单次上限、单请求槽下，对照无重试和首发 408。修复前逐笔仅余约 4.6 秒。修复后保留短重试，两入口仍取得 7 秒后返回的 103 USD，且留有至少 5 秒落库余量。`TestClosedMarketShortMinuteRetryLeavesTimeForRegularClose` 验证盘后分钟短重试后仍能取得近 10 秒才返回的 100 USD 常规日 K。原快照回退、后续 403、供应商 600 秒及更长退避、并行竞态继续通过。 |
+| Spec P3 · 双向读取隔离 | `TestProtectedCollectionPriceDetails` 在隔离 PostgreSQL 分别复现数量与价格读取 503。独立请求仍读回工作区价格明细或所选账号的数量成功计数，覆盖 401、互斥参数及 `no-store`。正式 `collection-price-details.browser.mjs` 在 1440 和 390 px 两个视口分别核对失败一侧的错误提示与另一侧的正常展示，同时保留失效账号深链接、旧响应和历史刷新回归。 |
+
+- Go 1.25.7、PostgreSQL 18.1、`TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...`。通过 22 个包、859 项（含子用例）。先停止全量实例，再直接以 `require_escalated` 运行三项自启库迁移。三项均通过。
+- 全部 16 套正式 Chromium、离线浏览器、Web lint、Prettier、17 项 Web 单测及正式与离线生产构建通过。合成应用烟测通过双账号采集、混合 Binance / OKX 刷新、OKX 区域绑定与轮换、Passkey 及 1440、768、390 px 视口。
+- `go vet ./...`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、`git diff --check` 通过。数据库均使用独有 Unix socket，禁用 TCP，一次仅运行一个实例。验证结束后本轮实例和临时应用已停止，前后 31 个 SysV 共享内存段 ID 一致。验收范围为模拟行情与合成账号，真实行情权限及夜盘未实测。

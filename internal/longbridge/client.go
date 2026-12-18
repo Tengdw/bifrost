@@ -15,6 +15,7 @@ import (
 	"github.com/longbridge/openapi-go/config"
 	lbhttp "github.com/longbridge/openapi-go/http"
 	"github.com/longbridge/openapi-go/quote"
+	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	"github.com/shopspring/decimal"
 )
 
@@ -172,7 +173,7 @@ func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (
 		return decimal.Zero, fmt.Errorf("longbridge daily close: expected one candle for %s", day.Format(time.DateOnly))
 	}
 	bar := bars[0]
-	if bar.Session != nil && *bar.Session != 0 {
+	if !bar.Session.matches(quotev1.TradeSession_NORMAL_TRADE, true) {
 		return decimal.Zero, fmt.Errorf("%w: non-regular daily candle", collection.ErrEquitySessionUnverified)
 	}
 	// 官方美股日 K 的 Unix 秒时间戳对应纽约当日零点，随夏令时变化。

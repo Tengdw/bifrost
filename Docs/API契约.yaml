@@ -879,6 +879,10 @@ paths:
         in: query
         description: 设为 true 时只读取工作区行情，数量返回空目标时点与全零计数。不得与 accountIds 同时选择。
         schema: {type: boolean, default: false}
+      - name: quantityOnly
+        in: query
+        description: 设为 true 时只读取所选账号的数量进度。价格返回空目标时点与全零计数。不得与 pricesOnly=true 或 includePriceDetails=true 同用。
+        schema: {type: boolean, default: false}
       - name: includePriceDetails
         in: query
         description: 设为 true 时同时返回整个工作区价格轮次的明细。明细与价格计数使用同一次读取。

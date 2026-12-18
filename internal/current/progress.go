@@ -82,12 +82,14 @@ func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request
 	selected := query["accountIds"]
 	details, validDetails := progressFlag(query, "includePriceDetails")
 	pricesOnly, validPricesOnly := progressFlag(query, "pricesOnly")
-	if err != nil || !validDetails || !validPricesOnly || pricesOnly && len(selected) != 0 {
+	quantityOnly, validQuantityOnly := progressFlag(query, "quantityOnly")
+	if err != nil || !validDetails || !validPricesOnly || !validQuantityOnly ||
+		pricesOnly && (len(selected) != 0 || quantityOnly) || quantityOnly && details {
 		fail(w, http.StatusBadRequest, "invalid_query")
 		return
 	}
 	for key := range query {
-		if key != "accountIds" && key != "includePriceDetails" && key != "pricesOnly" {
+		if key != "accountIds" && key != "includePriceDetails" && key != "pricesOnly" && key != "quantityOnly" {
 			fail(w, http.StatusBadRequest, "invalid_query")
 			return
 		}
@@ -109,10 +111,13 @@ func (s *Service) serveCollectionProgress(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	prices, err := s.priceRoundProgress(ctx, details)
-	if err != nil {
-		collectionProgressReadError(w, r, err)
-		return
+	var prices priceRoundProgress
+	if !quantityOnly {
+		prices, err = s.priceRoundProgress(ctx, details)
+		if err != nil {
+			collectionProgressReadError(w, r, err)
+			return
+		}
 	}
 	reply(w, http.StatusOK, struct {
 		Quantity collectionRoundProgress `json:"quantity"`
