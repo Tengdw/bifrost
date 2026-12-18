@@ -1,6 +1,7 @@
 package longbridge
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"bifrost/internal/current"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
+	"bifrost/internal/valuation"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -135,9 +137,25 @@ func TestExtendedQuoteEvidenceSurvivesServiceRestart(t *testing.T) {
 			t.Fatalf("valuation %s: %d %s", tt.target, response.Code, body)
 		}
 		if tt.target.Equal(effective) {
+			var result valuation.Result
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			var source valuation.Source
+			for _, account := range result.Accounts {
+				for _, wallet := range account.Wallets {
+					if wallet.Wallet == "funding" && len(wallet.Holdings) == 1 {
+						source = wallet.Holdings[0].PriceSource
+					}
+				}
+			}
+			if source.MarketAt == nil || !source.MarketAt.Equal(trade) ||
+				source.TargetAt == nil || !source.TargetAt.Equal(effective) ||
+				source.ReceivedAt == nil || !source.ReceivedAt.Equal(effective.Add(time.Second)) {
+				t.Fatalf("reopened valuation has unexpected market, target or retrieval time: %s", body)
+			}
 			for _, evidence := range []string{`"sourceSession":"pre_market"`, `"tradingDay":"2026-07-08"`,
-				`"marketAt":"2026-07-08T16:01:00+08:00"`, `"targetAt":"2026-07-08T16:15:00+08:00"`,
-				`"receivedAt":"2026-07-08T16:15:01+08:00"`, `"valueUsd":"206.246913578024691356"`} {
+				`"valueUsd":"206.246913578024691356"`} {
 				if !strings.Contains(body, evidence) {
 					t.Fatalf("missing %s from reopened valuation: %s", evidence, body)
 				}

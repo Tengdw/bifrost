@@ -261,9 +261,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 			intradayErr = readIntraday(ctx)
 			historyErr = readHistory(ctx)
 		} else {
-			intradayCtx, cancel := oneMarketAttempt(ctx)
-			intradayErr = readIntraday(intradayCtx)
-			cancel()
+			intradayErr = readIntraday(shortMarketRetryWindow(ctx))
 		}
 	}
 	if intradayErr != nil {
@@ -285,9 +283,7 @@ func (p *Provider) intradayQuote(ctx context.Context, client intradayMarketData,
 	if best.at.IsZero() {
 		planMarketSources(ctx, 1, false)
 		source = "longbridge-regular-quote"
-		snapshotCtx, cancel := oneMarketAttempt(ctx)
-		best, err = client.LatestPrice(snapshotCtx, key.symbol)
-		cancel()
+		best, err = client.LatestPrice(shortMarketRetryWindow(ctx), key.symbol)
 		receivedAt = time.Now().UTC()
 		if err != nil {
 			slog.WarnContext(ctx, "Longbridge market data request failed", "operation", "quote", "reason", applog.FailureReason(err))

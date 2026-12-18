@@ -158,6 +158,70 @@ func TestEmptyPremarketPrefersCompletedOvernightTrade(t *testing.T) {
 	}
 }
 
+func TestUnverifiedCompletedOvernightCannotUseOlderPostMarketQuote(t *testing.T) {
+	target := parseClientTime(t, "2026-11-30T09:15:00Z")
+	overnight := parseClientTime(t, "2026-11-30T02:07:00Z")
+	friday := parseClientTime(t, "2026-11-27T21:58:00Z")
+	for _, tt := range []struct {
+		name, ticks, minutes, wantPrice string
+	}{
+		{"conflicting overnight evidence",
+			fmt.Sprintf(`{"price":"104","timestamp":"%d","volume":"1","trade_session":2}`, overnight.Unix()),
+			fmt.Sprintf(`{"close":"104","timestamp":"%d","volume":"1"}`, overnight.Unix()), ""},
+		{"independent overnight minute",
+			fmt.Sprintf(`{"price":"104","timestamp":"%d","volume":"1","trade_session":2}`, overnight.Unix()),
+			fmt.Sprintf(`{"close":"104","timestamp":"%d","volume":"1","trade_session":3}`, overnight.Unix()), "104"},
+		{"independent coverage confirms no overnight trades", "", "", "103"},
+	} {
+		for _, entry := range []string{"live", "historical"} {
+			t.Run(tt.name+"/"+entry, func(t *testing.T) {
+				client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+					var body string
+					switch req.URL.Path {
+					case "/quote/markets/trading-days":
+						body = `{"trade_day":["20261127","20261130"],"half_trade_day":["20261127"]}`
+					case "/quote/static-info":
+						body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+					case "/quote/quotes":
+						snapshot := "null"
+						if tt.ticks != "" {
+							snapshot = fmt.Sprintf(`{"timestamp":"%d","volume":"1"}`, overnight.Unix())
+						}
+						body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,
+							"pre_market_quote":{"last_done":"0","timestamp":"0","volume":"0"},
+							"over_night_quote":%s,
+							"post_market_quote":{"last_done":"103","timestamp":"%d","volume":"7"}}]}`, snapshot, friday.Unix())
+					case "/quote/trades":
+						ticks := fmt.Sprintf(`{"price":"103","timestamp":"%d","volume":"7","trade_session":2}`, friday.Unix())
+						if tt.ticks != "" {
+							ticks = tt.ticks + "," + ticks
+						}
+						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[%s]}`, ticks)
+					case "/quote/history-candlesticks":
+						body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[%s]}`, tt.minutes)
+					default:
+						t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+					}
+					return http.StatusOK, `{"code":0,"data":` + body + `}`
+				})
+				provider := NewProviderWithExtendedTrades(client, target)
+				read := provider.LiveQuote
+				if entry == "historical" {
+					read = provider.HistoricalQuote
+				}
+				q, ok, err := read(t.Context(), "MU", target)
+				if tt.wantPrice == "" {
+					if ok || !errors.Is(err, collection.ErrEquitySessionUnverified) {
+						t.Fatalf("unverified overnight evidence produced %+v, ok=%v, err=%v", q, ok, err)
+					}
+				} else if err != nil || !ok || q.Price.String() != tt.wantPrice {
+					t.Fatalf("quote=%+v, ok=%v, err=%v, want %s USD", q, ok, err, tt.wantPrice)
+				}
+			})
+		}
+	}
+}
+
 func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 	target := parseClientTime(t, "2026-07-11T15:45:00Z")
 	trade := parseClientTime(t, "2026-07-10T23:58:00Z")
@@ -283,6 +347,9 @@ func TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback(t *testing.T)
 		name, snapshot, ticks, minutes, daily, wantPrice string
 	}{
 		{name: "empty sources and legacy daily session field omitted", wantPrice: "100"},
+		{name: "post-market snapshot omitted", snapshot: "omitted"},
+		{name: "empty-looking snapshot volume omitted", snapshot: `{"timestamp":0,"last_done":"0"}`},
+		{name: "empty-looking snapshot timestamp omitted", snapshot: `{"volume":0,"last_done":"0"}`},
 		{name: "explicit regular daily candle", daily: `,"trade_session":0`, wantPrice: "100"},
 		{name: "post-market daily candle", daily: `,"trade_session":2`},
 		{name: "minute session missing", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7}`, trade.Unix())},
@@ -317,7 +384,11 @@ func TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback(t *testing.T)
 							if snapshot == "" {
 								snapshot = `{"timestamp":0,"volume":0,"last_done":"0"}`
 							}
-							body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":%s}]}`, snapshot)
+							if snapshot == "omitted" {
+								body = `{"secu_quote":[{"symbol":"MU.US","trade_status":0}]}`
+							} else {
+								body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":%s}]}`, snapshot)
+							}
 						case "/quote/trades":
 							body = fmt.Sprintf(`{"symbol":"MU.US","trades":[%s]}`, tt.ticks)
 						case "/quote/history-candlesticks":

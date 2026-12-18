@@ -15,10 +15,11 @@ import (
 )
 
 func marketRequest[T any](ctx context.Context, path string, send func(context.Context) (T, error)) (T, error) {
+	var retryWindow time.Duration
 	if budget, _ := ctx.Value(targetBudgetKey{}).(*marketBudget); budget != nil {
-		bounded, cancel := budget.source(ctx, path)
+		bounded, cancel, window := budget.source(ctx, path)
 		defer cancel()
-		ctx = bounded
+		ctx, retryWindow = bounded, window
 	}
 	if !holdingrequest.Active(ctx) {
 		ctx, cancel := context.WithTimeout(ctx, lbhttp.DefaultTimeout)
@@ -28,7 +29,7 @@ func marketRequest[T any](ctx context.Context, path string, send func(context.Co
 	ctx = holdingrequest.WithEndpoint(ctx, path, "")
 	ctx = holdingrequest.WithDefaultOperation(ctx, holdingrequest.EquityQuote, 0)
 	var result T
-	err := holdingrequest.Do(ctx, "longbridge", path, nil, func(ctx context.Context) (err error) {
+	err := holdingrequest.DoWithRetryWindow(ctx, "longbridge", path, retryWindow, func(ctx context.Context) (err error) {
 		result, err = send(ctx)
 		return err
 	})

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
-	"github.com/longbridge/openapi-go/quote"
 	quotev1 "github.com/longbridge/openapi-protobufs/gen/go/quote"
 	"github.com/shopspring/decimal"
 )
@@ -230,7 +229,10 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 			q.EquityFallback = fallback
 			return q, true, nil
 		}
-		sourceErr = errors.Join(sourceErr, verificationErr, err)
+		// A missing newer window cannot be covered by a trade in an older one.
+		if err := errors.Join(sourceErr, verificationErr, err); err != nil {
+			return collection.Quote{}, false, err
+		}
 	}
 	if sourceErr != nil {
 		return collection.Quote{}, false, sourceErr
@@ -284,15 +286,19 @@ func priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Tim
 	if tick := latestSessionTick(trades, window, at); tick.at.After(point.at) {
 		return tick, nil
 	}
-	if errors.Is(err, collection.ErrEquitySessionUnverified) {
-		return pricePoint{}, err
-	}
+	coversStart := false
 	for _, tick := range trades {
 		if tick.conflicts(window, at) {
 			return point, collection.ErrEquitySessionUnverified
 		}
+		coversStart = coversStart || tick.at.Before(window.start)
 	}
-	return point, nil
+	// A complete trade window can establish absence when the snapshot is
+	// unavailable. Malformed evidence of a possible trade still needs a price.
+	if err == nil || errors.Is(err, errEmptyExtendedQuote) || (coversStart && errors.Is(err, errUnavailableExtendedQuote)) {
+		return point, nil
+	}
+	return point, errors.Join(collection.ErrEquitySessionUnverified, err)
 }
 
 func extendedTradeQuote(symbol string, point pricePoint, window sessionWindow, validBefore time.Time) collection.Quote {
@@ -314,8 +320,16 @@ func extendedTradeQuote(symbol string, point pricePoint, window sessionWindow, v
 }
 
 type sessionSnapshot struct {
-	quote      *quote.SecurityQuote
+	quote      *extendedSecurityQuote
 	receivedAt time.Time
+}
+
+type extendedSecurityQuote struct {
+	Symbol          string
+	TradeStatus     json.Number     `json:"trade_status"`
+	PreMarketQuote  json.RawMessage `json:"pre_market_quote"`
+	PostMarketQuote json.RawMessage `json:"post_market_quote"`
+	OverNightQuote  json.RawMessage `json:"over_night_quote"`
 }
 
 func (c *Client) extendedQuotes(ctx context.Context, symbol string) (sessionSnapshot, error) {
@@ -323,15 +337,21 @@ func (c *Client) extendedQuotes(ctx context.Context, symbol string) (sessionSnap
 	if err != nil {
 		return sessionSnapshot{}, err
 	}
-	quotes, err := marketRequest(ctx, "/quote/quotes", func(ctx context.Context) ([]*quote.SecurityQuote, error) {
-		return api.Quote(ctx, []string{symbol})
+	// Decode each extended session separately to preserve missing fields.
+	const path = "/quote/quotes"
+	var response struct {
+		Quotes []*extendedSecurityQuote `json:"secu_quote"`
+	}
+	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, api.http.Post(ctx, path, map[string][]string{"symbol": {symbol}}, &response)
 	})
+	quotes := response.Quotes
 	receivedAt := time.Now().UTC()
 	if err != nil {
 		return sessionSnapshot{}, fmt.Errorf("longbridge extended quote: %w", safeQuoteError(err))
 	}
 	if len(quotes) != 1 || quotes[0] == nil || quotes[0].Symbol != symbol ||
-		quotes[0].TradeStatus != quote.TradeStatus(quotev1.TradeStatus_NORMAL) {
+		(quotes[0].TradeStatus != "" && quotes[0].TradeStatus != "0") {
 		return sessionSnapshot{}, fmt.Errorf("%w: symbol or trading status", collection.ErrEquitySessionUnverified)
 	}
 	return sessionSnapshot{quote: quotes[0], receivedAt: receivedAt}, nil
@@ -348,24 +368,36 @@ func sessionTrade(snapshot sessionSnapshot, window sessionWindow, at time.Time) 
 	if q == nil {
 		return pricePoint{}, errUnavailableExtendedQuote
 	}
-	point := map[collection.EquitySession]*quote.PrePostQuote{
+	raw := map[collection.EquitySession]json.RawMessage{
 		collection.EquityPreMarket:  q.PreMarketQuote,
 		collection.EquityPostMarket: q.PostMarketQuote,
 		collection.EquityOvernight:  q.OverNightQuote,
 	}[window.session]
+	if len(raw) == 0 {
+		return pricePoint{}, errUnavailableExtendedQuote
+	}
+	var point *struct {
+		LastDone          *decimal.Decimal `json:"last_done"`
+		Timestamp, Volume json.Number
+	}
+	if err := json.Unmarshal(raw, &point); err != nil {
+		return pricePoint{}, fmt.Errorf("%w: invalid session snapshot", collection.ErrEquitySessionUnverified)
+	}
 	if point == nil {
 		return pricePoint{}, errUnavailableExtendedQuote
 	}
-	if point.LastDone == nil {
-		return pricePoint{}, fmt.Errorf("%w: missing snapshot price", collection.ErrEquitySessionUnverified)
+	timestamp, timeErr := point.Timestamp.Int64()
+	volume, volumeErr := point.Volume.Int64()
+	if point.LastDone == nil || timeErr != nil || volumeErr != nil {
+		return pricePoint{}, fmt.Errorf("%w: incomplete session snapshot", collection.ErrEquitySessionUnverified)
 	}
-	if point.Timestamp == 0 && point.Volume == 0 && point.LastDone.IsZero() {
+	if timestamp == 0 && volume == 0 && point.LastDone.IsZero() {
 		return pricePoint{}, errEmptyExtendedQuote
 	}
-	if point.Timestamp <= 0 || point.Volume <= 0 || !point.LastDone.IsPositive() {
+	if timestamp <= 0 || volume <= 0 || !point.LastDone.IsPositive() {
 		return pricePoint{}, fmt.Errorf("%w: invalid trade evidence", collection.ErrEquitySessionUnverified)
 	}
-	tradedAt := time.Unix(point.Timestamp, 0).UTC()
+	tradedAt := time.Unix(timestamp, 0).UTC()
 	if !window.contains(tradedAt) {
 		if window.sameTradingDay(tradedAt) {
 			return pricePoint{}, fmt.Errorf("%w: snapshot outside its session", collection.ErrEquitySessionUnverified)

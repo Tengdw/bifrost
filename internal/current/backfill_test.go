@@ -18,6 +18,7 @@ import (
 	"bifrost/internal/holdings"
 	"bifrost/internal/priceobservations"
 	"bifrost/internal/quantity"
+	"bifrost/internal/valuation"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
@@ -632,16 +633,84 @@ func TestEquityClosingBackfillUpdatesAllHistoryViewsAcrossActivation(t *testing.
 	if got := historyRequest(t, reopened, latestPath).Body.String(); got != oldActual.Body.String() {
 		t.Fatalf("closing recovery changed the original holding: %s", got)
 	}
-	assertHistoryJSON(t, historyRequest(t, reopened, point(target)),
+	recovered := historyRequest(t, reopened, point(target))
+	assertHistoryJSON(t, recovered,
 		`"priceUsd":"103.125"`, `"availableTotalUsd":"206.25"`, `"strictTotalUsd":null`,
-		`"state":"backfilled"`, `"sourceSession":"post_market"`, `"marketAt":"2010-05-08T08:00:00+08:00"`,
+		`"state":"backfilled"`, `"sourceSession":"post_market"`,
 		`"quoteSource":"longbridge-post-market-1m-close"`)
+	var result valuation.Result
+	if err := json.Unmarshal(recovered.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Accounts) != 1 || len(result.Accounts[0].Wallets) != 1 ||
+		len(result.Accounts[0].Wallets[0].Holdings) != 1 {
+		t.Fatalf("expected one holding in recovered valuation: %s", recovered.Body)
+	}
+	if got := result.Accounts[0].Wallets[0].Holdings[0].PriceSource.MarketAt; got == nil || !got.Equal(repaired.PricedAt) {
+		t.Fatalf("marketAt=%v, want %v", got, repaired.PricedAt)
+	}
 	for _, path := range []string{day, "/api/v1/calendar?month=2010-05&accountIds=" + account,
 		"/api/v1/performance?days=7&accountIds=" + account} {
 		assertHistoryJSON(t, historyRequest(t, reopened, path),
 			`"openingUsd":"200"`, `"closingUsd":"206.25"`, `"pnlUsd":"6.25"`, `"returnRate":"0.03125"`,
 			`"backfilledPriceSources":["longbridge-post-market-1m-close"]`)
 	}
+}
+
+func TestClosingBackfillChecksTargetDespiteEarlierMarketClosedPrice(t *testing.T) {
+	svc, pool := independentHistoryFixture(t)
+	target := time.Date(2010, 5, 8, 23, 45, 0, 0, beijing)
+	before := target.Add(-15 * time.Minute)
+	now := dayStart(target).AddDate(0, 0, 1)
+	svc.now = func() time.Time { return now }
+	account := historyAccount(t, pool, before)
+	historyScope(t, pool, account, before, "funding")
+	scope := quantity.Scope{AccountID: account, Provider: "binance", Wallet: "funding"}
+	if err := quantity.NewStore(pool).Record(t.Context(), scope, quantity.Observation{
+		Attempt: quantity.Attempt{ID: uuid(), TargetAt: before, ObservedAt: &before, FinishedAt: &before, State: quantity.Complete},
+		Holdings: []quantity.Holding{{Identity: quantity.Identity{Key: "EQ_MU", Asset: "EQ_MU", InstrumentID: account},
+			Quantity: decimal.NewFromInt(2), Class: "us_equity"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := priceobservations.Key{Instrument: "instrument:" + account, Scope: priceobservations.Shared}
+	store := priceobservations.NewStore(pool)
+	close := collection.Quote{Price: decimal.NewFromInt(100), Source: "longbridge-daily-close", Path: "MU/USD",
+		PricedAt: time.Date(2010, 5, 8, 4, 0, 0, 0, beijing), ReceivedAt: before, ValidBefore: target.Add(24 * time.Hour),
+		TradingDay: "2010-05-07", VerifiedClose: true, SourceSession: collection.EquityRegular,
+		EquityFallback: collection.EquityMarketClosed}.WithUSDBasis("us_equity")
+	if _, err := store.Write(t.Context(), priceobservations.Observation{
+		Key: key, TargetAt: before, AttemptedAt: before, Origin: priceobservations.Live, Quote: &close,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repaired := collection.Quote{Price: decimal.NewFromInt(103), Source: "longbridge-post-market-1m-close", Path: "MU/USD",
+		PricedAt: time.Date(2010, 5, 8, 7, 58, 0, 0, beijing), ReceivedAt: time.Now().UTC(), ValidBefore: close.ValidBefore,
+		TradingDay: close.TradingDay, SourceSession: collection.EquityPostMarket,
+		EquityFallback: collection.EquityMarketClosed}.WithUSDBasis("us_equity")
+	var checks int
+	svc.EnableClosingPriceBackfill(equityClosingFixture{effective: before,
+		closingPriceFixture: func(_ context.Context, req priceobservations.Request) ([]priceobservations.Observation, error) {
+			if req.Instrument != key.Instrument {
+				return nil, nil
+			}
+			checks++
+			if !req.TargetAt.Equal(target) {
+				t.Fatalf("historical request target = %v, want %v", req.TargetAt, target)
+			}
+			return []priceobservations.Observation{{Key: key, TargetAt: target, Origin: priceobservations.Backfill, Quote: &repaired}}, nil
+		}})
+	dayPath := "/api/v1/calendar/2010-05-08?accountIds=" + account
+	assertHistoryJSON(t, historyRequest(t, svc, dayPath), `"closingUsd":"200"`)
+	for range 2 {
+		if err := svc.CheckClosingPrices(t.Context(), now, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checks != 1 {
+		t.Fatalf("expected one request for the closing target, got %d", checks)
+	}
+	assertHistoryJSON(t, historyRequest(t, svc, dayPath), `"closingUsd":"206"`)
 }
 
 func TestClosingBackfillReportsEquityFailureAndRetainsRetry(t *testing.T) {

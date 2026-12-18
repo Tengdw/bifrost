@@ -249,3 +249,21 @@ git diff --check
 - `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 在上述环境中通过 765 项（含子用例）、22 个包，2 个包无测试。依赖服务端工具的三项迁移通过 `BIFROST_UPGRADE_PGBIN=/usr/lib/postgresql/18/bin` 在同一隔离容器内另行运行，含从 024 起升级、旧报价保留与并发迁移拒绝，合计 768 项。`TestIndependentSchedulerSharesSlotAndReusesWallets` 在全量和独立空库均通过。
 - 16 套正式 Chromium（`for suite in web/tests/*.browser.mjs; do node "$suite" || exit; done`）、离线浏览器及 localhost 合成工作区烟测通过。烟测经本轮专属 Unix socket 转发，覆盖双账号、混合 Binance / OKX、区域绑定与密钥轮换、Passkey 和三种视口。Web lint、Prettier、17 项 Web 单测及正式与离线生产构建均通过。
 - `go vet`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用、合成 Compose 配置及 diff 空白检查通过。本轮临时 PostgreSQL 和 localhost 烟测均已停止。验收覆盖合成库、合成账号和 mock 行情。真实行情权限、供应商实际限流、夜盘和生产环境未参与本轮验收。
+
+### 2026-12-18 第十轮审查修复复验
+
+基线为 `codex/price-collection` 的 `84ecc38179a76da2583ac2b9992d0731edaac4bf`。复验沿用专项 Testing Decisions，使用 HTTP mock、受保护 API、隔离 PostgreSQL 和正式、离线浏览器。
+
+| 审查项 | 回归结果 |
+| --- | --- |
+| Standards P1 · 排队与 HTTP 尝试 | `TestRegularSnapshotGetsFullWindowAfterQueueing` 在 60 秒价格预算下于第 39.6 秒排队，3 秒后发出快照请求。原实采与历史均提前取消。修复后两入口均接受发出后 8 秒返回的 103 USD，仍保留至少 5 秒落库余量。所有受管长桥来源在执行器准入后开始计入 HTTP 时长。前轮优先分钟、双槽、共享重试和接口级、IP 级、网关限频回归一并通过。 |
+| Standards P2 · 较新的夜盘证据 | `TestUnverifiedCompletedOvernightCannotUseOlderPostMarketQuote` 复现周一盘前无成交时错误采用周五 103 USD，现返回时段未核验。独立且有效的夜盘分钟可恢复到 104 USD。快照不可用时，覆盖夜盘起点且无冲突的逐笔和有效分钟查询可确认无成交，随后仍可使用周五 103 USD。 |
+| Spec P2 · 缺少或不完整的盘后快照 | `TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback` 在实采和回补验证缺失子快照、缺成交量、缺时间不能证明零成交。合格的独立分钟仍可恢复 103 USD，明确零成交证据仍可回退到 100 USD 已核验常规日 K。生效前沿用 `d940061` 的收盘价验收继续通过。 |
+| Spec P2 · 常规实时分时标签 | `TestRegularIntradayRejectsConflictingSession` 验证 103 USD 的盘后标签被拒绝、两入口继续使用合格的 104 USD 快照，同时对照显式常规标签和省略可选标签时仍采用 103 USD 分钟。 |
+| Spec P2 · 日终回补缺口 | `TestClosingBackfillChecksTargetDespiteEarlierMarketClosedPrice` 在隔离库复现 23:30 回退价仍可估出 200 USD，但 23:45 缺报价时调用历史来源零次。修复按报价目标识别缺口。修复后的隔离库复验待完成。 |
+| Standards P3 · 数据库时区断言 | `TZ=UTC` 下复现 `TestEquityClosingBackfillUpdatesAllHistoryViewsAcrossActivation` 和 `TestExtendedQuoteEvidenceSurvivesServiceRestart` 的 `Z` 序列化断言。修复后比较解析后的时刻。UTC 定向运行中这两项均通过；同次运行新增的日终缺口用例仍用于复现上述 P2。 |
+
+- 无库 Go 全包通过 640 项（含子用例）、22 个包，2 个包无测试。依赖数据库或迁移工具的 130 项按测试条件跳过。长桥和请求执行器的定向竞态复测、`go vet`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用及 `git diff --check` 通过。
+- 正式 Web lint、Prettier、17 项 Web 单测、正式与离线生产构建、16 套正式 Chromium、离线浏览器均通过。
+- 定向 PostgreSQL 使用禁网的 18.1 容器及本轮独有 Unix socket。数据库全量竞态、三项升级迁移及本地合成工作区烟测未完成。OrbStack 的虚拟磁盘写入报空间不足后，Docker Unix socket 健康检查持续超时。清理本轮生成的依赖和 Go 缓存后仍无法连接。原生 PostgreSQL 18.1 的备用实例在初始化时因 macOS SysV 共享内存配额耗尽无法启动。
+- 全量复验沿用本记录的隔离库命令，设 `TZ=Asia/Shanghai`；两条时区回归另用 `TZ=UTC` 复验。真实库、真实账号、真实行情和部署环境未参与。
