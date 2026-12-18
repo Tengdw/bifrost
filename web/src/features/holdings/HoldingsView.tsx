@@ -1,3 +1,4 @@
+import { compareUsdDescending } from "../../shared/decimal";
 import { displayTime } from "../../shared/displayTime";
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
@@ -72,6 +73,7 @@ export interface CollectionGroup {
   subtotal: string;
   zero: boolean;
   share: string | null;
+  valueUsd: string | null;
   shareText: string;
   note?: string;
 }
@@ -79,7 +81,7 @@ export interface CollectionGroup {
 export function HoldingsDistribution({
   mode,
   onMode,
-  groups,
+  groups: unsortedGroups,
   chartAmount,
   chartNote,
   labels = { wallet: "按钱包", category: "按资产类别" },
@@ -91,6 +93,9 @@ export function HoldingsDistribution({
   chartNote: string;
   labels?: Record<DistributionMode, string>;
 }) {
+  const groups = [...unsortedGroups].sort((a, b) =>
+    compareUsdDescending(a.valueUsd, b.valueUsd),
+  );
   const colors = distributionColors(
     groups.map((group) => group.key),
     mode,

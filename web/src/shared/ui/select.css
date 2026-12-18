@@ -1,0 +1,171 @@
+/* 单选、多选和离线钱包选择共用同一套控件与菜单样式。 */
+:root {
+  --bf-select-arrow-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m2 8 4-4 4 4' fill='none' stroke='%233564c5' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --bf-select-shadow: 0 8px 24px #16233a14, 0 2px 5px #16233a08;
+  --bf-select-active: #edf3ff;
+  --bf-select-hover: #f5f6f8;
+  --bf-select-ring: 0 0 0 3px #3564c51a;
+  --bf-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' fill='none' stroke='%2362626d' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+select,
+.collection-wallet-picker summary {
+  appearance: none;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 34px 6px 12px;
+  border: 1px solid var(--bf-control-border);
+  border-radius: 7px;
+  background: var(--bf-surface) var(--bf-select-arrow) no-repeat right 12px
+    center;
+  color: var(--bf-ink);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+select:enabled:hover,
+.collection-wallet-picker summary:hover {
+  border-color: var(--bf-focus);
+}
+
+select:focus-visible,
+select:is(:open),
+.collection-wallet-picker[open] summary,
+.collection-wallet-picker summary:focus-visible,
+.ant-select.ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
+  outline: none;
+  border-color: var(--bf-primary);
+  box-shadow: var(--bf-select-ring);
+}
+
+select:disabled {
+  cursor: not-allowed;
+  color: var(--bf-muted);
+  background-color: var(--bf-badge-bg);
+}
+
+.ant-select .ant-select-arrow {
+  color: var(--bf-muted);
+}
+
+.ant-select-open .ant-select-arrow {
+  color: var(--bf-primary);
+}
+
+body .ant-select-dropdown,
+.collection-preview .collection-wallet-options {
+  padding: 5px;
+  border: 1px solid var(--bf-border);
+  border-radius: 10px;
+  background: var(--bf-surface);
+  box-shadow: var(--bf-select-shadow);
+}
+
+.ant-select-dropdown .ant-select-item-option,
+.collection-wallet-options label {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.collection-wallet-options label:hover,
+.ant-select-dropdown
+  .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: var(--bf-select-hover);
+}
+
+.collection-wallet-options label:has(:checked),
+.ant-select-dropdown
+  .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: var(--bf-select-active);
+  color: var(--bf-primary-hover);
+  font-weight: 600;
+}
+
+.ant-select-open .anticon-down {
+  transform: rotate(180deg);
+}
+
+/* 不支持自定义弹层的浏览器仍可使用系统选择器。 */
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+
+  select {
+    align-items: center;
+    padding-right: 12px;
+    gap: 12px;
+    background-image: none;
+  }
+
+  select::picker-icon {
+    content: "";
+    flex: none;
+    width: 12px;
+    height: 12px;
+    background: var(--bf-select-arrow);
+  }
+
+  select:open::picker-icon {
+    background: var(--bf-select-arrow-up);
+  }
+
+  select::picker(select) {
+    margin-block: 6px;
+    max-height: min(50dvh, 300px);
+    max-width: calc(100vw - 16px);
+    padding: 5px;
+    border: 1px solid var(--bf-border);
+    border-radius: 10px;
+    background: var(--bf-surface);
+    box-shadow: var(--bf-select-shadow);
+  }
+
+  select option {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 10px;
+    gap: 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  select option:hover {
+    background: var(--bf-select-hover);
+  }
+
+  select option:checked {
+    background: var(--bf-select-active);
+    color: var(--bf-primary-hover);
+    font-weight: 600;
+  }
+
+  select option::checkmark {
+    order: 1;
+    margin-left: auto;
+    color: var(--bf-primary);
+  }
+
+  select option:focus-visible {
+    outline: 1px solid var(--bf-focus);
+    outline-offset: -1px;
+  }
+}

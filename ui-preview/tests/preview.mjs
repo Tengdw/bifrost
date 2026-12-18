@@ -160,7 +160,7 @@ try {
   await button("添加 Passkey").click();
   await button("确认添加").click();
   await page.getByText("示例设备 1", { exact: true }).waitFor();
-  await button("退出登录").click();
+  await page.getByRole("banner").getByRole("button", { name: "退出登录" }).click();
   await page.waitForURL("**#/login");
   await button("使用 Passkey 登录").waitFor();
   await page.goBack();
@@ -208,11 +208,14 @@ try {
     await page.getByRole("region", { name: "最新采集摘要" }).getByText("$100.00", { exact: true }).waitFor();
     await month.locator('[data-date="2026-11-16"]').click();
     const todayDetail = page.getByRole("dialog", { name: "2026-11-16 · 每日明细" });
-    await todayDetail.getByText(/期末估值时点.*14:30.*已知小计.*100\.00/).waitFor();
+    await todayDetail.locator(".overview-history-point").filter({ hasText: /期末.*14:30.*已知小计.*100\.00/ }).waitFor();
     await page.keyboard.press("Escape");
     await month.locator('[data-date="2026-11-15"]').click();
     const detail = page.getByRole("dialog", { name: "2026-11-15 · 每日明细" });
-    await detail.getByText(/期末估值时点.*23:45.*估算.*数量沿用 1 至 24 小时/).waitFor();
+    await detail.locator(".overview-history-point").filter({ hasText: /期末.*23:45.*估算.*数量沿用 1–24h/ }).waitFor();
+    await detail.getByText("查看估值依据").click();
+    await detail.getByText(/期末估值时点.*23:45/).waitFor();
+    await detail.getByText("查看估值依据").click();
     await detail.getByText(/未扣除期间充提/).waitFor();
     await detail.getByText("收益计算范围 · 2 个纳入").click();
     await detail.getByText(/可比账号 主账号.*策略账号/).waitFor();

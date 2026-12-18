@@ -101,6 +101,7 @@ function App() {
       {page !== "login" && (
         <TopBar
           items={navigation}
+          onLogout={() => changeSession(false)}
           activeHref={"#/" + active}
           end={identity ? (
             <small className="muted">离线示例</small>

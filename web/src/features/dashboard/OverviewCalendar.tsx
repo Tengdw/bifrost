@@ -12,7 +12,7 @@ import { shiftDate, shiftMonth } from "./model";
 import type { AccountOption, Calendar, Daily } from "./model";
 import {
   HistoryComparisonDetails,
-  HistoryPointNote,
+  HistoryValuationDetails,
 } from "./HistoryDisclosure";
 import { OverviewDialog } from "./OverviewDialog";
 import { TodayStatus } from "./OverviewReadings";
@@ -250,10 +250,7 @@ export function OverviewCalendar({
               }}
               aria-label={`${date} ${showAmount ? "每日盈亏" : "当日收益率"} ${reading}${estimated ? " 含估算" : ""}${inProgress ? " 进行中" : ""}`}
             >
-              <span>
-                {date.slice(5)}
-                {estimated && <small> 估</small>}
-              </span>
+              <span>{date.slice(5)}</span>
               <strong
                 className={
                   value === null ? "overview-muted" : numberClass(value)
@@ -380,8 +377,11 @@ function OverviewDayReadings({
         </p>
       )}
       <p className="overview-note">{note}</p>
-      <HistoryPointNote label="期初" point={daily.openingValuation} />
-      <HistoryPointNote label="期末" point={daily.closingValuation} />
+      <HistoryValuationDetails
+        key={daily.date}
+        opening={daily.openingValuation}
+        closing={daily.closingValuation}
+      />
       {!daily.independentSnapshots && daily.openingEstimatedAt && (
         <p className="overview-note">
           期初采用 {displayTime(daily.openingEstimatedAt)} 的回补估算。

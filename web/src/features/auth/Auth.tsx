@@ -159,7 +159,23 @@ async function createPasskey(signal: AbortSignal) {
   await request("/passkeys", "POST", created.toJSON(), signal);
 }
 
-export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
+export async function logout() {
+  try {
+    await request("/logout", "POST");
+  } catch (error) {
+    if (!(error instanceof AuthError && error.status === 401)) throw error;
+  }
+}
+
+export function LoginSecurity({
+  onUnauthorized,
+  onLogout,
+  loggingOut,
+}: {
+  onUnauthorized: () => void;
+  onLogout: () => void;
+  loggingOut: boolean;
+}) {
   const supported = passkeySupported();
   const [items, setItems] = useState<Passkey[] | null>(null);
   const [pending, setPending] = useState(false);
@@ -187,16 +203,13 @@ export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
       })
       .catch((e) => {
         if (controller.signal.aborted) return;
-        if (e instanceof AuthError && e.status === 401) onLogout();
+        if (e instanceof AuthError && e.status === 401) onUnauthorized();
         else setReadError(true);
       });
     return () => controller.abort();
-  }, [revision, onLogout]);
+  }, [revision, onUnauthorized]);
 
-  async function update(
-    run: (signal: AbortSignal) => Promise<unknown>,
-    logout = false,
-  ) {
+  async function update(run: (signal: AbortSignal) => Promise<unknown>) {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || updating.current) return false;
     updating.current = true;
@@ -204,18 +217,16 @@ export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
     setError("");
     try {
       await run(signal);
-      if (logout) {
-        onLogout();
-      } else if (!signal.aborted) {
+      if (!signal.aborted) {
         setItems(null);
         setReadError(false);
         setRevision((value) => value + 1);
       }
       return true;
     } catch (e) {
-      if (signal.aborted && !logout) return false;
+      if (signal.aborted) return false;
       if (e instanceof AuthError && e.status === 401) {
-        onLogout();
+        onUnauthorized();
       } else if (e instanceof AuthError && e.status === 428) {
         setError("请退出并重新登录，再修改 Passkey。");
       } else if (e instanceof AuthError && e.status === 409) {
@@ -258,10 +269,8 @@ export function LoginSecurity({ onLogout }: { onLogout: () => void }) {
           ),
         )
       }
-      onLogout={() => {
-        // 注销响应即使在用户切页后到达，也要撤销工作区会话。
-        void update(() => request("/logout", "POST"), true);
-      }}
+      onLogout={onLogout}
+      loggingOut={loggingOut}
     />
   );
 }

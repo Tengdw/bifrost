@@ -51,8 +51,7 @@
   flex-basis: 200px;
 }
 
-.bf-replay-form input,
-.bf-replay-form select {
+.bf-replay-form input {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -66,10 +65,9 @@
 }
 
 .bf-replay-form select {
-  appearance: auto;
+  width: 100%;
 }
 
-.bf-replay select:focus-visible,
 .bf-replay input:focus-visible,
 .bf-replay button:focus-visible,
 .bf-replay [role="region"]:focus-visible {
@@ -104,7 +102,7 @@
   .bf-replay-form input,
   .bf-replay-form select {
     min-height: 42px;
-    padding-inline: 8px;
+    padding-left: 8px;
   }
 
   .bf-replay .bf-replay-submit {

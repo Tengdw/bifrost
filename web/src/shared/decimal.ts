@@ -44,3 +44,14 @@ export function multiplyDecimals(left: string, right: string) {
     leftScale + rightScale,
   );
 }
+
+export function compareUsdDescending(
+  left: string | null,
+  right: string | null,
+) {
+  if (left === right) return 0;
+  if (left === null) return 1;
+  if (right === null) return -1;
+
+  return compareDecimal(right, left);
+}

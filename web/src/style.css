@@ -317,7 +317,7 @@
 }
 
 .bf-account-identity input,
-.account-form :is(input, select) {
+.account-form input {
   min-width: 0;
   min-height: 38px;
   max-width: 100%;
@@ -335,7 +335,7 @@
 }
 
 .bf-account-identity input:focus-visible,
-.account-form :is(input, select):focus-visible,
+.account-form input:focus-visible,
 .secondary-page .ant-table-row-expand-icon:focus-visible {
   outline: 2px solid var(--bf-primary);
   outline-offset: 2px;

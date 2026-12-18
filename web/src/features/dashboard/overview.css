@@ -71,9 +71,7 @@
 }
 
 .bf-overview-filters select {
-  appearance: none;
   min-width: 138px;
-  padding-inline: 14px;
 }
 
 .bf-overview-filters .bf-overview-select {
@@ -451,7 +449,6 @@
 
   .bf-overview-filters select {
     min-width: 0;
-    padding-inline: 9px;
   }
 
   .bf-overview-filters > span {

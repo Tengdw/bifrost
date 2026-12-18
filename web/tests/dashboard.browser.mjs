@@ -839,7 +839,13 @@ try {
   await page.getByRole("button", { name: /^2026-11-16 每日盈亏/ }).click();
   const joinedDetail = page.getByRole("dialog", { name: "2026-11-16 · 每日明细" });
   await joinedDetail.getByText(bindingNote).waitFor();
-  const openingBackfill = joinedDetail.getByText(/行情已回补（Binance.com Spot 15m close）/);
+  const openingBackfill = joinedDetail.locator(".overview-history-point").filter({ hasText: "行情已回补" });
+  const source = joinedDetail.getByText("Binance.com Spot 15m close", { exact: true });
+  assert.equal(await source.isVisible(), false);
+  await joinedDetail.getByText("查看估值依据").click();
+  await source.waitFor();
+  await joinedDetail.getByText("查看估值依据").click();
+  assert.equal(await source.isVisible(), false);
   await openingBackfill.waitFor();
   assert.equal(await openingBackfill.locator('[data-staleness="over_24h"]').count(), 1);
   assert.match(await openingBackfill.textContent(), /数量/);

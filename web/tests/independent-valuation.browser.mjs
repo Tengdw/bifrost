@@ -317,14 +317,16 @@ async function checkSharedAnchor(page, historyRequests) {
     responseAnchor.targetAt,
   );
   const calendar = page.getByRole("article", { name: "每日盈亏日历" });
-  await calendar.locator('[data-date="' + historyDate + '"]').click();
+  const day = calendar.locator('[data-date="' + historyDate + '"]');
+  assert.doesNotMatch(await day.innerText(), /估/);
+  await day.click();
   const detail = page.getByRole("dialog", {
     name: historyDate + " · 每日明细",
   });
-  await detail.getByText(/期末估值时点.*14:30.*已知小计.*100\.00/).waitFor();
-  await detail
-    .getByText(/数量沿用 1 至 24 小时.*价格沿用超过 24 小时/)
-    .waitFor();
+  await detail.locator(".overview-history-point").filter({ hasText: /期末.*14:30.*已知小计.*100\.00/ }).waitFor();
+  await detail.getByText("查看估值依据").click();
+  await detail.getByText("数量沿用 1 至 24 小时").waitFor();
+  await detail.getByText("价格沿用超过 24 小时").waitFor();
   await detail.getByText("收益计算范围 · 1 个纳入，1 个排除").click();
   await detail.getByText(/策略账号.*期末权益不可用/).waitFor();
   await page.keyboard.press("Escape");

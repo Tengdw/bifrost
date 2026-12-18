@@ -367,7 +367,7 @@ try {
             asOf: observedAt,
             observedAt,
             coverage,
-            allocation: [funding, earn, trading],
+            allocation: [earn, trading, funding],
             assetClassAllocation: [
               category(
                 "other",
@@ -381,7 +381,7 @@ try {
                     "200",
                     share("0.2", "0.1904761904761905"),
                   ),
-            ],
+            ].reverse(),
             accountRows: [
               { accountId, provider: "binance", wallets: [funding, earn] },
               { accountId: okxId, provider: "okx", wallets: [trading] },
@@ -677,6 +677,27 @@ try {
       width,
     );
     await capture("holdings-" + width);
+    const walletFilter = page.getByRole("combobox", { name: "持仓钱包" });
+    if (await walletFilter.evaluate((el) => getComputedStyle(el).appearance === "base-select")) {
+      await walletFilter.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await walletFilter.click();
+      const selected = walletFilter.locator("option:checked");
+      await selected.waitFor();
+      assert.equal(
+        await selected.evaluate((el) => getComputedStyle(el).backgroundColor),
+        "rgb(237, 243, 255)",
+      );
+      for (const option of await walletFilter.locator("option").all()) {
+        const box = await option.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+      }
+      if (screenshots) {
+        await page.screenshot({ path: `${screenshots}/wallet-filter-${width}.png` });
+      }
+      await page.keyboard.press("Escape");
+      await selected.waitFor({ state: "hidden" });
+      assert.equal(await walletFilter.inputValue(), "");
+    }
   }
   await page.getByRole("combobox", { name: "持仓类别" }).press("Tab");
   assert.equal(
@@ -727,10 +748,11 @@ try {
   await read.click();
   await expectText(total, /^1,050\.00$/);
   await legend.getByText("81.0%", { exact: true }).waitFor();
-  await legend.getByText("19.0%", { exact: true }).waitFor();
+  const shares = () => legend.locator("li > span:last-child").allTextContents();
+  assert.deepEqual(await shares(), ["81.0%", "19.0%"]);
   await page.getByRole("button", { name: "按钱包", exact: true }).click();
   await legend.getByText("95.2%", { exact: true }).waitFor();
-  await legend.getByText("4.8%", { exact: true }).waitFor();
+  assert.deepEqual(await shares(), ["95.2%", "4.8%", "0.0%"]);
   await page.getByRole("button", { name: "按资产类别" }).click();
   assert.equal(
     await page.getByRole("combobox", { name: "持仓钱包" }).inputValue(),

@@ -731,6 +731,7 @@ function Holdings({
         groups={groups.map((group) => ({
           key: group.key,
           label: group.label,
+          valueUsd: group.subtotal?.toString() ?? null,
           total: group.total === null ? null : amount(group.total, 2),
           subtotal: amount(group.subtotal, 2),
           zero: group.total === 0 && amount(group.total, 2) !== MASKED_AMOUNT,

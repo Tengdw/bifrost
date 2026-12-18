@@ -361,6 +361,31 @@
   margin-block: 4px;
 }
 
+.overview-history-point {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-block: 6px;
+  line-height: 18px;
+}
+
+.overview-history-point time {
+  color: var(--bf-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-history-point span {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bf-badge-bg);
+  white-space: nowrap;
+}
+
+.overview-history-point > div {
+  width: 100%;
+}
+
 .overview-history-point [data-staleness="under_1h"] {
   color: #795800;
 }

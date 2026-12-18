@@ -16,6 +16,18 @@ export const ledgerColors = {
 };
 
 export const bifrostTheme: ThemeConfig = {
+  components: {
+    Select: {
+      controlHeight: 36,
+      borderRadius: 7,
+      fontSize: 13,
+      colorBorder: "#d4d4d8",
+      hoverBorderColor: "#87a6f0",
+      optionHeight: 36,
+      optionFontSize: 13,
+      optionPadding: "6px 10px",
+    },
+  },
   token: {
     colorPrimary: palette.primary,
     colorText: palette.ink,

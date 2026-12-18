@@ -11,7 +11,7 @@ import { ConfigProvider } from "antd";
 import { collectionHref, Workspace } from "./features/holdings/Workspace";
 import { navigateAccountReplayWorkspace } from "./features/replay/accountReplayNavigation";
 import { AccountsPage } from "./features/accounts/AccountsPage";
-import { Login, LoginSecurity } from "./features/auth/Auth";
+import { Login, LoginSecurity, logout } from "./features/auth/Auth";
 import { WorkspaceAmountFormats } from "./features/auth/WorkspaceAmountFormats";
 import { DashboardPage } from "./features/dashboard/DashboardPage";
 import { Badge, Button, Panel, TopBar } from "./shared/ui/components";
@@ -50,11 +50,33 @@ function App() {
   const workspace = useRef<HTMLDivElement>(null);
   const previousPath = useRef<string | null>(null);
 
+  const [logoutState, setLogoutState] = useState<"idle" | "pending" | "failed">(
+    "idle",
+  );
+  const loggingOut = logoutState === "pending";
+  const logoutInFlight = useRef(false);
   const reload = useCallback(() => {
+    setLogoutState("idle");
     setMode("loading");
     setRevision((n) => n + 1);
   }, []);
   const onUnauthorized = useCallback(() => setMode("login"), []);
+
+  // 两个入口共享请求，切换工作区页面不会取消正在进行的退出。
+  async function signOut() {
+    if (logoutInFlight.current) return;
+    logoutInFlight.current = true;
+    setLogoutState("pending");
+    try {
+      await logout();
+      onUnauthorized();
+      setLogoutState("idle");
+    } catch {
+      setLogoutState("failed");
+    } finally {
+      logoutInFlight.current = false;
+    }
+  }
 
   useLayoutEffect(() => {
     if (
@@ -163,6 +185,9 @@ function App() {
         <div className="bf-workspace-shell" ref={workspace}>
           <TopBar
             items={navigation}
+            onLogout={signOut}
+            loggingOut={loggingOut}
+            logoutFailed={logoutState === "failed"}
             activeHref={inCollection ? collectionHome : current.href}
             onLinkClick={(event) =>
               followWorkspaceLink(
@@ -192,7 +217,11 @@ function App() {
             <main className="frame secondary-page">
               <h1>{current.label}</h1>
               {current.href === "/security" ? (
-                <LoginSecurity onLogout={onUnauthorized} />
+                <LoginSecurity
+                  onUnauthorized={onUnauthorized}
+                  onLogout={signOut}
+                  loggingOut={loggingOut}
+                />
               ) : (
                 <AccountsPage
                   onUnauthorized={onUnauthorized}

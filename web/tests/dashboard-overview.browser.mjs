@@ -49,7 +49,7 @@ function portfolio(ids) {
         ? [{ wallet: "spot", ...group(spot, total) }]
         : []),
       ...(includes(1) ? [{ wallet: "funding", ...group(funding, total) }] : []),
-    ],
+    ].reverse(),
     symbols: [
       ...(spot
         ? [
@@ -58,7 +58,7 @@ function portfolio(ids) {
           ]
         : []),
       ...(funding ? [["ETH", 10]] : []),
-    ].map(([symbol, value]) => {
+    ].reverse().map(([symbol, value]) => {
       const valued = group(value, total);
       return {
         symbol,
@@ -313,6 +313,8 @@ try {
   await page.getByText("持仓总额", { exact: true }).waitFor();
   await legend.getByText("ETH", { exact: true }).waitFor();
   await legend.getByText("1.00%", { exact: true }).waitFor();
+  const labels = () => legend.locator(":scope > li > :nth-child(2)").allTextContents();
+  assert.deepEqual(await labels(), ["USDT", "ETH", "其他"]);
   const other = legend.getByRole("button", { name: "其他", exact: true });
   assert.equal(
     await legend.getByText("BNB", { exact: true }).isVisible(),
@@ -338,6 +340,7 @@ try {
   );
   await legend.getByText("现货", { exact: true }).waitFor();
   await legend.getByText("资金", { exact: true }).waitFor();
+  assert.deepEqual(await labels(), ["现货", "资金"]);
   await equity.getByText("$1,000.00", { exact: true }).waitFor();
   await walletMode.press("ArrowLeft");
   await details.press("Enter");

@@ -5,6 +5,7 @@ import type {
 } from "react";
 import "../../ledger.module.css";
 import "./components.css";
+import "./select.css";
 
 interface NavigationItem {
   href: string;
@@ -15,11 +16,17 @@ export function TopBar({
   items,
   activeHref,
   onLinkClick,
+  onLogout,
+  loggingOut = false,
+  logoutFailed = false,
   end,
 }: {
   items: readonly NavigationItem[];
   activeHref: string;
   onLinkClick?: MouseEventHandler<HTMLAnchorElement>;
+  onLogout: () => void;
+  loggingOut?: boolean;
+  logoutFailed?: boolean;
   end?: ReactNode;
 }) {
   return (
@@ -38,7 +45,27 @@ export function TopBar({
           ))}
         </nav>
         {end}
+        <button
+          type="button"
+          className="bf-logout"
+          aria-label={loggingOut ? "退出中…" : "退出登录"}
+          disabled={loggingOut}
+          onClick={onLogout}
+        >
+          {loggingOut ? (
+            "退出中…"
+          ) : (
+            <>
+              退出<span>登录</span>
+            </>
+          )}
+        </button>
       </div>
+      {logoutFailed && (
+        <p className="bf-logout-error" role="alert">
+          退出登录失败，请重试。
+        </p>
+      )}
     </header>
   );
 }

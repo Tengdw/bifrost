@@ -22,6 +22,7 @@ export function AccountRange({
   return (
     <>
       <Select
+        menuItemSelectedIcon="✓"
         className="bf-overview-select"
         aria-label="账户范围"
         value={Array.isArray(account) ? customRange : account}

@@ -301,6 +301,7 @@ export function Accounts({
               <div className="bf-accounts-provider-field">
                 <label htmlFor={providerSelectId}>交易所</label>
                 <Select
+                  menuItemSelectedIcon="✓"
                   id={providerSelectId}
                   aria-label="交易所"
                   value={providerId}

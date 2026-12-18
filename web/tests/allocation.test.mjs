@@ -40,7 +40,7 @@ test("complete valuation uses the exact 1% boundary despite rounded shares", () 
   const first = symbol("FIRST", "9.999999999999999999", "0.01");
   const second = symbol("SECOND", "1.1", "0.0011");
   const { groups, other, small, pricedOnly } = symbolAllocation({
-    symbols: [onePercent, first, second],
+    symbols: [onePercent, second, first],
     totalUsd: "1000",
     pricedSubtotalUsd: "1000",
   });

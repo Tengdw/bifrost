@@ -18,6 +18,7 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
 page.setDefaultTimeout(5000);
 const navigation = page.getByRole("navigation", { name: "工作台导航" });
+const logout = page.getByRole("banner").getByRole("button", { name: "退出登录" });
 const link = (name) => navigation.getByRole("link", { name, exact: true });
 const heading = (name) =>
   page.getByRole("heading", { name, exact: true, level: 1 });
@@ -193,11 +194,43 @@ try {
       ),
       "sticky",
     );
+    assert.equal(await logout.innerText(), width <= 760 ? "退出" : "退出登录");
+    const navBox = await navigation.boundingBox();
+    const buttonBox = await logout.boundingBox();
+    assert.ok(navBox && buttonBox && buttonBox.x >= navBox.x + navBox.width);
+    assert.ok(buttonBox.y + buttonBox.height <= navBox.y + navBox.height + 1);
     await capture("formal-shell-" + width);
   }
   console.log(
     "Readonly · public links, native new tab, refresh, history, keyboard focus and four widths passed.",
   );
+
+  const gate = Promise.withResolvers();
+  let attempts = 0;
+  await page.route("**/api/v1/auth/logout", async (route) => {
+    assert.equal(route.request().method(), "POST");
+    attempts++;
+    await gate.promise;
+    await route.fulfill({ status: attempts === 1 ? 503 : 401 });
+  });
+  await logout.evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  await link("登录安全").click();
+  await heading("登录安全").waitFor();
+  const pendingButtons = page.getByRole("button", { name: "退出中…" });
+  assert.equal(await pendingButtons.count(), 2);
+  assert(await pendingButtons.first().isDisabled());
+  assert(await pendingButtons.last().isDisabled());
+  gate.resolve();
+  await page.getByRole("alert").filter({ hasText: "退出登录失败，请重试。" }).waitFor();
+  assert.equal(attempts, 1);
+  await logout.click();
+  await heading("登录工作区").waitFor();
+  assert.equal(attempts, 2);
+  assert.equal(await navigation.count(), 0);
+  await page.unroute("**/api/v1/auth/logout");
 
   mode = "synthetic";
   requests.length = 0;
@@ -237,7 +270,7 @@ try {
   }
   await link("登录安全").click();
   await heading("登录安全").waitFor();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await logout.click();
   await heading("登录工作区").waitFor();
   await page.goBack();
   await heading("登录工作区").waitFor();
@@ -276,7 +309,7 @@ try {
   mode = "readonly";
   await page.getByRole("button", { name: "重新读取" }).click();
   await heading("登录安全").waitFor();
-  await page.getByRole("button", { name: "退出登录" }).waitFor();
+  await logout.waitFor();
   assert.equal(page.url(), origin + "/security");
   console.log(
     "Session · 401, pending capability read, 503 and retry guard protected requests and preserve the requested URL.",

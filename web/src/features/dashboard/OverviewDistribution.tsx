@@ -1,3 +1,4 @@
+import { compareUsdDescending } from "../../shared/decimal";
 import { useId, useState } from "react";
 import { orderedScopes, scopeLabel } from "../../shared/accountScopes";
 import { useAmountsHidden } from "../../shared/amountPrivacy";
@@ -62,10 +63,17 @@ export function OverviewDistribution({
     ),
     bySymbol ? "symbol" : "wallet",
   );
-  const entries = groups.map((group, index) => ({
-    ...group,
-    color: colors[index],
-  }));
+  const entries = groups
+    .map((group, index) => ({
+      ...group,
+      color: colors[index],
+    }))
+    .sort((a, b) =>
+      compareUsdDescending(
+        a.valueUsd ?? a.pricedSubtotalUsd ?? null,
+        b.valueUsd ?? b.pricedSubtotalUsd ?? null,
+      ),
+    );
   const slices = entries.flatMap((entry) =>
     entry.share === null ? [] : [{ ...entry, share: entry.share }],
   );

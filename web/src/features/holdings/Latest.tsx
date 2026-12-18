@@ -1,6 +1,6 @@
 import { percent } from "../dashboard/format";
 import { displayTime } from "../../shared/displayTime";
-import { compareDecimal } from "../../shared/decimal";
+import { compareDecimal, compareUsdDescending } from "../../shared/decimal";
 import { Positions } from "./Positions";
 import { useEffect, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
@@ -90,13 +90,6 @@ function displayEquitySymbols(text: string) {
   return text
     .replace(/\bEQ_SKHYV\b/g, "SKHY")
     .replace(/\bEQ_(?=[A-Z0-9])/g, "");
-}
-function compareUsdDescending(left: string | null, right: string | null) {
-  if (left === right) return 0;
-  if (left === null) return 1;
-  if (right === null) return -1;
-
-  return compareDecimal(right, left);
 }
 type State =
   | { kind: "loading" | "running" | "error" | "empty" }
@@ -489,6 +482,7 @@ function HoldingsDetails({
         }
         groups={groups.map((group) => ({
           key: group.key,
+          valueUsd: group.valueUsd ?? group.pricedSubtotalUsd,
           label: wallets
             ? holdingScopeLabel(group.key)
             : assetClassLabel(group.key),
@@ -529,6 +523,7 @@ function HoldingsDetails({
           <>
             {holdingScopes.length > 0 && (
               <select
+                className="collection-wallet-filter"
                 aria-label="持仓钱包"
                 value={visibleScope ?? ""}
                 onChange={(event) =>
@@ -545,6 +540,7 @@ function HoldingsDetails({
             )}
             {holdingClasses.size > 0 && (
               <select
+                className="collection-class-filter"
                 aria-label="持仓类别"
                 value={visibleClass ?? ""}
                 onChange={(event) =>

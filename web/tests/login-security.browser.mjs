@@ -91,7 +91,7 @@ async function checkLayout(page, url, prefix) {
       .getByRole("heading", { name: "登录安全", exact: true })
       .waitFor();
     const add = button(page, "添加 Passkey");
-    const logout = button(page, "退出登录");
+    const logout = button(page.getByRole("region", { name: "当前会话" }), "退出登录");
     const table = page.getByRole("table");
     await table
       .getByRole("columnheader", { name: "最近使用", exact: true })
@@ -139,7 +139,7 @@ async function offlinePreview(browser) {
     "确认添加",
   ).click();
   await page.getByRole("cell", { name: "示例设备 1" }).waitFor();
-  await button(page, "退出登录").click();
+  await button(page.getByRole("region", { name: "当前会话" }), "退出登录").click();
   await page.waitForURL("**#/login");
   assert.deepEqual(requests, []);
   await page.close();
@@ -306,7 +306,7 @@ async function checkPasskeyActions(browser) {
   });
   await waited;
   assert(await add.isDisabled());
-  assert(await button(page, "退出登录").isDisabled());
+  assert(await button(page.getByRole("region", { name: "当前会话" }), "退出登录").isDisabled());
   optionsGate.resolve();
   await alert.getByText("这把 Passkey 已绑定，或已达到绑定上限。").waitFor();
   assert.deepEqual(optionsRequests, ["POST", "POST", "POST"]);
@@ -429,7 +429,7 @@ async function checkSignedOutHistory(browser) {
   await nav.getByRole("link", { name: "登录安全" }).click();
   await requested;
   await page.getByText("正在读取 Passkey…").waitFor();
-  await button(page, "退出登录").click();
+  await button(page.getByRole("region", { name: "当前会话" }), "退出登录").click();
   const signedOut = button(page, "使用 Passkey 登录");
   await signedOut.waitFor();
   await page.goBack();
@@ -505,7 +505,7 @@ async function checkSyntheticService(browser) {
   await dialog.waitFor({ state: "hidden" });
   await row.waitFor();
 
-  await button(page, "退出登录").click();
+  await button(page.getByRole("region", { name: "当前会话" }), "退出登录").click();
   const passkeyLogin = button(page, "使用 Passkey 登录");
   await passkeyLogin.waitFor();
   await page.goBack();
@@ -529,7 +529,7 @@ async function checkSyntheticService(browser) {
   await button(list, "移除").click();
   await button(dialog, "确认移除").click();
   await list.getByText("尚未绑定 Passkey。").waitFor();
-  await button(page, "退出登录").click();
+  await button(page.getByRole("region", { name: "当前会话" }), "退出登录").click();
   await passkeyLogin.waitFor();
   await page.close();
   console.log(

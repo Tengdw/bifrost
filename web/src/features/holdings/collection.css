@@ -38,12 +38,6 @@
   font-weight: 500;
 }
 
-.collection-preview select {
-  appearance: none;
-  color: var(--bf-ink);
-  padding-inline: 14px;
-}
-
 .collection-preview .collection-account select {
   width: 180px;
   min-width: 0;
@@ -602,13 +596,32 @@
   min-width: 0;
 }
 
-.collection-preview select {
-  min-height: 36px;
-  max-width: 100%;
-  border: 1px solid var(--bf-control-border);
-  border-radius: 6px;
-  background: var(--bf-surface);
-  font: inherit;
+.collection-table-heading .collection-wallet-filter {
+  width: 160px;
+}
+
+.collection-table-heading .collection-class-filter {
+  width: 124px;
+}
+
+@media (max-width: 540px) {
+  .collection-preview .collection-table-heading .row {
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .collection-table-heading select {
+    gap: 6px;
+    padding-left: 9px;
+  }
+
+  .collection-table-heading .collection-wallet-filter {
+    width: 138px;
+  }
+
+  .collection-table-heading .collection-class-filter {
+    width: 96px;
+  }
 }
 
 .collection-replay-return .bf-account-replay-link {

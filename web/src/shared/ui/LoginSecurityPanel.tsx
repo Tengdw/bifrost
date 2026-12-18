@@ -19,6 +19,7 @@ interface LoginSecurityPanelProps {
   onAdd?: () => void;
   onRemove: (id: string) => boolean | Promise<boolean>;
   onLogout: () => void;
+  loggingOut?: boolean;
 }
 
 interface RemovePasskeyDialogProps {
@@ -84,7 +85,8 @@ export function LoginSecurityPanel({
   items,
   sessionDetails,
   error,
-  pending = false,
+  pending: updating = false,
+  loggingOut = false,
   readError = false,
   onRetry,
   onAdd,
@@ -93,6 +95,7 @@ export function LoginSecurityPanel({
 }: LoginSecurityPanelProps) {
   const titleId = useId();
   const sessionId = useId();
+  const pending = updating || loggingOut;
   const list = useRef<HTMLDivElement>(null);
   const [removal, setRemoval] = useState<
     { item: SecurityPasskey; attempted: boolean } | undefined
@@ -213,7 +216,7 @@ export function LoginSecurityPanel({
           </dl>
         </div>
         <Button disabled={pending} onClick={onLogout}>
-          退出登录
+          {loggingOut ? "退出中…" : "退出登录"}
         </Button>
       </Panel>
       {removal && (

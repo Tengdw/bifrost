@@ -1,6 +1,7 @@
 import type { AllocationGroup, Overview } from "./model";
 import {
   compareDecimal,
+  compareUsdDescending,
   multiplyDecimals,
   sumDecimals,
 } from "../../shared/decimal";
@@ -64,7 +65,7 @@ export function symbolAllocation(
   return {
     groups: other ? [...groups, other] : groups,
     other,
-    small,
+    small: small.sort((a, b) => compareUsdDescending(a.valueUsd, b.valueUsd)),
     pricedOnly,
   };
 }

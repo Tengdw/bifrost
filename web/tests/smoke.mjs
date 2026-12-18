@@ -709,7 +709,7 @@ try {
   await nav("登录安全").click();
   await page.getByText("尚未绑定 Passkey。").waitFor();
   const addPasskey = page.getByRole("button", { name: "添加 Passkey" });
-  const logout = page.getByRole("button", { name: "退出登录" });
+  const logout = page.getByRole("region", { name: "当前会话" }).getByRole("button", { name: "退出登录" });
   await checkViewports("登录安全", [addPasskey, logout, nav("资产分析")]);
   const registered = page.waitForResponse(
     (result) =>

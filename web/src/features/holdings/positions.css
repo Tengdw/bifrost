@@ -3,15 +3,6 @@
   padding: 24px;
 }
 
-.collection-preview .positions-heading select {
-  min-height: 36px;
-  border: 1px solid var(--bf-border);
-  border-radius: 8px;
-  background-color: var(--bf-surface);
-  font: inherit;
-  appearance: auto;
-}
-
 .collection-preview .positions-status {
   display: flex;
   flex-wrap: wrap;

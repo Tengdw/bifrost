@@ -91,47 +91,84 @@ export function valuationLabel(point: HistoryValuation) {
     .join(" · ");
 }
 
-function StalenessNote({
-  label,
-  state,
-}: {
-  label: string;
-  state?: HistoryStaleness;
-}) {
-  if (!state) return null;
-  return (
-    <>
-      {" "}
-      ·{" "}
-      <span data-staleness={state}>
-        {label}
-        {staleLabels[state]}
-      </span>
-    </>
-  );
-}
+const shortAge: Record<HistoryStaleness, string> = {
+  under_1h: "<1h",
+  "1h_to_24h": "1–24h",
+  over_24h: ">24h",
+};
 
-export function HistoryPointNote({
-  label,
-  point,
+export function HistoryValuationDetails({
+  opening,
+  closing,
 }: {
-  label: string;
-  point?: HistoryValuation;
+  opening?: HistoryValuation;
+  closing?: HistoryValuation;
 }) {
   const { usd } = useDashboardAmounts();
-  if (!point) return null;
+  const points = [
+    ...(opening ? [{ label: "期初", point: opening }] : []),
+    ...(closing ? [{ label: "期末", point: closing }] : []),
+  ];
+  if (!points.length) return null;
   return (
-    <p className="overview-note overview-history-point">
-      {label}估值时点 {displayTime(point.targetAt)}
-      {point.estimated && " · 估算"}
-      {Boolean(point.manualEstimateAccountIds?.length) && " · 含人工回补"}
-      {Boolean(point.backfilledPriceSources?.length) &&
-        ` · 行情已回补（${point.backfilledPriceSources?.join("、")}）`}
-      <StalenessNote label="数量" state={point.quantityStaleness} />
-      <StalenessNote label="价格" state={point.priceStaleness} />
-      {point.availableTotalUsd === null &&
-        point.pricedSubtotalUsd !== null &&
-        ` · 已知小计 ${usd(point.pricedSubtotalUsd)}（部分资产未计入）`}
-    </p>
+    <div className="overview-history-disclosure">
+      {points.map(({ label, point }) => {
+        const time = displayTime(point.targetAt);
+        return (
+          <div className="overview-history-point" key={label}>
+            <time dateTime={point.targetAt} title={time}>
+              {label} {time === "—" ? time : time.slice(5, 16)}
+            </time>
+            {point.estimated && <span>估算</span>}
+            {!!point.manualEstimateAccountIds?.length && (
+              <span>含人工回补</span>
+            )}
+            {!!point.backfilledPriceSources?.length && <span>行情已回补</span>}
+            {point.quantityStaleness && (
+              <span data-staleness={point.quantityStaleness}>
+                数量沿用 {shortAge[point.quantityStaleness]}
+              </span>
+            )}
+            {point.priceStaleness && (
+              <span data-staleness={point.priceStaleness}>
+                价格沿用 {shortAge[point.priceStaleness]}
+              </span>
+            )}
+            {point.availableTotalUsd === null &&
+              point.pricedSubtotalUsd !== null && (
+                <div>
+                  已知小计 {usd(point.pricedSubtotalUsd)}（部分资产未计入）
+                </div>
+              )}
+          </div>
+        );
+      })}
+      <details>
+        <summary>查看估值依据</summary>
+        {points.map(({ label, point }) => (
+          <div key={label}>
+            <p>
+              {label}估值时点 {displayTime(point.targetAt)}（北京时间）
+            </p>
+            {point.quantityStaleness && (
+              <p>数量{staleLabels[point.quantityStaleness]}</p>
+            )}
+            {point.priceStaleness && (
+              <p>价格{staleLabels[point.priceStaleness]}</p>
+            )}
+            {!!point.backfilledPriceSources?.length && (
+              <>
+                <p>回补行情来源</p>
+                <ul>
+                  {point.backfilledPriceSources.map((source) => (
+                    <li key={source}>{source}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        ))}
+      </details>
+    </div>
   );
 }
