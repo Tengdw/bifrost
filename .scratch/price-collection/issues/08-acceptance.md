@@ -343,3 +343,22 @@ git diff --check
 - Go 1.25.7、PostgreSQL 18.1 和 `TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...`，22 个包通过，共 948 项（含子用例）。同一实例的专用空库另通过 3 项 UTC 回归，覆盖 23:45 缺口回补、生效点两侧的历史读回和重启后保留扩展行情时刻。
 - 停止全量实例后直接以 `require_escalated` 执行自启库迁移，串行通过从 024 升级、047 保留旧观察和拒绝并发迁移。随后用独立 PostgreSQL 实例执行本地合成应用烟测，双币安账号各四钱包、混合 Binance / OKX、OKX 区域绑定与密钥轮换、Passkey 及 1440、768、390 px 视口均通过。所有测试实例使用独有 Unix socket，关闭 TCP，一次只运行一个 PostgreSQL 实例。应用和数据库均已停止，前后 31 个 SysV 共享内存段的 ID 一致。
 - 16 套正式 Chrome、离线浏览器、17 项 Web 单测、Web lint、Prettier、正式与离线生产构建、`go vet ./...`、Go 格式、OpenAPI 3.1.0 及 251 个内部引用、Compose YAML 解析和 `git diff --check` 均通过。验收使用隔离库、mock 行情和合成账号，真实账户行情权限及夜盘待实测。
+
+### 2026-12-18 第十五轮审查修复复验
+
+在独立工作树 `codex/price-fix15` 实施，代码提交 `d9a99be14beec13d52b79f83cbd80cb8d5b93471` 包含 `codex/price-collection` 最新提交 `1b54502b621d59f3347513caaeca754e5a9101ce`。按专项 Testing Decisions 验证 mock 行情、隔离 PostgreSQL 写入和重启读回、API 及正式与离线浏览器。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1 · 必经来源首发迟到 | `TestRequiredSourcesRetryAfterLateFailure` 在实采与回补复现日历和币种请求 9.5 秒后返回 503、连接中断或 429 时只发送一次。修复从首次可重试失败时刻保留短窗口。两入口均能重试取得 103 USD，且保留至少 5 秒落库余量。2 秒 Retry-After 到期后才发出重试，20 秒 Retry-After 超出短窗口时停止。保留排队、首发耗尽 10 秒 HTTP 时限及后备来源窗口的回归。 |
+| Spec P1 · 日终读回实采 | `TestCompletedClosingReadsVerifiedLiveQuoteReceivedAfterTarget` 在隔离库复现 23:45:01 取得的同轮 103 USD 在 23:45 日终被排除，缺口扫描再次取价。修复后重开服务，历史时点估值、日期详情、月历和走势均读到 2 股 × 103 USD，期末权益 206 USD，日收益 6 USD。两次缺口扫描均无需再次取价。今日、固定锚点与稍后提交的 9 股观察仍按原截止读取。`TestCompletedClosingRetainsObservationCutoffs` 对照旧报价缺选价截止、不同截止、较早轮次、目标后市场时间、目标时失效及非美股。 |
+| Standards P2 · 分时重复冲突 | `TestRegularInvalidEvidenceReportsFailureUnlessAnotherSourcePrices` 在两入口反转同一分钟 90 和 110 USD 的响应顺序。冲突时不选该分钟，缺少合格来源时保留无效响应。该测试也覆盖同一时段、同一秒不同价的逐笔冲突。 |
+| Standards P2 · 分时数组缺失 | 同一回归对照缺少 `lines`、`lines: null` 和 `lines: []`，前两种保留无效响应，空数组保留普通缺价。独立合格逐笔可恢复报价。 |
+| Spec P2 · 逐笔时间戳冲突 | `TestDuplicateTradeTimeCannotProveAbsence` 对照唯一且晚于目标的时间戳和同一行重复时间戳。冲突行在两入口均保留时段未核验证据，日 K 请求为零。唯一未来行仍在候选字段核验前排除，合格覆盖可回退到 100 USD。 |
+| Spec P2 · 坏分钟与合格分钟共存 | `TestSelectQualifiedMinuteAlongsideEarlierMalformedRow` 在常规盘与周末盘后覆盖早一分钟的对象类型价格，以及更新的 103 USD 合格分钟。实采和回补均保留更新证据。 |
+| Spec P3 · 固定批次分页 | Web API 回归先复现第二次 `holding_rows_changed` 终止读取。修复后复用原账号选区及批次，丢弃旧分页行与旧首页证据，经两次退避读回第三版的完整持仓和数量状态。客户端最多从第一页重读三次，视图取消可中止等待。 |
+
+- Go 1.25.7、PostgreSQL 18.1、`TZ=Asia/Shanghai` 下，`mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...` 通过 22 个包和 1,000 项测试（含子用例）。换用同一隔离实例中的独立空库，`TZ=UTC` 下通过 4 项日终回补及读回回归（计子用例共 10 项）。
+- 停止全量实例后，直接以 `require_escalated` 串行执行自启库迁移。从 024 升级、迁移 047 保留旧观察及拒绝并发迁移均通过。随后独立实例的合成应用烟测通过双币安账号各四钱包、混合 Binance / OKX 刷新、OKX 区域绑定和密钥轮换、Passkey 及 1440、768、390 px 视口。
+- 16 套正式 Chrome、离线浏览器、18 项 Web 单测、Web lint、Prettier、正式及离线生产构建、`go vet ./...`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用、Compose YAML 解析及 `git diff --check` 均通过。
+- 验收使用隔离库、合成账号和 mock 行情。数据库实例各用独有 Unix socket 并关闭 TCP，一次仅运行一个。全部测试实例及应用已停止，验收前后 31 个 SysV 共享内存段 ID 一致。真实账户行情权限及夜盘待实测。
