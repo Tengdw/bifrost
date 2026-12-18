@@ -117,21 +117,7 @@ def rehearse(context, image):
                     "-e", "BIFROST_LISTEN_ADDR=0.0.0.0:8080", "-e", "BIFROST_PUBLIC_ORIGIN=https://fixture.test",
                     "-e", "BIFROST_SNAPSHOT_READ_MODE=" + mode]
 
-        def expect_blocked(reason):
-            app = call("run", "-d", *opts, *app_env("independent"), image)
-            try:
-                for _ in range(40):
-                    if call("inspect", "-f", "{{.State.Status}}", app) == "exited":
-                        break
-                    time.sleep(0.25)
-                check(call("inspect", "-f", "{{.State.ExitCode}}", app) == "1", "unexpected application exit")
-                logs = subprocess.check_output([*docker, "logs", app], stderr=subprocess.STDOUT, text=True, timeout=15)
-                check("independent snapshot reads blocked: " + reason in logs, "wrong startup rejection")
-            finally:
-                call("rm", "-fv", app)
-
         check(history("verify", code=3)["pending"] == 2, "missing pending batches")
-        expect_blocked("pending=2 differences=0")
         check(history("migrate", "-limit", "1")["convertedBatches"] == 1, "first batch")
         check(history("migrate")["convertedBatches"] == 1, "resume failed")
         check(history("migrate")["convertedBatches"] == 0, "not idempotent")
@@ -177,8 +163,7 @@ def rehearse(context, image):
                 call("rm", "-fv", app)
         sql("UPDATE bifrost.current_items SET usd_value=1;")
         check(history("verify", code=3)["differences"] > 0, "mismatch not rejected")
-        expect_blocked("pending=0 differences=")
-        print("Mismatch correctly blocked")
+        print("Manual verification detected the mismatch")
 
 
 if __name__ == "__main__":

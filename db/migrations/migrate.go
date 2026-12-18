@@ -4,6 +4,8 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -69,4 +71,21 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		return nil
 	})
+}
+
+// CheckCurrent compares only the migration ledger with the embedded SQL files.
+// It never applies migrations or reads historical snapshots.
+func CheckCurrent(ctx context.Context, pool *pgxpool.Pool) error {
+	expected, err := fs.Glob(files, "*.sql")
+	if err != nil {
+		return fmt.Errorf("list embedded migrations: %w", err)
+	}
+	var applied []string
+	if err := pool.QueryRow(ctx, `SELECT ARRAY(SELECT name FROM bifrost.schema_migrations ORDER BY name COLLATE "C")`).Scan(&applied); err != nil {
+		return fmt.Errorf("read database migration ledger: %w", err)
+	}
+	if !slices.Equal(expected, applied) {
+		return fmt.Errorf("database migration ledger does not match this release; check schema compatibility before starting")
+	}
+	return nil
 }

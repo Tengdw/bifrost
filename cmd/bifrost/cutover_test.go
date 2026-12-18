@@ -63,10 +63,15 @@ func TestReadonlySnapshotCutover(t *testing.T) {
 	t.Setenv("LONGBRIDGE_APP_SECRET", "")
 	t.Setenv("LONGBRIDGE_ACCESS_TOKEN", "")
 
-	if _, err := workspace(ctx, pool, "readonly"); err == nil || !strings.Contains(err.Error(), "pending=1 differences=0") {
-		t.Fatalf("default readonly must reject unverified history: %v", err)
+	exec("DELETE FROM bifrost.schema_migrations WHERE name='001_snapshot.sql'")
+	if _, err := workspace(ctx, pool, "readonly"); err == nil || !strings.Contains(err.Error(), "migration ledger") {
+		t.Fatalf("missing migration must block startup: %v", err)
 	}
-	t.Log("default refuses unverified history, including a future-dated source batch")
+	exec("INSERT INTO bifrost.schema_migrations(name) VALUES ('001_snapshot.sql')")
+	pending, err := historymigration.New(pool).VerifyAll(ctx)
+	if err != nil || pending.Pending != 1 {
+		t.Fatalf("manual verification must detect pending history: %+v %v", pending, err)
+	}
 
 	market := &cutoverMarket{}
 	market.quantity.Store(2)
@@ -131,7 +136,9 @@ func TestReadonlySnapshotCutover(t *testing.T) {
 		return w
 	}
 
-	stop := start("legacy")
+	stop := start("")
+	stop()
+	stop = start("legacy")
 	request("GET", "/api/v1/capabilities", "", 401)
 	request("GET", "/api/v1/sync/progress", "", 401)
 	const priceHistory = "/api/v1/sync/price-history?instrument=crypto%3ABTC&scope=shared"
@@ -278,10 +285,12 @@ func TestReadonlySnapshotCutover(t *testing.T) {
 	t.Log("cutover, fault, rollback, dual-write recovery, re-cutover, automatic close backfill and replay passed")
 
 	exec("UPDATE bifrost.current_items SET usd_value=99 WHERE batch_id=$1", originBatch)
-	if _, err := workspace(ctx, pool, "readonly"); err == nil || !strings.Contains(err.Error(), "pending=0 differences=1") {
-		t.Fatalf("verified history with a later discrepancy must be rejected: %v", err)
+	summary, err := historymigration.New(pool).VerifyAll(ctx)
+	if err != nil || summary.Differences != 1 {
+		t.Fatalf("manual verification must detect the discrepancy: %+v %v", summary, err)
 	}
-	t.Log("default refuses a numeric discrepancy even after earlier successful starts")
+	stop = start("independent")
+	stop()
 }
 
 func waitCutover(t *testing.T, ctx context.Context, poll func() (bool, string)) {

@@ -21,18 +21,12 @@ VERSION = "dfb220d"
 MANIFEST = "c" * 64
 MIGRATIONS = ["040.sql"]
 LABELS = {deploy.VERSION_LABEL: VERSION, deploy.MIGRATIONS_LABEL: MANIFEST}
-SUMMARY = dict.fromkeys(deploy.VERIFY_COUNTERS, 0)
-
-
-def records(*rows):
-    return "".join(json.dumps(row) + "\n" for row in rows).encode()
 
 
 class DeployReadModeTest(unittest.TestCase):
-    def exercise(self, *, mode="independent", mapping="passthrough", same_image=False, pending=True,
-                 stalled=False, exited=False, history_fault=None, error=None, pull_policy=None,
-                 explicit_mode=True, backup_error=None, metadata=(RELEASE_ID, LABELS),
-                 report_mode=None, tag_after=RELEASE_ID):
+    def exercise(self, *, mode="independent", mapping="passthrough", same_image=False, applied=MIGRATIONS,
+                 stalled=False, exited=False, error=None, pull_policy=None,
+                 explicit_mode=True, metadata=(RELEASE_ID, LABELS), tag_after=RELEASE_ID):
         original_dir = Path.cwd()
         original_umask = os.umask(0o077)
         previous = RELEASE if same_image else "bifrost:old"
@@ -47,11 +41,6 @@ class DeployReadModeTest(unittest.TestCase):
             if explicit_mode:
                 old += f"BIFROST_SNAPSHOT_READ_MODE={mode}\n".encode()
             settings.write_bytes(old)
-            report_dir = Path(directory) / "history-reports"
-            if report_mode:
-                report_dir.mkdir()
-                report_dir.chmod(report_mode)
-
             def output(*command, **kwargs):
                 if "config" in command:
                     env = kwargs.get("env", os.environ)
@@ -76,15 +65,7 @@ class DeployReadModeTest(unittest.TestCase):
                 self.fail(command)
 
             def compose(*command, **kwargs):
-                if "stop" in command:
-                    self.assertEqual(command, (*deploy.COMPOSE, *deploy.STOP))
-                    events.append("stop")
-                elif "run" in command:
-                    self.assertEqual(command, (*deploy.COMPOSE, *deploy.COMPOSE_RUN, "app", "-mode", "readonly", "-migrate"))
-                    self.assertNotIn("--pull", command)
-                    self.assertEqual(kwargs["env"]["BIFROST_IMAGE"], RELEASE_ID)
-                    events.append("schema")
-                elif "up" in command:
+                if "up" in command:
                     image = kwargs["env"]["BIFROST_IMAGE"]
                     self.assertIn("--pull", command)
                     if image == RELEASE_ID:
@@ -93,40 +74,14 @@ class DeployReadModeTest(unittest.TestCase):
                     else:
                         self.assertEqual(image, OLD_ID)
                         events.append("restore")
-                elif command == (*deploy.DOCKER, "start", "app-container"):
-                    events.append("restore")
                 else:
                     self.fail(command)
 
-            def history(command, **kwargs):
-                expected_command = (*deploy.COMPOSE, *deploy.COMPOSE_RUN, "--entrypoint", "/app/bifrost-history", "app")
-                self.assertEqual(command[:-3], expected_command)
-                self.assertNotIn("--pull", command)
-                self.assertEqual(command[-2:], ("-all", "-summary-only"))
-                self.assertEqual(kwargs["env"]["BIFROST_IMAGE"], RELEASE_ID)
-                self.assertNotIn("BIFROST_HISTORY_DATABASE_URL", kwargs["env"])
-                self.assertEqual(kwargs["stderr"], deploy.subprocess.DEVNULL)
-                step = "rerun" if command[-3] == "migrate" and "migrate" in events else command[-3]
-                events.append(step)
-                data = {
-                    "migrate": records({"convertedBatches": 1}),
-                    "rerun": records({"convertedBatches": 0}),
-                    "verify": records(dict(SUMMARY, batches=1, unknownQuotes=1, findings={"quote_basis_unknown": 1})),
-                }[step]
-                status = 0
-                if history_fault and step == history_fault[0]:
-                    status, data = history_fault[1:]
-                kwargs["stdout"].write(data)
-                return SimpleNamespace(returncode=status)
-
-            def ledger(_):
+            def client(program, *args):
+                self.assertEqual(program, "psql")
+                self.assertTrue(args[-1].startswith("BEGIN READ ONLY;"))
                 events.append("ledger")
-                return [] if pending and "schema" not in events else MIGRATIONS
-
-            def backup(_client, _verify, _attempt):
-                events.append("backup")
-                if backup_error:
-                    raise backup_error
+                return ("\n".join(["bifrost", "readonly", *applied]) + "\n").encode()
 
             def verify_origin(_app, starting=None):
                 events.append("origin")
@@ -141,12 +96,10 @@ class DeployReadModeTest(unittest.TestCase):
                 patch.object(deploy.shutil, "which", return_value="/mock/curl"),
                 patch.object(deploy, "output", side_effect=output),
                 patch.object(deploy, "run", side_effect=compose),
-                patch.object(deploy.subprocess, "run", side_effect=history),
+                patch.object(deploy.subprocess, "run", side_effect=AssertionError("unexpected external command")),
                 patch.object(deploy, "image_id", side_effect=[previous_id, tag_after]),
                 patch.object(deploy, "image_metadata", return_value=metadata),
-                patch.object(deploy, "database_client", return_value=(None, None)),
-                patch.object(deploy, "backup_database", side_effect=backup),
-                patch.object(deploy, "migration_ledger", side_effect=ledger),
+                patch.object(deploy, "database_client", return_value=client),
                 patch.object(deploy, "verify_origin", side_effect=verify_origin),
                 patch.object(deploy, "verify_public", side_effect=lambda *_: events.append("public")),
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr),
@@ -158,19 +111,11 @@ class DeployReadModeTest(unittest.TestCase):
             self.assertNotIn("BIFROST_SNAPSHOT_READ_MODE", os.environ)
             expected_env = old.replace(previous.encode(), RELEASE.encode(), 1) if "start" in events and "restore" not in events else old
             self.assertEqual(settings.read_bytes(), expected_env)
-            reports = list(report_dir.glob("*.jsonl"))
-            report = []
-            if reports:
-                self.assertEqual(len(reports), 1)
-                self.assertEqual(report_dir.stat().st_mode & 0o777, 0o700)
-                self.assertEqual(reports[0].stat().st_mode & 0o777, 0o600)
-                report_text = reports[0].read_text()
-                for private in ("private-batch-id", "private-account-id", "private-amount", "private-dsn"):
-                    self.assertNotIn(private, report_text + stderr.getvalue())
-                report = [json.loads(line) for line in report_text.splitlines()]
-        return events, report, stderr.getvalue()
+            for name in ("history-reports", "backups"):
+                self.assertFalse((Path(directory) / name).exists())
+        return events
 
-    def test_origin_can_start_after_twenty_seconds_of_reconciliation(self):
+    def test_origin_can_start_after_twenty_seconds(self):
         elapsed = 0.0
         requests = []
 
@@ -209,17 +154,17 @@ class DeployReadModeTest(unittest.TestCase):
     def test_missing_or_fixed_read_mode_is_rejected_before_stopping_app(self):
         for mapping in (None, "independent"):
             with self.subTest(mapping=mapping):
-                events, report, _ = self.exercise(mapping=mapping, error="BIFROST_SNAPSHOT_READ_MODE")
-                self.assertEqual((events, report), ([], []))
+                events = self.exercise(mapping=mapping, error="BIFROST_SNAPSHOT_READ_MODE")
+                self.assertEqual(events, [])
 
     def test_rejects_missing_explicit_legacy_assignment(self):
-        events, _, _ = self.exercise(mode="legacy", explicit_mode=False, error="explicitly")
+        events = self.exercise(mode="legacy", explicit_mode=False, error="explicitly")
         self.assertEqual(events, [])
 
     def test_rejects_pull_or_build_policy_before_stopping_app(self):
         for policy in ("always", "build"):
             with self.subTest(policy=policy):
-                events, _, _ = self.exercise(pull_policy=policy, error="pull_policy")
+                events = self.exercise(pull_policy=policy, error="pull_policy")
                 self.assertEqual(events, [])
 
     def test_checks_candidate_id_version_and_migration_labels_before_stopping(self):
@@ -229,95 +174,32 @@ class DeployReadModeTest(unittest.TestCase):
             ((RELEASE_ID, dict(LABELS, **{deploy.MIGRATIONS_LABEL: "other"})), "migration manifest"),
         ):
             with self.subTest(error=error):
-                events, _, _ = self.exercise(metadata=metadata, error=error)
+                events = self.exercise(metadata=metadata, error=error)
                 self.assertEqual(events, [])
 
-    def test_runs_gate_after_backup_and_schema_migration_and_before_start(self):
-        events, report, _ = self.exercise()
-        self.assertEqual(events, ["ledger", "stop", "backup", "schema", "ledger", "migrate", "rerun", "verify", "start", "origin", "public"])
-        self.assertEqual([step["step"] for step in report], ["migrate", "rerun", "verify"])
-        self.assertEqual(report[-1]["findings"], {"quote_basis_unknown": 1})
+    def test_daily_release_only_checks_ledger_replaces_and_probes(self):
+        for mode in ("independent", "legacy"):
+            for same in (True, False):
+                with self.subTest(mode=mode, same_image=same):
+                    self.assertEqual(self.exercise(mode=mode, same_image=same),
+                                     ["ledger", "start", "origin", "public"])
 
-    def test_explicit_legacy_skips_history(self):
-        events, report, _ = self.exercise(mode="legacy")
-        self.assertEqual(events, ["ledger", "stop", "backup", "schema", "ledger", "start", "origin", "public"])
-        self.assertEqual(report, [])
-
-    def test_independent_runs_gate_for_same_image_with_current_schema(self):
-        events, report, _ = self.exercise(same_image=True, pending=False)
-        self.assertEqual(events, ["ledger", "stop", "backup", "migrate", "rerun", "verify", "start", "origin", "public"])
-        self.assertEqual(len(report), 3)
-
-    def test_failed_backup_prevents_history_and_restores_prior_service(self):
-        events, report, _ = self.exercise(backup_error=ValueError("invalid backup"), error="invalid backup")
-        self.assertEqual(events, ["ledger", "stop", "backup", "restore", "origin"])
-        self.assertEqual(report, [])
-
-    def test_report_create_failure_before_stop(self):
-        with patch.object(deploy, "open_history_report", side_effect=ValueError("cannot create report")):
-            events, _, _ = self.exercise(error="cannot create report")
-        self.assertEqual(events, ["ledger"])
-
-    def test_output_file_failure_before_stop(self):
-        with patch.object(deploy.tempfile, "TemporaryFile", side_effect=OSError(28, "disk full")):
-            events, _, _ = self.exercise(pending=False, error="Cannot reserve history output files")
-        self.assertEqual(events, ["ledger"])
-
-    def test_report_directory_requires_mode_0700(self):
-        events, report, _ = self.exercise(report_mode=0o755, pending=False, error="mode 0700")
-        self.assertEqual(events, ["ledger"])
-        self.assertEqual(report, [])
-
-    def test_history_failure_does_not_start_either_image(self):
-        differences = records(dict(SUMMARY, batches=1, differences=1, findings={"observed_amount_mismatch": 1}))
-        pending = records(dict(SUMMARY, batches=1, pending=1, findings={"batch_pending": 1}))
-        for step, status, data, error in (
-            ("migrate", 1, b"private-dsn\n", "valid summary"),
-            ("rerun", 0, records({"convertedBatches": 1}), "converted additional"),
-            ("verify", 0, b'{"pending": 0, "differences": 0}\n', "valid summary"),
-            ("verify", 0, differences, "pending batches or differences"),
-            ("verify", 0, pending, "pending batches or differences"),
-            ("verify", 3, differences, "exited with status 3"),
-        ):
-            with self.subTest(step=step, status=status, error=error):
-                events, report, stderr = self.exercise(pending=False, history_fault=(step, status, data), error=error)
-                self.assertEqual(events, ["ledger", "stop", "backup", *[row["step"] for row in report]])
-                self.assertEqual((report[-1]["step"], report[-1]["exitCode"]), (step, status))
-                self.assertIn("BIFROST_SNAPSHOT_READ_MODE=legacy", stderr)
-                self.assertIn(RELEASE_ID, stderr)
-
-    def test_report_parser_rejects_malformed_summary(self):
-        for action, data in (
-            ("migrate", b'{"convertedBatches":1,"convertedBatches":0}\n'),
-            ("migrate", records({"convertedBatches": False})),
-            ("migrate", records({"convertedBatches": -1})),
-            ("migrate", records({"convertedBatches": 0}, {"convertedBatches": 0})),
-            ("migrate", records({"convertedBatches": 0.0})),
-            ("migrate", records({"batchId": "batch", "targetAt": "time"}, {"convertedBatches": 0})),
-            ("verify", records({"code": "quote_conflict"}, SUMMARY)),
-            ("verify", records(dict(SUMMARY, findings={"quote_conflict": 1}))),
-            ("verify", records(dict(SUMMARY, findings={"private-amount": 1}))),
-            ("verify", records(dict(SUMMARY, unexpected=0))),
-            ("verify", records(SUMMARY) + b"\n"),
-        ):
-            with self.subTest(action=action, data=data), self.assertRaises(ValueError):
-                deploy.history_summary(io.BytesIO(data), action)
+    def test_incompatible_schema_leaves_running_service_untouched(self):
+        for mode in ("independent", "legacy"):
+            for rows, error in (([], "Pending database migrations: 040.sql"),
+                                (["039.sql"], "ledger differs"), (MIGRATIONS + ["041.sql"], "ledger differs")):
+                with self.subTest(mode=mode, applied=rows):
+                    self.assertEqual(self.exercise(mode=mode, applied=rows, error=error), ["ledger"])
 
     def test_startup_timeout_preserves_running_candidate(self):
-        events, _, stderr = self.exercise(stalled=True, error="still starting")
-        self.assertEqual(events[-3:], ["verify", "start", "origin"])
-        self.assertIn("Same-version legacy recovery", stderr)
+        self.assertEqual(self.exercise(stalled=True, error="still starting"), ["ledger", "start", "origin"])
 
-    def test_failed_startup_after_history_stops_candidate_without_restoring_old_image(self):
-        events, _, stderr = self.exercise(exited=True, pending=False, error="release stopped")
-        self.assertEqual(events[-4:], ["verify", "start", "origin", "stop"])
-        self.assertNotIn("restore", events)
-        self.assertIn("Same-version legacy recovery", stderr)
+    def test_failed_startup_restores_old_image(self):
+        self.assertEqual(self.exercise(exited=True, error="release stopped"),
+                         ["ledger", "start", "origin", "restore", "origin"])
 
-    def test_moved_candidate_tag_blocks_start_after_history(self):
-        events, _, stderr = self.exercise(tag_after=OLD_ID, error="tag changed")
-        self.assertEqual(events[-1], "verify")
-        self.assertIn("Same-version legacy recovery", stderr)
+    def test_moved_candidate_tag_blocks_replacement(self):
+        self.assertEqual(self.exercise(tag_after=OLD_ID, error="tag changed"), ["ledger"])
 
 
 class DeployCandidateTest(unittest.TestCase):

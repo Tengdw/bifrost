@@ -173,7 +173,7 @@ paths:
                   mode: {type: string, enum: [snapshot, synthetic, readonly]}
                   independentSnapshots:
                     type: boolean
-                    description: 正式只读工作区在全库旧批次核对通过后默认返回 true。显式旧读回退以及非正式示例模式返回 false。
+                    description: 正式只读工作区默认返回 true，仅表示使用独立快照读取，不表示历史数据已通过核对。显式旧读回退以及非正式示例模式返回 false。
   "/accounts/providers":
     get:
       operationId: listProviders

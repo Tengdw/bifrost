@@ -13,12 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"bifrost/internal/applog"
+	"bifrost/db/migrations"
 	"bifrost/internal/binance"
 	"bifrost/internal/collection"
 	"bifrost/internal/current"
 	"bifrost/internal/exchange"
-	"bifrost/internal/historymigration"
 	"bifrost/internal/holdingrequest"
 	"bifrost/internal/httpapi"
 	"bifrost/internal/longbridge"
@@ -41,12 +40,10 @@ func readSecret(path string) (string, error) {
 
 func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handler, error) {
 	independentReads := false
-	var checkHistory func(context.Context) error
 	if mode == "readonly" {
 		switch os.Getenv("BIFROST_SNAPSHOT_READ_MODE") {
 		case "", "independent":
 			independentReads = true
-			checkHistory = func(ctx context.Context) error { return verifySnapshotHistory(ctx, pool) }
 		case "legacy":
 		default:
 			return nil, errors.New("BIFROST_SNAPSHOT_READ_MODE must be independent or legacy")
@@ -174,7 +171,9 @@ func workspace(ctx context.Context, pool *pgxpool.Pool, mode string) (http.Handl
 			if automatic {
 				a.OnBound = srv.CollectBound
 			}
-			if err := srv.StartSchedulerWithCheck(ctx, automatic, checkHistory); err != nil {
+			if err := srv.StartSchedulerWithCheck(ctx, automatic, func(ctx context.Context) error {
+				return migrations.CheckCurrent(ctx, pool)
+			}); err != nil {
 				return nil, err
 			}
 			if !independentReads {
@@ -212,19 +211,4 @@ func configurePublicPrices(srv *current.Service, client *http.Client, synthetic 
 			return okx.LoadUSDTQuotes(ctx, client)
 		}
 	}
-}
-
-func verifySnapshotHistory(ctx context.Context, pool *pgxpool.Pool) error {
-	summary, err := historymigration.New(pool).VerifyAll(ctx)
-	if err != nil {
-		return fmt.Errorf("cannot verify snapshot history (%s); inspect with bifrost-history verify", applog.FailureReason(err))
-	}
-	if summary.Pending != 0 || summary.Differences != 0 {
-		return fmt.Errorf("independent snapshot reads blocked: pending=%d differences=%d; inspect with bifrost-history verify",
-			summary.Pending, summary.Differences)
-	}
-	slog.InfoContext(ctx, "snapshot history verified",
-		"legacy_batches", summary.Batches, "confirmations", summary.Confirmations, "quoted_items", summary.QuotedItems,
-		"unknown_quotes", summary.UnknownQuotes, "unobserved_scopes", summary.UnobservedScopes, "manual_estimates", summary.ManualEstimates)
-	return nil
 }

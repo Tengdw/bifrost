@@ -1,4 +1,4 @@
-"""Build and rehearse a committed Bifrost candidate without touching the live stack."""
+"""Build a committed Bifrost candidate without touching the live stack."""
 import json
 import os
 import secrets
@@ -7,7 +7,6 @@ import sys
 import tempfile
 
 import deploy_prod as release
-from rehearse_snapshots import rehearse
 
 
 def prepare():
@@ -32,10 +31,8 @@ def prepare():
     image_id = metadata[0]
     release.check_candidate_fields(tag, image_id, revision, manifest)
     release.check_image_metadata(metadata, image_id, revision, manifest)
-    rehearse(context, image_id)
-    release.check_image_metadata(release.image_metadata(docker, tag), image_id, revision, manifest)
     print(json.dumps(dict(context=context, image=tag, imageId=image_id, version=revision,
-                          migrationsSHA256=manifest, rehearsal="passed")))
+                          migrationsSHA256=manifest)))
 
 
 if __name__ == "__main__":

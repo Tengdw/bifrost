@@ -1,8 +1,6 @@
 """Build the current checkout and update an existing SSH Docker deployment."""
 
 import argparse
-from collections import Counter
-from contextlib import ExitStack
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -14,7 +12,6 @@ import re
 import secrets
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -28,7 +25,6 @@ DOCKER = ("docker", "--context", "default")
 COMPOSE = (*DOCKER, "compose", "--env-file", ".env")
 START = ("up", "-d", "--no-build", "--no-deps", "--pull", "never", "app")
 STOP = ("stop", "--timeout", "20", "app")
-COMPOSE_RUN = ("run", "--rm", "-T", "--no-deps")
 VERSION_LABEL = "org.opencontainers.image.version"
 MIGRATIONS_LABEL = "io.bifrost.migrations.sha256"
 DATABASE_URL_FILE = "/run/bifrost/database-url"
@@ -67,7 +63,7 @@ def database_client(app, container):
     connection = ("-h", uri.hostname, "-p", port, "-d", "bifrost", "-U", username, "-w")
     private_tools = Path("tools/postgres18").resolve()
     bin_dir = private_tools / "usr/lib/postgresql/18/bin"
-    if all(os.access(bin_dir / program, os.X_OK) for program in ("psql", "pg_dump", "pg_restore")):
+    if os.access(bin_dir / "psql", os.X_OK):
         environment = dict(PATH=os.defpath, PGSSLMODE="require", PGCONNECT_TIMEOUT="8",
                            LD_LIBRARY_PATH=str(private_tools / "usr/lib/x86_64-linux-gnu"))
 
@@ -78,14 +74,11 @@ def database_client(app, container):
                 return run(bin_dir / program, *connection, *args, env=dict(environment, PGPASSFILE=f.name),
                            stdout=stdout, timeout=timeout).stdout
 
-        def verify_archive(path):
-            run(bin_dir / "pg_restore", "--exit-on-error", "--file=/dev/null", path, env=environment, timeout=90)
-
-        return client, verify_archive
+        return client
 
     networks = json.loads(output(*DOCKER, "inspect", "--format", "{{json .NetworkSettings.Networks}}", container))
     if len(networks) != 1:
-        raise ValueError("Expected one application network for the PostgreSQL backup client")
+        raise ValueError("Expected one application network for the PostgreSQL client")
     result = subprocess.run((*DOCKER, "image", "inspect", POSTGRES_IMAGE), stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
     if result.returncode:
@@ -99,42 +92,17 @@ def database_client(app, container):
         result = run(*command, program, *connection, *args, input=password_line.encode(), stdout=stdout, timeout=timeout)
         return result.stdout
 
-    def verify_archive(path):
-        with path.open("rb") as archive:
-            run(*DOCKER, "run", "--rm", "-i", "--pull", "never", "--network", "none", "--read-only",
-                "--entrypoint", "pg_restore", POSTGRES_IMAGE, "--exit-on-error", "--file=/dev/null",
-                stdin=archive, timeout=90)
-
-    return client, verify_archive
+    return client
 
 
 def migration_ledger(client):
     sql = ("BEGIN READ ONLY; SELECT current_database(); "
            "SELECT mode FROM bifrost.workspace_config WHERE singleton; "
-           "SELECT name FROM bifrost.schema_migrations ORDER BY name; COMMIT")
+           "SELECT name FROM bifrost.schema_migrations ORDER BY name COLLATE \"C\"; COMMIT")
     rows = client("psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", sql).decode().splitlines()
     if rows[:2] != ["bifrost", "readonly"]:
         raise ValueError("The database is not the production readonly Bifrost workspace")
     return rows[2:]
-
-
-def backup_database(client, verify_archive, attempt):
-    directory = Path("backups").resolve()
-    directory.mkdir(mode=0o700, exist_ok=True)
-    if directory.stat().st_mode & 0o077:
-        raise ValueError("The production backup directory must be private")
-    path = directory / f"bifrost-before-{attempt}.dump"
-    with tempfile.NamedTemporaryFile(dir=directory, prefix=".bifrost-", suffix=".partial", delete=False) as f:
-        partial = Path(f.name)
-        try:
-            client("pg_dump", "--format=custom", stdout=f, timeout=120)
-            f.flush()
-            os.fsync(f.fileno())
-            verify_archive(partial)
-            os.replace(partial, path)
-        finally:
-            partial.unlink(missing_ok=True)
-    print(f"Verified production backup {path}", flush=True)
 
 
 def frontend_assets(page):
@@ -235,94 +203,6 @@ def save_env(content):
             path.unlink(missing_ok=True)
 
 
-VERIFY_COUNTERS = frozenset(("batches", "pending", "attempts", "confirmations", "quotedItems",
-                             "unknownQuotes", "unobservedScopes", "manualEstimates", "differences"))
-FINDING_COUNTER = {
-    "batch_pending": "pending",
-    "quote_basis_unknown": "unknownQuotes",
-    "scope_unobserved": "unobservedScopes",
-    **dict.fromkeys(("batch_scope_mismatch", "attempt_mismatch", "quantity_or_facts_mismatch",
-                     "quote_market_time_unverified", "quote_failure_missing", "quote_missing",
-                     "quote_conflict", "observed_amount_mismatch"), "differences"),
-}
-
-
-def unique_json_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate history report field")
-        result[key] = value
-    return result
-
-
-def history_summary(raw, action):
-    required = {"convertedBatches"} if action == "migrate" else VERIFY_COUNTERS
-    record = json.loads(raw.readline(), object_pairs_hook=unique_json_object)
-    if raw.read(1) or not isinstance(record, dict):
-        raise ValueError("Expected only one history summary")
-    findings = record.pop("findings", None) if action == "verify" else {}
-    if record.keys() != required or not isinstance(findings, dict) or not findings.keys() <= FINDING_COUNTER.keys():
-        raise ValueError("Unexpected history summary fields")
-    if any(type(value) is not int or value < 0 for value in (*record.values(), *findings.values())):
-        raise ValueError("Expected nonnegative integer history counters")
-    if action == "verify":
-        counts = Counter()
-        for code, count in findings.items():
-            counts[FINDING_COUNTER[code]] += count
-        if any(record[key] != counts[key] for key in set(FINDING_COUNTER.values())):
-            raise ValueError("History findings do not match the summary")
-    return record, findings
-
-
-def history_report_path(attempt):
-    directory = Path("history-reports")
-    directory.mkdir(mode=0o700, exist_ok=True)
-    if directory.is_symlink() or stat.S_IMODE(directory.stat().st_mode) != 0o700:
-        raise ValueError("The history report directory must have mode 0700 and cannot be a symlink")
-    if not os.access(directory, os.W_OK | os.X_OK):
-        raise ValueError("The history report directory must be writable by the deployment user")
-    return directory / f"history-{attempt}.jsonl"
-
-
-def open_history_report(path):
-    report = open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600))
-    print(f"History deployment report {path.resolve()}", flush=True)
-    return report
-
-
-def run_history_gate(report, release_env, outputs):
-    for step, action in (("migrate", "migrate"), ("rerun", "migrate"), ("verify", "verify")):
-        result = {"step": step}
-        try:
-            with outputs[step] as raw:
-                process = subprocess.run((*COMPOSE, *COMPOSE_RUN, "--entrypoint", "/app/bifrost-history",
-                                          "app", action, "-all", "-summary-only"), env=release_env, stdout=raw,
-                                         stderr=subprocess.DEVNULL, check=False)
-                result["exitCode"] = process.returncode
-                raw.seek(0)
-                try:
-                    result["summary"], result["findings"] = history_summary(raw, action)
-                except (ValueError, RecursionError):
-                    result["error"] = "invalid_summary"
-                    raise ValueError(f"History {step} failed to produce a valid summary (exit {process.returncode})") from None
-                if process.returncode:
-                    raise ValueError(f"History {step} exited with status {process.returncode}")
-                summary = result["summary"]
-                if step == "rerun" and summary["convertedBatches"] != 0:
-                    raise ValueError("History migration rerun converted additional batches")
-                if step == "verify" and (summary["pending"] or summary["differences"]):
-                    raise ValueError("History verification found pending batches or differences")
-        except (OSError, KeyboardInterrupt):
-            result["error"] = "interrupted_or_unavailable"
-            raise
-        finally:
-            # Only counters and fixed finding codes are persisted. CLI output may contain workspace data.
-            report.write(json.dumps(result, sort_keys=True) + "\n")
-            report.flush()
-            os.fsync(report.fileno())
-
-
 def check_candidate_fields(release, release_id, version, manifest):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:-]*", release):
         raise ValueError("Invalid candidate image reference")
@@ -354,13 +234,6 @@ def check_image_metadata(metadata, release_id, version, manifest):
         raise ValueError("Candidate image migration manifest does not match the checkout")
 
 
-def legacy_recovery(release_id):
-    command = shlex.join([*COMPOSE, *START[:-1], "--force-recreate", "app"])
-    print(f"Same-version legacy recovery: stop app, set BIFROST_IMAGE={release_id} and "
-          "BIFROST_SNAPSHOT_READ_MODE=legacy in .env, "
-          f"then run BIFROST_IMAGE={release_id} BIFROST_SNAPSHOT_READ_MODE=legacy {command}", file=sys.stderr)
-
-
 def deploy(directory, release, release_id, version, manifest, expected):
     check_candidate_fields(release, release_id, version, manifest)
     os.chdir(directory)
@@ -369,7 +242,7 @@ def deploy(directory, release, release_id, version, manifest, expected):
     os.environ.pop("BIFROST_SNAPSHOT_READ_MODE", None)
     if not shutil.which("curl"):
         raise ValueError("The deployment host needs curl to check public HTTPS")
-    with Path(".deploy.lock").open("a") as lock, ExitStack() as resources:
+    with Path(".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         config = json.loads(output(*COMPOSE, "config", "--format", "json"))
         app = config["services"]["app"]
@@ -420,44 +293,18 @@ def deploy(directory, release, release_id, version, manifest, expected):
         new_env, count = re.subn(rb"(?m)^BIFROST_IMAGE=[^\r\n]*(?=\r?$)", b"BIFROST_IMAGE=" + release.encode(), old_env)
         if count != 1:
             raise ValueError("Expected one BIFROST_IMAGE assignment in the production .env")
-        client, verify_archive = database_client(app, container)
-        applied = migration_ledger(client)
-        if applied != expected[:len(applied)]:
-            raise ValueError("Production migrations are not a prefix of the release migrations")
-        pending = expected[len(applied):]
+        applied = migration_ledger(database_client(app, container))
+        if applied != expected:
+            if applied == expected[:len(applied)]:
+                raise ValueError("Pending database migrations: " + ", ".join(expected[len(applied):])
+                                 + ". Deployment cancelled before replacement. Plan database changes separately.")
+            raise ValueError("Production migration ledger differs from the release. Deployment cancelled before replacement.")
+        if image_id(release) != release_id:
+            raise ValueError("Candidate image tag changed during deployment")
         print(f"Previous production image: {previous}", flush=True)
-        attempt = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(6)
-        report_path = history_report_path(attempt) if mode == "independent" else None
-        report = resources.enter_context(open_history_report(report_path)) if report_path else None
-        # Reserve every output descriptor before interrupting the old service.
-        outputs = {}
-        if report is not None:
-            try:
-                for step in ("migrate", "rerun", "verify"):
-                    outputs[step] = resources.enter_context(tempfile.TemporaryFile())
-            except OSError as exc:
-                raise ValueError("Cannot reserve history output files") from exc
-        migration_started = False
-        history_started = False
-        configured = False
+        print("Production migration ledger matches the release", flush=True)
+        save_env(new_env)
         try:
-            run(*COMPOSE, *STOP)
-            backup_database(client, verify_archive, attempt)
-            if pending:
-                print("Applying pending migrations: " + ", ".join(pending), flush=True)
-                migration_started = True
-                run(*COMPOSE, *COMPOSE_RUN, "app", "-mode", "readonly",
-                    "-migrate", env=release_env)
-                if migration_ledger(client) != expected:
-                    raise ValueError("The migration ledger does not match the new release")
-            if report is not None:
-                # A failing or interrupted migrator may already have committed some history.
-                history_started = True
-                run_history_gate(report, release_env, outputs)
-            if image_id(release) != release_id:
-                raise ValueError("Candidate image tag changed during deployment")
-            save_env(new_env)
-            configured = True
             run(*COMPOSE, *START[:-1], "--force-recreate", "app", env=release_env)
             new_container = output(*COMPOSE, "ps", "--all", "--quiet", "app")
 
@@ -472,25 +319,15 @@ def deploy(directory, release, release_id, version, manifest, expected):
         except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError, KeyboardInterrupt) as error:
             if isinstance(error, OriginStartupTimeout):
                 print("The release container is still running. Check its startup logs and origin readiness.", file=sys.stderr)
-                legacy_recovery(release_id)
                 raise
-            if history_started:
-                legacy_recovery(release_id)
             try:
-                if not history_started and state == "running" and (not migration_started or migration_ledger(client) == applied):
-                    if configured:
-                        save_env(old_env)
-                        run(*COMPOSE, *START, env=dict(os.environ, BIFROST_IMAGE=previous_id))
-                    else:
-                        # The stopped container retains its original read mode even when .env was edited for this cutover.
-                        run(*DOCKER, "start", container)
+                save_env(old_env)
+                if state == "running":
+                    run(*COMPOSE, *START, env=dict(os.environ, BIFROST_IMAGE=previous_id))
                     verify_origin(app)
                     print(f"Restored previous application image {previous}", flush=True)
                 else:
-                    if configured:
-                        run(*COMPOSE, *STOP)
-                    if not history_started:
-                        print(f"Verify database compatibility before starting {previous}.", file=sys.stderr)
+                    run(*COMPOSE, *STOP)
             except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as recovery_error:
                 print(f"Could not confirm application recovery: {recovery_error}", file=sys.stderr)
             raise
