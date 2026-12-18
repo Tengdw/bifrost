@@ -249,6 +249,14 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 	if sourceErr != nil {
 		return collection.Quote{}, false, sourceErr
 	}
+	// 逐笔只有秒级精度。只有最后一秒内价格无歧义的逐笔才能
+	// 独立证明常规盘末笔，盘中快照和较早的逐笔不能补足收盘证据。
+	regular := sessionWindow{collection.EquityRegular, closedAt.Add(-time.Second), closedAt, midnight(closedAt)}
+	if tick, err := latestSessionTick(trades, regular); err == nil && !tick.at.IsZero() {
+		q := sessionTradeQuote(symbol, tick, regular, validBefore)
+		q.EquityFallback = fallback
+		return q, true, nil
+	}
 	planMarketSources(ctx, 1, false)
 	q, ok, err := p.closeQuote(ctx, symbol, closedAt)
 	if ok {
@@ -277,7 +285,7 @@ func (p *Provider) extensionPrice(ctx context.Context, symbol string, window ses
 	if trade.at.IsZero() {
 		return collection.Quote{}, false, minuteErr
 	}
-	return extendedTradeQuote(symbol, trade, window, validBefore), true, nil
+	return sessionTradeQuote(symbol, trade, window, validBefore), true, nil
 }
 
 const maxRecentTrades = 1000
@@ -316,8 +324,9 @@ func (day sessions) priorSessionTrade(prices sessionSnapshot, window sessionWind
 	return point, errors.Join(collection.ErrEquitySessionUnverified, err)
 }
 
-func extendedTradeQuote(symbol string, point pricePoint, window sessionWindow, validBefore time.Time) collection.Quote {
+func sessionTradeQuote(symbol string, point pricePoint, window sessionWindow, validBefore time.Time) collection.Quote {
 	session := map[collection.EquitySession]string{
+		collection.EquityRegular:    "regular",
 		collection.EquityPreMarket:  "pre-market",
 		collection.EquityPostMarket: "post-market",
 		collection.EquityOvernight:  "overnight",
@@ -493,27 +502,29 @@ func (c *Client) recentTrades(ctx context.Context, symbol string, count int, at 
 	}
 	const path = "/quote/trades"
 	request := map[string]any{"symbol": symbol, "count": count}
-	var result struct {
-		Symbol string
-		Trades []json.RawMessage
-	}
-	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, api.http.Post(ctx, path, request, &result)
+	response, err := marketRequest(ctx, path, func(ctx context.Context) (quoteFields, error) {
+		var fields quoteFields
+		err := api.http.Post(ctx, path, request, &fields)
+		return fields, err
 	})
 	receivedAt := time.Now().UTC()
 	if err != nil {
 		return nil, fmt.Errorf("longbridge recent trades: %w", safeQuoteError(err))
 	}
-	if result.Symbol != symbol || result.Trades == nil || len(result.Trades) > count {
-		return nil, fmt.Errorf("%w: mismatched trades response", collection.ErrEquitySessionUnverified)
+	wireRows, err := response.symbolRows(symbol, "trades")
+	if err != nil {
+		return nil, err
 	}
-	trades := make([]sessionTick, 0, len(result.Trades))
+	if len(wireRows) > count {
+		return nil, fmt.Errorf("%w: too many trades", collection.ErrEquitySessionUnverified)
+	}
+	trades := make([]sessionTick, 0, len(wireRows))
 	type tradeSecond struct {
 		at      time.Time
 		session wireSession
 	}
-	indexes := make(map[tradeSecond]int, len(result.Trades))
-	for _, raw := range result.Trades {
+	indexes := make(map[tradeSecond]int, len(wireRows))
+	for _, raw := range wireRows {
 		tradedAt, timed := marketRowTime(raw)
 		if timed && tradedAt.Add(time.Second).After(at) {
 			continue

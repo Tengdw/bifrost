@@ -202,7 +202,9 @@ func (h Holding) estimated(target time.Time) bool {
 
 func priceSource(selected priceSelection, target time.Time) Source {
 	s := Source{State: Unknown, Reason: "price_never_observed"}
-	if f := selected.failure; f != nil && (selected.quote == nil || f.TargetAt.After(selected.quote.TargetAt)) {
+	f := selected.failure
+	newerFailure := f != nil && (selected.quote == nil || f.TargetAt.After(selected.quote.TargetAt))
+	if newerFailure {
 		s.Reason, s.AttemptedAt = string(f.Reason), timePointer(f.AttemptedAt)
 	}
 	if selected.quote == nil {
@@ -218,6 +220,7 @@ func priceSource(selected priceSelection, target time.Time) Source {
 	s.SourceAt, s.TargetAt, s.ReceivedAt = timePointer(q.PricedAt), &o.TargetAt, timePointer(q.ReceivedAt)
 	s.TradingDay, s.VerifiedClose, s.SourceSession = q.TradingDay, q.VerifiedClose, q.SourceSession
 	s.EquityFallback = q.EquityFallback
+	s.ValidBefore = timePointer(q.ValidBefore)
 	if q.Basis != nil {
 		s.MarketAt = timePointer(q.Basis.PricedAt)
 		s.QuoteCurrency, s.ReferencePrice = q.Basis.Currency, &q.Basis.Price
@@ -228,8 +231,7 @@ func priceSource(selected priceSelection, target time.Time) Source {
 		}
 	}
 	switch {
-	case !o.TargetAt.Equal(target) && ((!q.VerifiedClose && q.EquityFallback == "") ||
-		(q.EquityFallback != "" && s.Reason != "price_never_observed")):
+	case !o.TargetAt.Equal(target) && (newerFailure || !q.VerifiedClose && q.EquityFallback == ""):
 		s.State = Carried
 		if s.Reason == "price_never_observed" {
 			s.Reason = "price_not_observed_at_target"

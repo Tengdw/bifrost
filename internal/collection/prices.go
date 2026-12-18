@@ -145,7 +145,8 @@ func (q Quote) ApplicableEquityPrice(at time.Time) bool {
 	if !q.ValidBefore.IsZero() && !at.Before(q.ValidBefore) {
 		return false
 	}
-	if q.SourceSession.IsExtended() {
+	if q.SourceSession.IsExtended() || q.SourceSession == EquityRegular && !q.MarketOpen &&
+		(q.EquityFallback == EquityMarketClosed || q.EquityFallback == EquityNoTrades) {
 		return q.TradingDay != "" && !q.ValidBefore.IsZero()
 	}
 	if q.VerifiedClose && q.TradingDay != "" {

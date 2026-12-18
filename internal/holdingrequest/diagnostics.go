@@ -15,6 +15,7 @@ type RequestStatus struct {
 	State               string     `json:"state"`
 	Reason              string     `json:"reason"`
 	LastFailureReason   string     `json:"lastFailureReason"`
+	RetrySkippedReason  string     `json:"retrySkippedReason,omitempty"`
 	LastExecutedAt      *time.Time `json:"lastExecutedAt"`
 	LastSuccessAt       *time.Time `json:"lastSuccessAt"`
 	DurationMS          *int64     `json:"durationMs"`
@@ -85,6 +86,7 @@ func (r *requestRun) send(count int, at time.Time) {
 	r.record.latest, r.record.rateKey = r, r.rateKey
 	row := &r.record.RequestStatus
 	row.State, row.Reason, row.NextRetryAt = Requesting, "", nil
+	row.RetrySkippedReason = ""
 	row.LastExecutedAt, row.DurationMS, row.RetryCount = &at, nil, count-r.retries
 }
 
@@ -107,10 +109,11 @@ func (r *requestRun) finishSend(at time.Time, err error) {
 	}
 }
 
-func (r *requestRun) finish(err error) {
+func (r *requestRun) finishWithReason(err error, admissionReason string) {
 	r.update(func(row *RequestStatus) {
 		r.record.latest = nil
 		row.State, row.Reason, row.NextRetryAt = "succeeded", "", nil
+		row.RetrySkippedReason = DiagnosticCode(admissionReason)
 		if err != nil {
 			failure := Classified(err)
 			row.State, row.Reason = "failed", DiagnosticCode(failure.Code)

@@ -37,6 +37,7 @@ const diagnostics = z.object({
       route: z.string(),
       accountId: z.string(),
       lastFailureReason: z.string(),
+      retrySkippedReason: z.string().optional(),
     }),
   ),
   closingBackfill: run.omit({ lastExecutedAt: true }).extend({

@@ -265,6 +265,11 @@ export function CollectionDiagnosticsPanel({
                   <Metric label="最近请求失败">
                     {reasonLabel(row.lastFailureReason)}
                   </Metric>
+                  {row.retrySkippedReason && (
+                    <Metric label="重试未发出">
+                      {reasonLabel(row.retrySkippedReason)}
+                    </Metric>
+                  )}
                 </TaskCard>
               ))}
           </DiagnosticGroup>

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,4 +329,101 @@ func TestProtectedCollectionPriceDetails(t *testing.T) {
 	app = authentication.Require(NewService(ctx, closedPool, nil).Handler())
 	get(details, true, http.StatusServiceUnavailable)
 	get("price-history?instrument=crypto%3ABTC&scope=shared", true, http.StatusServiceUnavailable)
+}
+
+func TestRefreshReportsOnlyPersistedWorkspacePriceRound(t *testing.T) {
+	dsn := os.Getenv("BIFROST_PRICE_DETAILS_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires dedicated isolated PostgreSQL for price details")
+	}
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	target := time.Date(2026, 7, 11, 15, 45, 0, 0, time.UTC)
+	priceTarget := target.Add(15 * time.Minute)
+	var clock atomic.Int64
+	clock.Store(target.Unix())
+	account := historyAccount(t, pool, target.Add(-time.Hour))
+	started, done := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(ctx)
+	svc := NewService(ctx, pool, func(ctx context.Context, _, _ string, _ *collection.PriceBook) (collection.Result, error) {
+		close(started)
+		<-ctx.Done()
+		close(done)
+		return collection.Result{}, ctx.Err()
+	})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-started:
+		default:
+			return
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("synthetic collection did not stop")
+		}
+	})
+	svc.EnableIndependentSnapshots(nil)
+	svc.Validate = func(context.Context, string) error { return nil }
+	svc.now = func() time.Time { return time.Unix(clock.Load(), 0).UTC() }
+	handler := svc.Handler()
+	refresh := func(want *time.Time, state string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/refresh",
+			strings.NewReader(`{"accountIds":["`+account+`"],"wallets":["spot"]}`))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, request)
+		var items []struct {
+			State                   string
+			TargetAt, PriceTargetAt *time.Time
+		}
+		if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &items) != nil || len(items) != 1 ||
+			items[0].State != state || items[0].TargetAt == nil || !items[0].TargetAt.Equal(target) ||
+			!strings.Contains(w.Body.String(), `"priceTargetAt":`) {
+			t.Fatalf("refresh HTTP %d: %s", w.Code, w.Body)
+		}
+		if item := items[0]; (want == nil) != (item.PriceTargetAt == nil) || want != nil && !item.PriceTargetAt.Equal(*want) {
+			t.Fatalf("unexpected price round: %s", w.Body)
+		}
+	}
+	refresh(nil, "started")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("synthetic collection did not start")
+	}
+	clock.Store(priceTarget.Unix())
+	refresh(nil, "already_running")
+	instrument := "synthetic:refresh-" + account
+	if _, err := pool.Exec(ctx, `INSERT INTO bifrost.collection_price_tasks(target_at,instrument,started_at,state)
+		VALUES($1,$2,$1,'running')`, priceTarget, instrument); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), "DELETE FROM bifrost.collection_price_tasks WHERE instrument=$1", instrument); err != nil {
+			t.Error(err)
+		}
+	})
+	refresh(&priceTarget, "already_running")
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "LOCK TABLE bifrost.collection_price_tasks IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	refresh(nil, "already_running")
+	if time.Since(before) > time.Second {
+		t.Fatal("optional price-round read blocked wallet refresh")
+	}
 }

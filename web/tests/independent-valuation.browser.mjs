@@ -49,7 +49,7 @@ const closeDetails = (page) =>
 async function checkDetails(
   page,
   touch,
-  { ethQuantity = "yellow", ethPrice = "orange" } = {},
+  { ethQuantity = "yellow", ethPrice = "orange", carriedClose = false } = {},
 ) {
   await mainCard(page).getByText("$100.00", { exact: true }).waitFor();
   await mainCard(page)
@@ -89,14 +89,25 @@ async function checkDetails(
   await red.waitFor();
   await hint("ETH数量", ethQuantity).waitFor();
   await hint("ETH单价", ethPrice).waitFor();
-  assert.equal(
-    await dialog.getByRole("button", { name: /^MU单价来源/ }).count(),
-    0,
-  );
-  await dialog
-    .getByText(/盘后.*休市沿用/)
-    .last()
-    .waitFor({ timeout: 5000 });
+  if (carriedClose) {
+    const close = dialog.getByRole("button", { name: "MU单价来源 · 沿用" });
+    const details = dialog.locator(
+      '[id="' + (await close.getAttribute("aria-controls")) + '"]',
+    );
+    if (touch) await close.tap();
+    else await close.hover();
+    await details.getByText("行情读取超时").waitFor();
+    await details.getByText(/有效至/).waitFor();
+  } else {
+    assert.equal(
+      await dialog.getByRole("button", { name: /^MU单价来源/ }).count(),
+      0,
+    );
+    await dialog
+      .getByText(/盘后.*休市沿用/)
+      .last()
+      .waitFor({ timeout: 5000 });
+  }
   const source = dialog.locator(
     '[id="' + (await orange.getAttribute("aria-controls")) + '"]',
   );
@@ -190,6 +201,18 @@ async function mockFormal(
       );
       for (const account of valuation.accounts) {
         for (const wallet of account.wallets) {
+          const mu = wallet.holdings.find(
+            (holding) => holding.asset === "EQ_MU",
+          );
+          if (mu && !recovered) {
+            mu.priceSource = {
+              state: "carried",
+              sourceAt: "2026-11-14T05:00:00+08:00",
+              verifiedClose: true,
+              validBefore: "2026-11-16T22:30:00+08:00",
+              reason: "price_source_timeout",
+            };
+          }
           const btc = wallet.holdings.find(
             (holding) => holding.asset === "BTC",
           );
@@ -343,6 +366,7 @@ try {
     await checkDetails(page, touch, {
       ethQuantity: "orange",
       ethPrice: "red",
+      carriedClose: true,
     });
     await checkSharedAnchor(page, historyRequests);
     const scopedHistory = page.waitForRequest((request) => {

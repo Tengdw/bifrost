@@ -264,7 +264,7 @@ func (p *independentPoint) observeSource(summary *string, source valuation.Sourc
 	if source.State != valuation.Carried && source.State != valuation.Unverified {
 		return
 	}
-	if source.SourceAt == nil {
+	if source.SourceAt == nil || source.VerifiedClose || source.EquityFallback != "" {
 		return
 	}
 	age := stalenessAt.Sub(*source.SourceAt)

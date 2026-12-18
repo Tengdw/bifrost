@@ -59,6 +59,7 @@ type Source struct {
 	FXMarketAt     *time.Time                `json:"fxMarketAt,omitempty"`
 	ReceivedAt     *time.Time                `json:"receivedAt,omitempty"`
 	AttemptedAt    *time.Time                `json:"attemptedAt,omitempty"`
+	ValidBefore    *time.Time                `json:"validBefore,omitempty"`
 	EquityFallback collection.EquityFallback `json:"equityFallback,omitempty"`
 	SourceSession  collection.EquitySession  `json:"sourceSession,omitempty"`
 	TradingDay     string                    `json:"tradingDay,omitempty"`

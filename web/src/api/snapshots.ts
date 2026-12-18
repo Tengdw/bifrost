@@ -331,6 +331,8 @@ const syncTask = z.object({
   nextRetryAt: z.iso.datetime({ offset: true }).nullish(),
 });
 const syncItem = syncTask.extend({
+  targetAt: z.iso.datetime({ offset: true }).optional(),
+  priceTargetAt: z.iso.datetime({ offset: true }).nullish(),
   state: z.enum(["started", "already_running"]),
 });
 const syncStatus = syncTask.extend({

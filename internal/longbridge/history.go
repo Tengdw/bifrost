@@ -153,23 +153,15 @@ func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, da
 		"symbol": symbol, "period": period, "query_type": "QUERY_BY_DATE", "adjust_type": "NO_ADJUST", "trade_session": session,
 		"date_request": map[string]string{"start_date": date.Format("20060102"), "end_date": date.Format("20060102")},
 	}
-	var result struct {
-		Symbol       string
-		Candlesticks []json.RawMessage
-	}
-	_, err = marketRequest(ctx, path, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, api.http.Post(ctx, path, request, &result)
+	response, err := marketRequest(ctx, path, func(ctx context.Context) (quoteFields, error) {
+		var fields quoteFields
+		err := api.http.Post(ctx, path, request, &fields)
+		return fields, err
 	})
 	if err != nil {
-		return nil, safeQuoteError(err)
+		return nil, fmt.Errorf("longbridge historical candles: %w", safeQuoteError(err))
 	}
-	if result.Symbol != symbol {
-		return nil, fmt.Errorf("%w: historical candle symbol mismatch", collection.ErrEquitySessionUnverified)
-	}
-	if result.Candlesticks == nil {
-		return nil, fmt.Errorf("%w: missing historical candles", collection.ErrEquitySessionUnverified)
-	}
-	return result.Candlesticks, nil
+	return response.symbolRows(symbol, "candlesticks")
 }
 
 func (c *Client) historicalClose(ctx context.Context, symbol string, date, start time.Time, period string) (decimal.Decimal, error) {

@@ -77,9 +77,12 @@ func TestEquityFallbackEvidenceAfterReopen(t *testing.T) {
 		{"permission denied", "2026-11-30T02:30:00Z", "103", "carried", "session_no_trades", "price_source_permission_denied", 403},
 		{"overnight unavailable", "2026-11-30T03:00:00Z", "103", "carried", "session_no_trades", "equity_session_unverified", 200},
 		{"regular market stops overnight carry", "2026-11-30T14:30:00Z", "", "unknown", "", "no_eligible_equity_quote", 200},
+		{"regular final trade survives weekend readback", "2026-12-05T15:45:00Z", "103", "observed", "market_closed", "", 200},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			target := parseClientTime(t, tt.target)
+			lastRegular := target.Month() == time.December
+			regularTick := parseClientTime(t, "2026-12-04T20:59:59Z")
 			var observation priceobservations.Observation
 			synctest.Test(t, func(t *testing.T) {
 				time.Sleep(target.Add(time.Second).Sub(time.Now()))
@@ -88,11 +91,18 @@ func TestEquityFallbackEvidenceAfterReopen(t *testing.T) {
 					switch req.URL.Path {
 					case "/quote/markets/trading-days":
 						body = `{"trade_day":["20261125","20261127","20261130"],"half_trade_day":["20261127"]}`
+						if lastRegular {
+							body = `{"trade_day":["20261204","20261207"]}`
+						}
 					case "/quote/static-info":
 						body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
 					case "/quote/quotes":
 						if tt.status != 200 {
 							return tt.status, `{"code":301604,"message":"private synthetic upstream detail"}`
+						}
+						if lastRegular {
+							body = `{"secu_quote":[{"symbol":"MU.US","post_market_quote":{"timestamp":0,"last_done":"0","volume":0}}]}`
+							break
 						}
 						overnight := `{"last_done":"0","timestamp":"0","volume":"0"}`
 						if tt.reason == "equity_session_unverified" {
@@ -105,9 +115,16 @@ func TestEquityFallbackEvidenceAfterReopen(t *testing.T) {
 							break
 						}
 						body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103","timestamp":"%d","volume":"1","trade_session":2}]}`, trade.Unix())
+						if lastRegular {
+							body = fmt.Sprintf(`{"symbol":"MU.US","trades":[{"price":"103","timestamp":"%d","volume":"1","trade_session":0}]}`, regularTick.Unix())
+						}
 					case "/quote/intraday":
 						body = `{"symbol":"MU.US","lines":[]}`
 					case "/quote/history-candlesticks":
+						if lastRegular {
+							body = `{"symbol":"MU.US","candlesticks":[]}`
+							break
+						}
 						body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[{"timestamp":"%d","close":"100"}]}`, parseClientTime(t, "2026-11-27T05:00:00Z").Unix())
 					default:
 						t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
@@ -191,8 +208,15 @@ func TestEquityFallbackEvidenceAfterReopen(t *testing.T) {
 			if source.State != tt.state || source.Reason != tt.reason || source.EquityFallback != tt.fallback {
 				t.Fatalf("price source = %+v; want %s / %s / %s", source, tt.state, tt.reason, tt.fallback)
 			}
-			if tt.price != "" && (source.MarketAt != "2026-11-28T05:58:00+08:00" || source.SourceSession != "post_market") {
-				t.Fatalf("original market evidence lost: %+v", source)
+			if tt.price != "" {
+				wantAt, wantSession := trade, "post_market"
+				if lastRegular {
+					wantAt, wantSession = regularTick, "regular"
+				}
+				at, err := time.Parse(time.RFC3339, source.MarketAt)
+				if err != nil || !at.Equal(wantAt) || source.SourceSession != wantSession {
+					t.Fatalf("original market evidence lost: %+v", source)
+				}
 			}
 		})
 	}

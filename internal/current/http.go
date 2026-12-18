@@ -4,6 +4,7 @@ import (
 	"bifrost/internal/collection"
 	"bifrost/internal/holdings"
 	"bifrost/internal/valuation"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -91,7 +92,24 @@ func (s *Service) Handler() http.Handler {
 				fail(w, 503, "refresh_failed")
 				return
 			}
-			reply(w, 202, tasks)
+			// 价格任务由独立采集异步创建。仅附上已持久化的工作区轮次，
+			// 并限制这次辅助读取的耗时，钱包刷新已受理。
+			ctx, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+			var priceTarget *time.Time
+			err = s.pool.QueryRow(ctx, "SELECT max(target_at) FROM bifrost.collection_price_tasks").Scan(&priceTarget)
+			cancel()
+			if err != nil {
+				priceTarget = nil
+			}
+			type refreshItem struct {
+				Task
+				PriceTargetAt *time.Time `json:"priceTargetAt"`
+			}
+			items := make([]refreshItem, len(tasks))
+			for i, task := range tasks {
+				items[i] = refreshItem{task, priceTarget}
+			}
+			reply(w, http.StatusAccepted, items)
 			return
 		}
 		if strings.HasPrefix(path, "/api/v1/sync/") && r.Method == "GET" {

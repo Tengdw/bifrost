@@ -41,7 +41,8 @@ type managedQuoteTransport struct{ next http.RoundTripper }
 
 func (t managedQuoteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
-	if !holdingrequest.Active(req.Context()) {
+	managed := holdingrequest.Active(req.Context())
+	if !managed && (err != nil || resp.StatusCode != http.StatusOK) {
 		return resp, err
 	}
 	if err != nil {
@@ -51,11 +52,11 @@ func (t managedQuoteTransport) RoundTrip(req *http.Request) (*http.Response, err
 	now := time.Now()
 	retryAfter := resp.Header.Get("Retry-After")
 	if resp.StatusCode == http.StatusTooManyRequests {
-		var envelope struct{ Code json.RawMessage }
+		var envelope quoteEnvelope
 		// Longbridge documents 429002 as API-specific. IP, unified gateway
 		// and unclassified 429 responses retain the shared quote cooldown.
 		shared := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&envelope) != nil ||
-			!matchesQuoteCode(envelope.Code, "429002")
+			!matchesQuoteCode(envelope.code, "429002")
 		return nil, quoteRateLimit(retryAfter, now, shared)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -69,17 +70,86 @@ func (t managedQuoteTransport) RoundTrip(req *http.Request) (*http.Response, err
 	if err != nil {
 		return nil, holdingrequest.TransportFailure(err)
 	}
-	var envelope struct{ Code json.RawMessage }
+	var envelope quoteEnvelope
 	if len(body) > maxQuoteBody || json.Unmarshal(body, &envelope) != nil {
+		return nil, holdingrequest.DecodeFailure(nil)
+	}
+	if err := validateSDKQuoteData(req.URL.Path, envelope.data); err != nil {
 		return nil, holdingrequest.DecodeFailure(err)
 	}
 	code := strconv.Itoa(lbhttp.CodeGatewayRateLimited)
-	if matchesQuoteCode(envelope.Code, code) {
+	if managed && matchesQuoteCode(envelope.code, code) {
 		return nil, quoteRateLimit(retryAfter, now, true)
 	}
 	copy := *resp
 	copy.Body = io.NopCloser(bytes.NewReader(body))
 	return &copy, nil
+}
+
+type quoteEnvelope struct {
+	code, data json.RawMessage
+}
+
+func (e *quoteEnvelope) UnmarshalJSON(raw []byte) error {
+	var fields quoteFields
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return holdingrequest.DecodeFailure(nil)
+	}
+	// The SDK decodes the envelope with case-insensitive struct fields.
+	// Match its field names without allowing a later spelling to replace one.
+	seen := make(map[string]bool, 4)
+	for name, value := range fields {
+		key := strings.ToLower(name)
+		switch key {
+		case "code", "data", "message", "traceid":
+			if seen[key] {
+				return holdingrequest.DecodeFailure(nil)
+			}
+			seen[key] = true
+			switch key {
+			case "code":
+				e.code = value
+			case "data":
+				e.data = value
+			}
+		}
+	}
+	return nil
+}
+
+// The SDK normalizes calendar and static-info objects through maps before
+// ProtoJSON decoding. Check the raw objects before any fields can be overwritten.
+func validateSDKQuoteData(path string, data json.RawMessage) error {
+	if len(data) == 0 {
+		return nil
+	}
+	switch path {
+	case "/quote/markets/trading-days":
+		var fields quoteFields
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		if _, err := fields.field("trade_day", "tradeDay"); err != nil {
+			return err
+		}
+		_, err := fields.field("half_trade_day", "halfTradeDay")
+		return err
+	case "/quote/static-info":
+		var fields quoteFields
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		raw, err := fields.field("secu_static_info", "secuStaticInfo")
+		if err != nil || raw == nil {
+			return err
+		}
+		var rows []quoteFields
+		return json.Unmarshal(raw, &rows)
+	}
+	return nil
 }
 
 func quoteRateLimit(retryAfter string, now time.Time, shared bool) *holdingrequest.Failure {
