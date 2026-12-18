@@ -276,8 +276,13 @@ func matchingSnapshot(snapshot *quantity.Snapshot, o quantity.Observation) bool 
 	return len(want) == 0
 }
 
+// 仅在核对旧报价时容许亚秒误差，不改变取价截止或原始时间。
+func matchingQuoteTime(a, b time.Time) bool {
+	return a.IsZero() == b.IsZero() && a.Sub(b).Abs() < time.Second
+}
+
 func matchingQuote(a, b *collection.Quote) bool {
-	if !a.Price.Equal(b.Price) || a.Source != b.Source || a.Path != b.Path || !a.PricedAt.Equal(b.PricedAt) ||
+	if !a.Price.Equal(b.Price) || a.Source != b.Source || a.Path != b.Path || !matchingQuoteTime(a.PricedAt, b.PricedAt) ||
 		!a.ReceivedAt.Equal(b.ReceivedAt) || a.TradingDay != b.TradingDay ||
 		a.MarketOpen != b.MarketOpen || a.VerifiedClose != b.VerifiedClose {
 		return false
@@ -287,12 +292,12 @@ func matchingQuote(a, b *collection.Quote) bool {
 	}
 	x, y := a.Basis, b.Basis
 	if x.Market != y.Market || x.Currency != y.Currency || x.Inverse != y.Inverse ||
-		!x.Price.Equal(y.Price) || !x.PricedAt.Equal(y.PricedAt) || !x.ReceivedAt.Equal(y.ReceivedAt) {
+		!x.Price.Equal(y.Price) || !matchingQuoteTime(x.PricedAt, y.PricedAt) || !x.ReceivedAt.Equal(y.ReceivedAt) {
 		return false
 	}
 	if x.FX == nil || y.FX == nil {
 		return x.FX == nil && y.FX == nil
 	}
 	return x.FX.Currency == y.FX.Currency && x.FX.Source == y.FX.Source && x.FX.Market == y.FX.Market &&
-		x.FX.Rate.Equal(y.FX.Rate) && x.FX.PricedAt.Equal(y.FX.PricedAt) && x.FX.ReceivedAt.Equal(y.FX.ReceivedAt)
+		x.FX.Rate.Equal(y.FX.Rate) && matchingQuoteTime(x.FX.PricedAt, y.FX.PricedAt) && x.FX.ReceivedAt.Equal(y.FX.ReceivedAt)
 }
