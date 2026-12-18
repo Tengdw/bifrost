@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"bifrost/internal/collection"
 	"bifrost/internal/holdingrequest"
 	openapi "github.com/longbridge/openapi-go"
 	"github.com/longbridge/openapi-go/config"
@@ -171,6 +172,9 @@ func (c *Client) DailyClose(ctx context.Context, symbol string, day time.Time) (
 		return decimal.Zero, fmt.Errorf("longbridge daily close: expected one candle for %s", day.Format(time.DateOnly))
 	}
 	bar := bars[0]
+	if bar.Session != nil && *bar.Session != 0 {
+		return decimal.Zero, fmt.Errorf("%w: non-regular daily candle", collection.ErrEquitySessionUnverified)
+	}
 	// 官方美股日 K 的 Unix 秒时间戳对应纽约当日零点，随夏令时变化。
 	unix, err := bar.Timestamp.Int64()
 	if err != nil || unix != day.Unix() {

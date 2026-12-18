@@ -3,7 +3,7 @@ package longbridge
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"time"
 
 	"bifrost/internal/collection"
@@ -94,21 +94,35 @@ func historicalMinuteQuote(ctx context.Context, client historicalMarketData, sym
 		unix, timeErr := bar.Timestamp.Int64()
 		start := time.Unix(unix, 0)
 		end := start.Add(time.Minute)
-		if timeErr != nil || unix <= 0 || unix%60 != 0 || start.Before(window.start) ||
-			end.After(window.end) || end.After(at) {
+		if timeErr != nil || unix <= 0 {
+			return collection.Quote{}, false, fmt.Errorf("%w: missing minute time", collection.ErrEquitySessionUnverified)
+		}
+		if end.After(at) {
 			continue
 		}
-		if (bar.Session == nil && !regular) || (bar.Session != nil && *bar.Session != session) {
+		if !window.contains(start) {
+			if bar.Session != nil && *bar.Session == session && window.sameTradingDay(start) {
+				return collection.Quote{}, false, fmt.Errorf("%w: minute outside its session", collection.ErrEquitySessionUnverified)
+			}
 			continue
+		}
+		if unix%60 != 0 || end.After(window.end) || (bar.Session == nil && !regular) ||
+			(bar.Session != nil && *bar.Session != session) {
+			return collection.Quote{}, false, fmt.Errorf("%w: invalid minute session", collection.ErrEquitySessionUnverified)
 		}
 		if _, exists := seen[unix]; exists {
-			return collection.Quote{}, false, errors.New("longbridge historical candle: duplicate minute")
+			return collection.Quote{}, false, fmt.Errorf("%w: duplicate minute", collection.ErrEquitySessionUnverified)
 		}
 		seen[unix] = struct{}{}
 		volume, volumeErr := bar.Volume.Int64()
+		if volumeErr == nil && volume == 0 {
+			continue
+		}
 		price, priceErr := decimal.NewFromString(bar.Close.String())
-		if volumeErr != nil || volume <= 0 || priceErr != nil || !price.IsPositive() ||
-			(regular && !validIntradayPrice(price, end, window.start, at)) {
+		if volumeErr != nil || volume < 0 || priceErr != nil || !price.IsPositive() {
+			return collection.Quote{}, false, fmt.Errorf("%w: incomplete minute trade", collection.ErrEquitySessionUnverified)
+		}
+		if regular && !validIntradayPrice(price, end, window.start, at) {
 			continue
 		}
 		if end.After(best.at) {
@@ -156,7 +170,10 @@ func (c *Client) historyCandlesForSession(ctx context.Context, symbol string, da
 		return nil, safeQuoteError(err)
 	}
 	if result.Symbol != symbol {
-		return nil, errors.New("longbridge historical candle: response symbol mismatch")
+		return nil, fmt.Errorf("%w: historical candle symbol mismatch", collection.ErrEquitySessionUnverified)
+	}
+	if result.Candlesticks == nil {
+		return nil, fmt.Errorf("%w: missing historical candles", collection.ErrEquitySessionUnverified)
 	}
 	return result.Candlesticks, nil
 }
@@ -172,6 +189,9 @@ func (c *Client) historicalClose(ctx context.Context, symbol string, date, start
 		unix, err := candle.Timestamp.Int64()
 		if err != nil || unix != start.Unix() {
 			continue
+		}
+		if candle.Session != nil && *candle.Session != 0 {
+			return decimal.Zero, fmt.Errorf("%w: non-regular historical candle", collection.ErrEquitySessionUnverified)
 		}
 		volume, volumeErr := candle.Volume.Int64()
 		closePrice, priceErr := decimal.NewFromString(candle.Close.String())

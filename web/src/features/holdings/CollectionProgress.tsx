@@ -78,12 +78,10 @@ export function CollectionProgress({
   error = false,
   quantityError = error,
   quantityUnavailable,
-  pricesUnavailable,
 }: Partial<CollectionProgressData> & {
   error?: boolean;
   quantityError?: boolean;
   quantityUnavailable?: boolean;
-  pricesUnavailable?: boolean;
 }) {
   return (
     <section className="collection-rounds" aria-label="数量与价格进度">
@@ -93,12 +91,7 @@ export function CollectionProgress({
         error={quantityError}
         unavailable={quantityUnavailable}
       />
-      <RoundProgress
-        title="价格 · 整个工作区"
-        round={prices}
-        error={error}
-        unavailable={pricesUnavailable}
-      >
+      <RoundProgress title="价格 · 整个工作区" round={prices} error={error}>
         {prices && (
           <div className="muted collection-price-scopes">
             <span>共享 {prices.shared.total} 项</span>
