@@ -32,7 +32,7 @@ Go 竞态回归通过 557 项（含子用例）和 22 个包，`go vet`、正式
 
 ### 复验命令
 
-在隔离测试机准备 PostgreSQL 18.1 完整工具目录 `PG_BIN`。每次复验初始化新的实例和独有 Unix socket。所有库初始为空，Go 用例自行迁移，长桥请求由测试内 HTTP transport 模拟。
+在隔离测试机准备 PostgreSQL 18.1 完整工具目录 `PG_BIN`。本机使用 `/private/tmp/bf-price01.Rbll8q/tools/bin`。在 macOS 上，直接以 `require_escalated` 执行包含 `initdb`、`pg_ctl`、`postgres` 或自启数据库迁移测试的命令。一次只运行一个实例，各实例仅监听新的独有 Unix socket。所有库初始为空，Go 用例自行迁移，长桥请求由测试内 HTTP transport 模拟。
 
 ```sh
 test_dir=$(mktemp -d /private/tmp/bifrost-08.XXXXXX)
@@ -50,21 +50,21 @@ export BIFROST_HISTORY_TEST_DATABASE_URL="$(dsn history)"
 export BIFROST_AUTH_TEST_DATABASE_URL="$(dsn auth)"
 export BIFROST_PRICE_DETAILS_TEST_DATABASE_URL="$(dsn details)"
 export BIFROST_PRICE_ACCEPTANCE_TEST_DATABASE_URL="$(dsn acceptance)"
-export BIFROST_UPGRADE_PGBIN="$PG_BIN"
-go test -p 1 -race -count=1 ./cmd/... ./db/... ./internal/...
-go vet ./cmd/... ./db/... ./internal/...
+export TZ=Asia/Shanghai
+unset BIFROST_UPGRADE_PGBIN
+mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...
+"$PG_BIN/pg_ctl" -D "$test_dir/db" -m fast -w stop
+trap - EXIT
+BIFROST_UPGRADE_PGBIN="$PG_BIN" mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./db/migrations
+mise x go@1.25.7 -- go vet ./...
 npm --prefix web run lint
 npm --prefix web run format:check
 npm --prefix web test
 npm --prefix web run build
 npm --prefix ui-preview run build
-node web/tests/collection-price-details.browser.mjs
-node web/tests/holding-snapshots.browser.mjs
-node web/tests/independent-valuation.browser.mjs
-node web/tests/latest-holdings.browser.mjs
-npm --prefix web run test:browser:dashboard
+for suite in web/tests/*.browser.mjs; do node "$suite" || exit; done
 npm --prefix ui-preview run test:browser
-PGBIN="$PG_BIN" BIFROST_PORT=54808 bash scripts/workspace-demo.sh verify-browser
+PGBIN="$PG_BIN" BIFROST_PORT=54808 mise x go@1.25.7 -- bash scripts/workspace-demo.sh verify-browser
 git diff --check
 ```
 
@@ -280,3 +280,19 @@ git diff --check
 | 合成应用浏览器烟测 | Chrome 通过双币安账号各四钱包采集、混合 Binance / OKX 刷新、OKX 区域绑定与密钥轮换、Passkey 注册和登录、移除及注销，以及 1440、768、390 px 视口检查。 |
 
 使用隔离 PostgreSQL 18.1、mock 行情和合成账号。一次只运行一个数据库实例，各自仅监听独有 Unix socket。结束后临时应用和数据库均已停止。复验前后 31 个 SysV 共享内存段的 ID 一致，临时目录占用 205 MB。
+
+### 2026-12-18 第十一轮审查修复复验
+
+修复分支 `codex/price-fix11` 已包含 `codex/price-collection` 的 `da35e3a65db69f2e4f7c5dbebdb781eabc276e6f`。下表使用专项 Testing Decisions 确认的行情 HTTP mock、实采、日终回补和受保护读取入口。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1 · 重试挤占快照 | `TestRegularRetryLeavesTimeForFallbackSnapshot` 在 60 秒价格预算、10 秒单次 HTTP 上限和单请求槽下复现。原分时重试使快照在约第 50 秒发送，剩余不到 5 秒。现在未给后续分钟和快照保留完整窗口时拒绝分时重试。实采和回补均采用快照请求发出 7 秒后返回的 103 USD，并留有至少 5 秒落库余量。既有排队、已发送请求时长、优先分钟、共享重试和接口级及共享限频用例一并复验。 |
+| Standards P2 · 权限与退避 | `TestRegularQuoteReportsPermissionFromLaterSource` 验证 503 后收到快照 403 时，实采和回补均分类为权限不足。 `TestClosingQuoteKeepsProviderRetryDeadline` 验证后续 429 的 600 秒，以及较早来源的 900 秒长退避。权限诊断与最晚供应商退避分别保留。 `TestClosingBackfillPersistsProviderDeadlineWithPermissionFailure` 在隔离库重开服务后经诊断 API 核对权限原因、精确退避截止及请求次数。该用例使用执行器的实际时钟及单独的合成交易日。 |
+| Spec P2 · 休市日 K | `TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback` 验证全零盘后快照加空逐笔、空分钟时两入口均报告时段未核验。合格的独立盘后分钟可恢复 103 USD。逐笔覆盖盘后时段起点且无冲突时，仍可回退到 100 USD 已核验常规日 K。日 K 时段冲突仍被拒绝。生效前沿用 `d940061` 的收盘价回退通过。 |
+| Spec P2 · 扩展报价解码 | `TestExtendedPriceRetainsSelectedSourceReceipt` 验证数值状态 `0`、ProtoJSON 状态 `"NORMAL"` 及驼峰名称的 103 USD 盘前成交均可用于实采及历史报价，保留行情时刻和取得时间。缺少价格、时刻、成交量或有效时段的响应继续按原证据规则处理。 |
+| Spec P3 · 并行进度 | `TestTargetQuoteRetainsEvidenceWhenASourceTimesOut` 的并行重试场景确认另一来源等待重试时，仍在执行的历史分钟维持标的进行中状态。两来源共用两次重试额度。 |
+
+- 验证代码为 `a5c3c8103e905ba9fd5c659dce08bc0a440fa7ca`。Go 1.25.7、PostgreSQL 18.1 和 `TZ=Asia/Shanghai` 下，`mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...` 通过 22 个包、814 项（含子用例）。停止全量数据库后，三个自启库迁移用例串行通过，合计 817 项。另用 `TZ=UTC` 通过 23:45 回补缺口、跨生效点历史读回及重启保留扩展行情时刻三项定向复验。
+- 16 套正式 Chromium、离线浏览器、Web lint、Prettier、17 项 Web 单测与正式及离线生产构建通过。localhost 合成烟测通过双账号、混合 Binance / OKX 刷新、OKX 区域绑定与密钥轮换、Passkey 及三种视口。
+- `go vet ./...`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用和 `git diff --check` 通过。数据库、迁移及本地合成烟测实例逐个运行，仅使用各自的 Unix socket。测试结束后本轮数据库及本地应用均已停止，前后 31 个 SysV 共享内存段的 ID 一致。
