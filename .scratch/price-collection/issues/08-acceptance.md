@@ -328,3 +328,18 @@ git diff --check
 - PostgreSQL 18.1 使用本轮专属 Unix socket，关闭 TCP。Go 1.25.7 和 `TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...`，22 个包通过，共 907 项（含子用例）。同一隔离实例内另用空库执行三项 UTC 回归。停库后串行通过从 024 升级、047 保留旧观察和拒绝并发迁移。
 - 16 套正式 Chromium、离线浏览器、17 项 Web 单测、Web lint、Prettier、正式及离线生产构建通过。本地合成应用烟测通过双币安账号采集、混合 Binance / OKX、区域绑定和密钥轮换、Passkey 及 1440、768、390 px 视口。
 - `go vet`、Go 格式、OpenAPI 3.1.0 与 251 个内部引用、Compose YAML 解析和 `git diff --check` 通过。全量测试、迁移和合成烟测一次只运行一个 PostgreSQL 进程树。完成后应用与数据库均已停止，前后 31 个 SysV 共享内存段 ID 一致。验收使用合成账号、隔离库和 mock 行情。真实账户权限及夜盘尚未实测。
+
+### 2026-12-18 第十四轮审查修复复验
+
+在独立分支 `codex/price-fix14` 实施。修复提交 `a8688ad7115df69710678fcae3322a7fc888d58d` 已包含集成分支 `codex/price-collection` 的最新提交 `48c34909b9a5ad36f39bf5e649cadcf99abf1bcf`。复验使用专项 Testing Decisions 确认的长桥 HTTP mock、实采、北京时间 23:45 回补、持久化后受保护读取及正式浏览器入口。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1 · 日历与币种请求耗尽单次 HTTP 时限 | `TestRequiredSourcesRetryAfterFullRequestTimeout` 在 60 秒预算与 10 秒 HTTP 时限下用真实的请求上下文截止模拟首发失败，覆盖日历首发、日历排队 7 秒后首发，以及币种请求前日历已耗时 9.9 秒。实采和回补都能在退避后重试，随后收下耗时 9.5 秒的 103 USD 快照，且为落库保留至少 5 秒。前轮立即 408、后备来源窗口、共享重试额度及供应商退避回归同时运行。 |
+| Spec P1 · 扩展时段起点的逐笔覆盖 | `TestClosedMarketRequiresCalendarVerifiedTradeCoverage` 对照纽约周末、半日市、跨日夜盘、正量和目标截止。标签与实际交易日期或时段冲突、成交字段不足及目标后成交都无法确认无成交。实采和回补保留时段未核验，且不会查询常规日 K。合法的常规、夜盘和半日市盘后逐笔仍可证明覆盖并允许采用 100 USD 常规收盘价。既有分时、快照及逐笔有效证据回归一并通过。 |
+| Standards P2 · 坏行情的诊断 | `TestRegularInvalidEvidenceReportsFailureUnlessAnotherSourcePrices` 在实采和回补核对空值快照、对象类型分时价格、常规盘内错误标签逐笔和正常空行情。前两种保留无效响应，错误标签保留时段未核验。分时错误后独立常规逐笔仍可取得 103 USD。 |
+| Standards P3、Spec P2 · 双进度请求截止 | 正式 `collection-price-details.browser.mjs` 覆盖合并请求在返回状态码前超时，以及明确返回 503。两种情况下数量或价格任一侧挂起，健康侧均独立展示并继续轮询，超时侧可在下次请求恢复。既有账号切换和迟到响应回归继续通过。 |
+
+- Go 1.25.7、PostgreSQL 18.1 和 `TZ=Asia/Shanghai` 下执行 `mise x go@1.25.7 -- go test -p 1 -race -count=1 -json ./...`，22 个包通过，共 948 项（含子用例）。同一实例的专用空库另通过 3 项 UTC 回归，覆盖 23:45 缺口回补、生效点两侧的历史读回和重启后保留扩展行情时刻。
+- 停止全量实例后直接以 `require_escalated` 执行自启库迁移，串行通过从 024 升级、047 保留旧观察和拒绝并发迁移。随后用独立 PostgreSQL 实例执行本地合成应用烟测，双币安账号各四钱包、混合 Binance / OKX、OKX 区域绑定与密钥轮换、Passkey 及 1440、768、390 px 视口均通过。所有测试实例使用独有 Unix socket，关闭 TCP，一次只运行一个 PostgreSQL 实例。应用和数据库均已停止，前后 31 个 SysV 共享内存段的 ID 一致。
+- 16 套正式 Chrome、离线浏览器、17 项 Web 单测、Web lint、Prettier、正式与离线生产构建、`go vet ./...`、Go 格式、OpenAPI 3.1.0 及 251 个内部引用、Compose YAML 解析和 `git diff --check` 均通过。验收使用隔离库、mock 行情和合成账号，真实账户行情权限及夜盘待实测。
