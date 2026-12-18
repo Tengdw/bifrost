@@ -234,3 +234,18 @@ git diff --check
 
 - 最终 `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 通过 713 项（含子用例）和 22 个包，2 个包无测试。迁移包内需启动独立实例的三项另将同一源码编译为 Linux 测试二进制，在隔离的 PostgreSQL 18.1 容器以 `BIFROST_UPGRADE_PGBIN=/usr/lib/postgresql/18/bin` 运行，三项均通过，合计 716 项。
 - 专属临时 PostgreSQL 实例和转发均已停止。验证范围为合成库、合成账号和 mock 行情。真实行情权限、供应商实际限流、夜盘、生产数据与部署环境未参与验证。
+
+### 2026-12-18 第九轮审查修复复验
+
+基线为 `codex/price-collection` 的 `73115c879e66708ce2cf1f28195e2d9035ba7f72`。使用专项 Testing Decisions 已确认的实采、日终回补、受保护 API 和浏览器入口。定向回归先在基线复现，再用修复后的代码通过。
+
+| 审查项 | 回归证据 |
+| --- | --- |
+| Standards P1、Spec P1 · 常规快照提前取消 | `TestRegularSnapshotGetsFullWindowAfterEmptyMinutes` 使用 60 秒行情预算、10 秒单次请求上限和单请求槽。日历、币种、分时和历史分钟各耗 9.9 秒，两种分钟均为空。原快照窗口约 7.7 秒，实采和回补均缺价。两入口现均收下 9.5 秒返回的 103 USD，并保有至少 5 秒落库余量。窗口优先级和预算不足行为见[执行规则](../../../Docs/同步流程与异常处理.md#独立快照日终行情自动回补)。`TestTargetQuoteRetainsEvidenceWhenASourceTimesOut` 复验盘前、盘后、休市和常规分钟、双槽并发、共享重试、取消、408 长退避和接口级、IP 级及网关限流。 |
+| Standards P2、Spec P2 · 休市成交证据与常规日 K | `TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback` 在实采和日终回补对照缺时段、时间、价格或成交量的分钟、双向时段冲突的分钟和逐笔、缺价格或时段时间冲突的快照，以及标为盘后的日 K。独立来源也无合格成交时归类 `equity_session_unverified`。合格分钟可独立恢复 103 USD。显式空列表、核验为零成交的分钟和不相关的常规分钟允许回退至 100 USD 常规收盘价，兼容常规日 K 省略时段字段。前轮零成交量畸形快照的定向回归继续通过。 |
+| Standards P3、Spec P3 · 失效账号价格进度 | `collection-price-details.browser.mjs` 在 1440 和 390 px 验证默认持仓、显式持仓和明示价格页。账号不可用只提示在数量侧，工作区价格进度可见。持仓只发 `pricesOnly=true`，价格页额外传 `includePriceDetails=true`。`account-replay.browser.mjs` 保留并扩大打开及重读时的账号数据禁止读取断言，仅放行精确的工作区价格查询和页面基础目录。受保护 API 的仅价格模式、鉴权及无缓存回归一并通过。 |
+
+- Go 1.25.7 与 PostgreSQL 18.1 在禁网容器运行。数据库仅使用本轮专属 Unix socket，TCP 监听为空。初跑 UTC 环境下三组现有测试的北京时间序列化断言失败，保留原样断言并将最终运行环境设为 `TZ=Asia/Shanghai`，使用全新初始空库重新运行。
+- `go test -p 1 -race -count=1 -json ./cmd/... ./db/... ./internal/...` 在上述环境中通过 765 项（含子用例）、22 个包，2 个包无测试。依赖服务端工具的三项迁移通过 `BIFROST_UPGRADE_PGBIN=/usr/lib/postgresql/18/bin` 在同一隔离容器内另行运行，含从 024 起升级、旧报价保留与并发迁移拒绝，合计 768 项。`TestIndependentSchedulerSharesSlotAndReusesWallets` 在全量和独立空库均通过。
+- 16 套正式 Chromium（`for suite in web/tests/*.browser.mjs; do node "$suite" || exit; done`）、离线浏览器及 localhost 合成工作区烟测通过。烟测经本轮专属 Unix socket 转发，覆盖双账号、混合 Binance / OKX、区域绑定与密钥轮换、Passkey 和三种视口。Web lint、Prettier、17 项 Web 单测及正式与离线生产构建均通过。
+- `go vet`、Go 格式、OpenAPI 3.1.0 的 251 个内部引用、合成 Compose 配置及 diff 空白检查通过。本轮临时 PostgreSQL 和 localhost 烟测均已停止。验收覆盖合成库、合成账号和 mock 行情。真实行情权限、供应商实际限流、夜盘和生产环境未参与本轮验收。

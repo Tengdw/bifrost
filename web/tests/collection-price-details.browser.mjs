@@ -367,22 +367,30 @@ try {
       }
     };
     page.on("request", recordRead);
-    await page.goto(origin + "/latest?tab=prices&accountId=" + invalidAccount);
-    await page
-      .getByRole("group", { name: "数量 · 所选账号" })
-      .getByText("所选账号不可用", { exact: true })
-      .waitFor({ timeout: 5000 });
-    await panel.getByRole("article", { name: "MU · 共享行情" })
-      .getByText("104", { exact: true })
-      .waitFor({ timeout: 5000 });
-    assert.equal(await round.locator("time").getAttribute("datetime"), targetAt);
-    assert.ok(reads.length > 0);
-    for (const url of reads) {
-      assert.equal(url.pathname, "/api/v1/sync/progress");
-      assert.deepEqual(Object.fromEntries(url.searchParams), {
-        pricesOnly: "true",
-        includePriceDetails: "true",
-      });
+    for (const tab of ["", "holdings", "prices"]) {
+      reads.length = 0;
+      const params = new URLSearchParams({ accountId: invalidAccount });
+      if (tab) params.set("tab", tab);
+      await page.goto(origin + "/latest?" + params);
+      await page
+        .getByRole("group", { name: "数量 · 所选账号" })
+        .getByText("所选账号不可用", { exact: true })
+        .waitFor({ timeout: 5000 });
+      await round.getByText("成功 2", { exact: true }).waitFor({ timeout: 5000 });
+      if (tab === "prices") {
+        await panel.getByRole("article", { name: "MU · 共享行情" })
+          .getByText("104", { exact: true })
+          .waitFor({ timeout: 5000 });
+      }
+      assert.equal(await round.locator("time").getAttribute("datetime"), targetAt);
+      assert.ok(reads.length > 0);
+      for (const url of reads) {
+        assert.equal(url.pathname, "/api/v1/sync/progress");
+        assert.deepEqual([...url.searchParams], [
+          ["pricesOnly", "true"],
+          ...(tab === "prices" ? [["includePriceDetails", "true"]] : []),
+        ]);
+      }
     }
     page.off("request", recordRead);
   }

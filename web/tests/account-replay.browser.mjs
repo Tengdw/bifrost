@@ -445,19 +445,33 @@ try {
     route.fulfill({ status: 503, json: { code: "read_failed" } }),
   );
   const collectionReads = [];
-  page.on("request", (request) => {
-    const { pathname } = new URL(request.url());
-    if (/^\/api\/v1\/(overview|holdings|positions|sync\/[^/]+)$/.test(pathname)) {
-      collectionReads.push(pathname);
+  const priceReads = [];
+  const recordInvalidLinkRead = (request) => {
+    const { pathname, search } = new URL(request.url());
+    if (!pathname.startsWith("/api/v1/")) return;
+    if (
+      pathname === "/api/v1/sync/progress" &&
+      request.method() === "GET" &&
+      search === "?pricesOnly=true"
+    ) {
+      priceReads.push(pathname);
+    } else if (
+      ![
+        "/api/v1/accounts",
+        "/api/v1/capabilities",
+        "/api/v1/display-precision",
+      ].includes(pathname)
+    ) {
+      collectionReads.push(pathname + search);
     }
-  });
+  };
+  page.on("request", recordInvalidLinkRead);
   await page.goto(entry(""));
   await page.getByText("所选账号不可用，请重新选择。").waitFor();
   await page.waitForLoadState("networkidle");
   assert.deepEqual(collectionReads, [], "失效链接打开时不得读取持仓或采集状态");
-  const prices = page.getByRole("group", { name: "价格 · 整个工作区" });
-  await prices.getByText("所选账号不可用").waitFor({ timeout: 5000 });
-  assert.equal(await prices.getByText("读取中…").count(), 0);
+  assert.ok(priceReads.length > 0, "失效链接仍读取工作区价格进度");
+  priceReads.length = 0;
 
   await Promise.all([
     page.waitForResponse((response) =>
@@ -467,7 +481,9 @@ try {
   ]);
   await page.getByText("所选账号不可用，请重新选择。").waitFor();
   await page.waitForLoadState("networkidle");
-  assert.deepEqual(collectionReads, [], "重读失效链接只重新核对账号列表");
+  assert.deepEqual(collectionReads, [], "重读失效链接不得读取任何账号数据");
+  assert.ok(priceReads.length > 0, "重读失效链接仍读取工作区价格进度");
+  page.off("request", recordInvalidLinkRead);
   await page.unroute(activeSyncURL);
   await page.unroute(otherBatchURL);
   const scopedRead = page.waitForRequest((request) => {

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"bifrost/internal/collection"
-
+	"bifrost/internal/exchange"
 	"bifrost/internal/priceobservations"
 )
 
@@ -270,6 +270,96 @@ func TestClosedMarketWithoutSnapshotUsesVerifiedTradeEvidence(t *testing.T) {
 			if err != nil || !ok || !history.Price.Equal(live.Price) || history.SourceSession != live.SourceSession ||
 				!history.ValidBefore.Equal(live.ValidBefore) || history.Source != live.Source || !history.PricedAt.Equal(live.PricedAt) {
 				t.Fatalf("history = %+v, %v, %v, live = %+v", history, ok, err, live)
+			}
+		})
+	}
+}
+
+func TestClosedMarketRequiresVerifiableEvidenceBeforeDailyFallback(t *testing.T) {
+	target := parseClientTime(t, "2026-07-11T15:45:00Z")
+	trade := parseClientTime(t, "2026-07-10T23:58:00Z")
+	day := parseClientTime(t, "2026-07-10T04:00:00Z")
+	for _, tt := range []struct {
+		name, snapshot, ticks, minutes, daily, wantPrice string
+	}{
+		{name: "empty sources and legacy daily session field omitted", wantPrice: "100"},
+		{name: "explicit regular daily candle", daily: `,"trade_session":0`, wantPrice: "100"},
+		{name: "post-market daily candle", daily: `,"trade_session":2`},
+		{name: "minute session missing", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7}`, trade.Unix())},
+		{name: "minute session conflicts with timestamp", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7,"trade_session":1}`, trade.Unix())},
+		{name: "minute price missing", minutes: fmt.Sprintf(`{"timestamp":%d,"volume":7,"trade_session":2}`, trade.Unix())},
+		{name: "minute volume missing", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","trade_session":2}`, trade.Unix())},
+		{name: "minute timestamp missing", minutes: `{"close":"103","volume":7,"trade_session":2}`},
+		{name: "confirmed zero minute volume", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"100","volume":0,"trade_session":2}`, trade.Unix()), wantPrice: "100"},
+		{name: "unrelated regular minute", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"100","volume":7,"trade_session":0}`, trade.Add(-4*time.Hour).Unix()), wantPrice: "100"},
+		{name: "trades session conflicts with timestamp", ticks: fmt.Sprintf(`{"timestamp":%d,"price":"103","volume":1,"trade_session":1}`, trade.Unix())},
+		{name: "post-market tick during regular session", ticks: fmt.Sprintf(`{"timestamp":%d,"price":"103","volume":1,"trade_session":2}`, trade.Add(-4*time.Hour).Unix())},
+		{name: "post-market minute during regular session", minutes: fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7,"trade_session":2}`, trade.Add(-4*time.Hour).Unix())},
+		{name: "snapshot price missing", snapshot: fmt.Sprintf(`{"timestamp":%d,"volume":7}`, trade.Unix())},
+		{name: "snapshot clock conflicts with session", snapshot: fmt.Sprintf(`{"timestamp":%d,"last_done":"103","volume":7}`, trade.Add(-4*time.Hour).Unix())},
+		{name: "a verified minute survives incomplete snapshot and conflicting tick",
+			snapshot: fmt.Sprintf(`{"timestamp":%d,"volume":7}`, trade.Unix()),
+			ticks:    fmt.Sprintf(`{"timestamp":%d,"price":"999","volume":1,"trade_session":1}`, trade.Unix()),
+			minutes:  fmt.Sprintf(`{"timestamp":%d,"close":"103","volume":7,"trade_session":2}`, trade.Unix()), wantPrice: "103"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, entry := range []string{"live", "closing"} {
+				t.Run(entry, func(t *testing.T) {
+					client := clientWithHTTP(t, func(req *http.Request) (int, string) {
+						var body string
+						switch req.URL.Path {
+						case "/quote/markets/trading-days":
+							body = `{"trade_day":["20260710","20260713"]}`
+						case "/quote/static-info":
+							body = `{"secu_static_info":[{"symbol":"MU.US","currency":"USD"}]}`
+						case "/quote/quotes":
+							snapshot := tt.snapshot
+							if snapshot == "" {
+								snapshot = `{"timestamp":0,"volume":0,"last_done":"0"}`
+							}
+							body = fmt.Sprintf(`{"secu_quote":[{"symbol":"MU.US","trade_status":0,"post_market_quote":%s}]}`, snapshot)
+						case "/quote/trades":
+							body = fmt.Sprintf(`{"symbol":"MU.US","trades":[%s]}`, tt.ticks)
+						case "/quote/history-candlesticks":
+							var args struct{ Period string }
+							if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+								t.Fatal(err)
+							}
+							candles := tt.minutes
+							if args.Period == "DAY" {
+								candles = fmt.Sprintf(`{"timestamp":%d,"close":"100"%s}`, day.Unix(), tt.daily)
+							}
+							body = fmt.Sprintf(`{"symbol":"MU.US","candlesticks":[%s]}`, candles)
+						default:
+							t.Fatalf("unexpected Longbridge request %s", req.URL.Path)
+						}
+						return http.StatusOK, `{"code":0,"data":` + body + `}`
+					})
+					provider := NewProviderWithExtendedTrades(client, target)
+					request := priceobservations.Request{Instrument: "synthetic:MU", Asset: "MU", Class: "us_equity", Provider: "binance", TargetAt: target, AsOf: target}
+					var observations []priceobservations.Observation
+					var err error
+					if entry == "live" {
+						observations, err = priceobservations.ResolveLive(t.Context(), nil, provider, request)
+					} else {
+						observations, err = exchange.NewHistoricalPrices(&http.Client{}, provider).ClosingPrices(t.Context(), request)
+					}
+					if len(observations) != 1 {
+						t.Fatalf("observations = %+v, err = %v", observations, err)
+					}
+					result := observations[0]
+					if tt.wantPrice == "" {
+						reason := result.Reason
+						if entry == "closing" && err != nil {
+							reason = priceobservations.EquityFailureReason(err)
+						}
+						if result.Quote != nil || reason != priceobservations.EquitySessionUnverified {
+							t.Fatalf("expected unverified session, got %+v, err = %v", result, err)
+						}
+					} else if err != nil || result.Quote == nil || result.Quote.Price.String() != tt.wantPrice {
+						t.Fatalf("expected %s USD, got %+v, err = %v", tt.wantPrice, result, err)
+					}
+				})
 			}
 		})
 	}

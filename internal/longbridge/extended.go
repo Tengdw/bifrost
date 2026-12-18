@@ -20,6 +20,19 @@ type sessionWindow struct {
 	day     time.Time
 }
 
+func (w sessionWindow) contains(at time.Time) bool {
+	return !at.Before(w.start) && at.Before(w.end)
+}
+
+func (w sessionWindow) sameTradingDay(at time.Time) bool {
+	at = at.In(w.day.Location())
+	day := midnight(at)
+	if w.session == collection.EquityOvernight && at.Hour() >= 20 {
+		day = day.AddDate(0, 0, 1)
+	}
+	return day.Equal(w.day)
+}
+
 func (s sessions) extendedWindow(at time.Time) sessionWindow {
 	today := midnight(at)
 	preOpen := clockHour(today, 4)
@@ -95,10 +108,6 @@ func (p *Provider) extendedQuote(ctx context.Context, symbol string, day session
 		point = latest
 	}
 	planMarketSources(ctx, 1, false)
-	if tradesErr == nil && (errors.Is(snapshotErr, errEmptyExtendedQuote) || errors.Is(snapshotErr, errFutureExtendedTrade)) {
-		// If the minute is empty, prior-session evidence may still be needed.
-		planMarketSources(ctx, 2, false)
-	}
 	q, ok, minuteErr := p.extensionPrice(ctx, symbol, window, at, window.end, point)
 	if ok {
 		return q, true, nil
@@ -118,8 +127,7 @@ func (p *Provider) extendedQuote(ctx context.Context, symbol string, day session
 		if tick.at.Before(window.start) {
 			coversStart = true
 		}
-		if !tick.at.Before(window.start) && tick.at.Before(window.end) &&
-			!tick.at.Add(time.Second).After(at) && !tick.matches(window) {
+		if tick.conflicts(window, at) {
 			return collection.Quote{}, false, collection.ErrEquitySessionUnverified
 		}
 	}
@@ -177,7 +185,11 @@ func (p *Provider) closedMarketQuote(ctx context.Context, symbol string, day ses
 	}
 	_, supportsHistory := p.client.(historicalMarketData)
 	hasPriorMinute := supportsHistory && len(day.priorExtendedWindows(closedAt, at)) != 0
-	planMarketSources(ctx, 3, hasPriorMinute)
+	sources := 2
+	if hasPriorMinute {
+		sources++
+	}
+	planMarketSources(ctx, sources, hasPriorMinute)
 	prices, snapshotErr := p.extendedSnapshot(ctx, symbol)
 	trades, tradesErr := p.sessionTrades(ctx, symbol)
 	return p.priorSessionQuote(ctx, symbol, day, closedAt, at, prices, trades, collection.EquityMarketClosed, errors.Join(snapshotErr, tradesErr))
@@ -210,13 +222,8 @@ func (p *Provider) priorSessionQuote(ctx context.Context, symbol string, day ses
 		return collection.Quote{}, false, nil
 	}
 	validBefore := day.closeValidBefore(at)
-	windows := day.priorExtendedWindows(closedAt, at)
-	for i, window := range windows {
-		sources := len(windows) - i
-		if sourceErr == nil {
-			sources++ // A verified regular close is still reachable.
-		}
-		planMarketSources(ctx, sources, false)
+	for _, window := range day.priorExtendedWindows(closedAt, at) {
+		planMarketSources(ctx, 1, false)
 		point, verificationErr := priorSessionTrade(prices, window, at, trades)
 		q, found, err := p.extensionPrice(ctx, symbol, window, at, validBefore, point)
 		if found {
@@ -280,6 +287,11 @@ func priorSessionTrade(prices sessionSnapshot, window sessionWindow, at time.Tim
 	if errors.Is(err, collection.ErrEquitySessionUnverified) {
 		return pricePoint{}, err
 	}
+	for _, tick := range trades {
+		if tick.conflicts(window, at) {
+			return point, collection.ErrEquitySessionUnverified
+		}
+	}
 	return point, nil
 }
 
@@ -341,8 +353,11 @@ func sessionTrade(snapshot sessionSnapshot, window sessionWindow, at time.Time) 
 		collection.EquityPostMarket: q.PostMarketQuote,
 		collection.EquityOvernight:  q.OverNightQuote,
 	}[window.session]
-	if point == nil || point.LastDone == nil {
+	if point == nil {
 		return pricePoint{}, errUnavailableExtendedQuote
+	}
+	if point.LastDone == nil {
+		return pricePoint{}, fmt.Errorf("%w: missing snapshot price", collection.ErrEquitySessionUnverified)
 	}
 	if point.Timestamp == 0 && point.Volume == 0 && point.LastDone.IsZero() {
 		return pricePoint{}, errEmptyExtendedQuote
@@ -351,7 +366,10 @@ func sessionTrade(snapshot sessionSnapshot, window sessionWindow, at time.Time) 
 		return pricePoint{}, fmt.Errorf("%w: invalid trade evidence", collection.ErrEquitySessionUnverified)
 	}
 	tradedAt := time.Unix(point.Timestamp, 0).UTC()
-	if tradedAt.Before(window.start) || !tradedAt.Before(window.end) {
+	if !window.contains(tradedAt) {
+		if window.sameTradingDay(tradedAt) {
+			return pricePoint{}, fmt.Errorf("%w: snapshot outside its session", collection.ErrEquitySessionUnverified)
+		}
 		return pricePoint{}, errUnavailableExtendedQuote
 	}
 	if tradedAt.Add(time.Second).After(at) {
@@ -366,13 +384,25 @@ type sessionTick struct {
 }
 
 func (t sessionTick) matches(window sessionWindow) bool {
-	session, ok := map[collection.EquitySession]quotev1.TradeSession{
+	return window.contains(t.at) && t.matchesSession(window.session)
+}
+
+func (t sessionTick) conflicts(window sessionWindow, at time.Time) bool {
+	if t.at.Add(time.Second).After(at) {
+		return false
+	}
+	inWindow, matchesSession := window.contains(t.at), t.matchesSession(window.session)
+	return inWindow && !matchesSession || matchesSession && !inWindow && window.sameTradingDay(t.at)
+}
+
+func (t sessionTick) matchesSession(session collection.EquitySession) bool {
+	want, ok := map[collection.EquitySession]quotev1.TradeSession{
 		collection.EquityRegular:    quotev1.TradeSession_NORMAL_TRADE,
 		collection.EquityPreMarket:  quotev1.TradeSession_PRE_TRADE,
 		collection.EquityPostMarket: quotev1.TradeSession_POST_TRADE,
 		collection.EquityOvernight:  quotev1.TradeSession_OVERNIGHT_TRADE,
-	}[window.session]
-	return ok && t.session == session && !t.at.Before(window.start) && t.at.Before(window.end)
+	}[session]
+	return ok && t.session == want
 }
 
 // recentTrades checks the symbol in the raw response because the SDK only returns the trades.
@@ -397,7 +427,7 @@ func (c *Client) recentTrades(ctx context.Context, symbol string, count int) ([]
 	if err != nil {
 		return nil, fmt.Errorf("longbridge recent trades: %w", safeQuoteError(err))
 	}
-	if result.Symbol != symbol || len(result.Trades) > count {
+	if result.Symbol != symbol || result.Trades == nil || len(result.Trades) > count {
 		return nil, fmt.Errorf("%w: mismatched trades response", collection.ErrEquitySessionUnverified)
 	}
 	trades := make([]sessionTick, 0, len(result.Trades))

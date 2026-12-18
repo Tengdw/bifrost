@@ -41,13 +41,15 @@ func planMarketSources(ctx context.Context, sources int, minutePending bool) {
 func (b *marketBudget) source(ctx context.Context, path string) (context.Context, context.CancelFunc) {
 	deadline, _ := ctx.Deadline()
 	available := time.Until(deadline)
-	limit := available / time.Duration(max(1, b.remaining))
+	attempt := min(b.attempt, available)
+	// Sharing time may limit retries, but leaves one full attempt unless
+	// a preferred minute needs the time.
+	limit := max(attempt, available/time.Duration(max(1, b.remaining)))
 	b.remaining--
 	switch path {
 	case "/quote/markets/trading-days", "/quote/static-info":
-		limit = min(b.attempt, available)
+		limit = attempt
 	case "/quote/history-candlesticks":
-		limit = max(limit, min(b.attempt, available))
 		b.minutePending = false
 	default:
 		if b.minutePending {
@@ -55,6 +57,15 @@ func (b *marketBudget) source(ctx context.Context, path string) (context.Context
 		}
 	}
 	return context.WithTimeout(ctx, limit)
+}
+
+// oneMarketAttempt bounds a prerequisite whose result decides whether a
+// later fallback is eligible. The shared executor still controls retries.
+func oneMarketAttempt(ctx context.Context) (context.Context, context.CancelFunc) {
+	if budget, _ := ctx.Value(targetBudgetKey{}).(*marketBudget); budget != nil {
+		return context.WithTimeout(ctx, budget.attempt)
+	}
+	return context.WithCancel(ctx)
 }
 
 // parallelMinutes uses separate source deadlines within the same target budget.
